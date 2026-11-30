@@ -6,17 +6,17 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-// ===== dev 副本（2026-11-22，rev-067 开发/部署分离）：本文件以现役 tests/llm-pre-send.test.mjs 为底本，
+// ===== dev 副本（2026-11-22，rev-067 开发/部署分离）：本文件以现役 tests/adapter/hook-core.test.mjs 为底本，
 // 改「实现模块去哪找」一处；v4.21（feat/read-chain-live）在其后追加读链实时用例 X1-X5（R1-R5 判据），
 // 既有 83 例不改。现役 implementation 与现役测试一律只读，禁止用本文件跑现役。
 //
 // 用法（PowerShell；三个状态变量必须指向临时文件，切勿指回 ~ 下的生产状态）：
-//   $env:LLM_PRE_SEND_IMPL='C:\...\dsh_rule\dev\llm-pre-send\index.mjs'    # 可选：指向别的实现副本
-//   $env:LLM_PRE_SEND_STATE_FILE='C:\...\.tmp-ar\dev-verify\<时间戳>\state.json'
-//   $env:LLM_PRE_SEND_REGISTRY_FILE='C:\...\.tmp-ar\dev-verify\<时间戳>\registry.json'
-//   $env:LLM_PRE_SEND_LIMITS_FILE='C:\...\.tmp-ar\dev-verify\<时间戳>\limits.json'
-//   node dev\llm-pre-send\tests\llm-pre-send.test.mjs
-// 说明：LLM_PRE_SEND_IMPL 未设时默认导入同目录上一级的 dev 副本 ../index.mjs；设了则导入它
+//   $env:API_MASTER_IMPL='C:\...\dsh_rule\dev\llm-pre-send\index.mjs'    # 可选：指向别的实现副本
+//   $env:API_MASTER_STATE_FILE='C:\...\.tmp-ar\dev-verify\<时间戳>\state.json'
+//   $env:API_MASTER_REGISTRY_FILE='C:\...\.tmp-ar\dev-verify\<时间戳>\registry.json'
+//   $env:API_MASTER_LIMITS_FILE='C:\...\.tmp-ar\dev-verify\<时间戳>\limits.json'
+//   node tests\adapter\hook-core.test.mjs
+// 说明：API_MASTER_IMPL 未设时默认导入同目录上一级的 dev 副本 ../index.mjs；设了则导入它
 // （可用绝对路径或 file: URL）。三个状态变量未设时，实现会回落 ~ 下生产路径——此时禁止运行。
 // 必须每次运行用「全新目录 + 全新空文件」：自学习上限表会跨运行残留，复用同一份 limits.json 会让
 // L1 上限、L3 处理过程、C 模拟对话流程 3 个用例失败（实测见 .tmp-ar/dev-verify/<时间戳> 取证）。
@@ -24,6 +24,9 @@ import { setTimeout as sleep } from 'node:timers/promises';
 // —— 环境隔离：假 profile + 三个持久件备份还原（须在 import 前设置）——
 const PROFILE_NAME = 'llmpresend-test';
 const PROFILE_DIR = path.join(os.homedir(), '.dsh', 'profiles', PROFILE_NAME);
+// 合并注：getAllowedApis 已合一到 lib/model-pool.mjs resolveProfileYml（认 DSH_HOME，面板同口径）。本套件 fixture 按 os.homedir() 构造，
+// 故须清掉宿主 shell 继承的 DSH_HOME，否则路径解析到 <DSH_HOME>/.dsh/... 与 fixture 分叉（隔离失效）。
+if (process.env.DSH_HOME) delete process.env.DSH_HOME;
 process.env.DSH_PROFILE = PROFILE_NAME;
 fs.mkdirSync(PROFILE_DIR, { recursive: true });
 const writeFixture = (providers) => fs.writeFileSync(path.join(PROFILE_DIR, 'cordis.patch.yml'), [
@@ -41,22 +44,22 @@ const writeFixture = (providers) => fs.writeFileSync(path.join(PROFILE_DIR, 'cor
 ].join('\n'), 'utf8');
 writeFixture([{ provider: 'fake-alpha', model: 'm1' }, { provider: 'fake-beta', model: 'm2' }]);
 
-const HOME_FILES = ['.dsh_rule_hook_state.json', '.dsh_llm_pre_send_registry.json', '.dsh_llm_pre_send_limits.json'];
+const HOME_FILES = ['.dsh_rule_hook_state.json', '.dsh_api_master_registry.json', '.dsh_api_master_limits.json'];
 const backups = new Map(HOME_FILES.map((f) => {
   const p = path.join(os.homedir(), f);
   return [p, fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null];
 }));
 
-// ===== dev 副本改造③：实现模块动态导入（默认 dev 副本 ../index.mjs；LLM_PRE_SEND_IMPL 存在则导入它）=====
-const IMPL_ENV = process.env.LLM_PRE_SEND_IMPL;
+// ===== dev 副本改造③：实现模块动态导入（默认 dev 副本 ../index.mjs；API_MASTER_IMPL 存在则导入它）=====
+const IMPL_ENV = process.env.API_MASTER_IMPL;
 const IMPL_SPECIFIER = (typeof IMPL_ENV === 'string' && IMPL_ENV.trim() !== '')
   ? (IMPL_ENV.trim().startsWith('file:') ? IMPL_ENV.trim() : pathToFileURL(path.resolve(IMPL_ENV.trim())).href)
   : new URL('../../lib/adapter/hook-core.mjs', import.meta.url).href; // 本仓库默认实现副本 src/hook-core.mjs
 const h = await import(IMPL_SPECIFIER);
 
 
-// 注意：所有用例必须注入临时 ledgerFile（opts.ledgerFile = LEDGER_TMP），禁止写生产 plugin/state/evidence/llm-pre-send.jsonl。
-const LEDGER_TMP = path.join(os.tmpdir(), `llm-pre-send-test-ledger-${process.pid}.jsonl`);
+// 注意：所有用例必须注入临时 ledgerFile（opts.ledgerFile = LEDGER_TMP），禁止写生产 state/evidence/api-master.jsonl。
+const LEDGER_TMP = path.join(os.tmpdir(), `api-master-test-ledger-${process.pid}.jsonl`);
 fs.rmSync(LEDGER_TMP, { force: true });
 
 const okChunk = { type: 'token' };
@@ -245,7 +248,7 @@ test('C 模拟对话流程: 首轮假队全失败（学上限清缓存）→ 次
     }
     throw limitErr();
   };
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-c-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-c-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   const res = await h.handleDisallowed({ provider: 'out', model: 'x', sessionId: 'sub-1', maxTokens: 256000 }, next, null, null, { sleepMs: 5, firstChunkTimeoutMs: 500, ledgerFile: ledger });
   const out = [];
@@ -263,7 +266,7 @@ test('L4 无限循环: 不设轮数上限，连续多轮不抛错，abort 受控
   writeFixture([{ provider: 'ghost-a', model: 'g1' }, { provider: 'ghost-b', model: 'g2' }]);
   h.saveRegistry([]);
   h.writeState({ mainApi: null });
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-loop-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-loop-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   const seen = [];
   const next = async (p) => { seen.push(p.provider); throw new Error(`no such provider ${p.provider}`); };
@@ -288,17 +291,17 @@ test('L4 无限循环: 不设轮数上限，连续多轮不抛错，abort 受控
 });
 
 test('B1 dev 开关: DEV=1 时 sleep 走 10 秒档，生产走 5 分钟档，显式注入优先', () => {
-  const prev = process.env.LLM_PRE_SEND_DEV;
+  const prev = process.env.API_MASTER_DEV;
   try {
-    process.env.LLM_PRE_SEND_DEV = '1';
+    process.env.API_MASTER_DEV = '1';
     assert.equal(h.isDev(), true);
     assert.equal(h.sleepMsOf({}), 10000, 'dev 10 秒档');
     assert.equal(h.sleepMsOf({ sleepMs: 7 }), 7, '显式注入优先（捕获参数断言）');
-    delete process.env.LLM_PRE_SEND_DEV;
+    delete process.env.API_MASTER_DEV;
     assert.equal(h.isDev(), false);
     assert.equal(h.sleepMsOf({}), 300000, '生产 5 分钟档（用户亲定 2026-11-21：LOOP_WAIT_MS，任何测试不得改默认值）');
   } finally {
-    if (prev === undefined) delete process.env.LLM_PRE_SEND_DEV; else process.env.LLM_PRE_SEND_DEV = prev;
+    if (prev === undefined) delete process.env.API_MASTER_DEV; else process.env.API_MASTER_DEV = prev;
   }
 });
 
@@ -306,8 +309,8 @@ test('B2 dev 逐条打印: 六类埋点齐全（入口/登记/维护四步/每�
   writeFixture([{ provider: 'fake-alpha', model: 'm1' }, { provider: 'fake-beta', model: 'm2' }]);
   h.saveRegistry([{ provider: 'dead-one', model: 'd1', available: true }]);
   h.writeState({ mainApi: { provider: 'fake-alpha', model: 'm1' } });
-  const prev = process.env.LLM_PRE_SEND_DEV;
-  process.env.LLM_PRE_SEND_DEV = '1';
+  const prev = process.env.API_MASTER_DEV;
+  process.env.API_MASTER_DEV = '1';
   let alphaCalls = 0;
   const next = async (p) => {
     if (p.provider === 'fake-alpha') { alphaCalls += 1; if (alphaCalls === 1) throw new Error('boom round1'); return iterOf([okChunk, stopChunk]); }
@@ -317,7 +320,7 @@ test('B2 dev 逐条打印: 六类埋点齐全（入口/登记/维护四步/每�
   try {
     res = await h.intercept({ provider: 'ghost-out', model: 'x', sessionId: 'sub-1' }, next, rtSub('sub-1'), null, { sleepMs: 5, firstChunkTimeoutMs: 200, ledgerFile: LEDGER_TMP, preLoopDelayMs: 0 });
   } finally {
-    if (prev === undefined) delete process.env.LLM_PRE_SEND_DEV; else process.env.LLM_PRE_SEND_DEV = prev;
+    if (prev === undefined) delete process.env.API_MASTER_DEV; else process.env.API_MASTER_DEV = prev;
   }
   const out = [];
   for await (const c of res) out.push(c);
@@ -337,12 +340,12 @@ test('B2 dev 逐条打印: 六类埋点齐全（入口/登记/维护四步/每�
   assert.ok(has('本轮完毕 第 1 轮：可用 3 / 共 4 项'), '本轮完毕：可用/总数（v4.15：ghost-out 入列可用 3）');
 });
 
-test('B3 生产模式零 devlog: 未设 DEV 时无 [llm-pre-send:dev] 行，生产打印照常', async () => {
+test('B3 生产模式零 devlog: 未设 DEV 时无 [api-master:dev] 行，生产打印照常', async () => {
   writeFixture([{ provider: 'fake-alpha', model: 'm1' }, { provider: 'fake-beta', model: 'm2' }]);
   h.saveRegistry([]);
   h.writeState({ mainApi: { provider: 'fake-alpha', model: 'm1' } });
-  const prev = process.env.LLM_PRE_SEND_DEV;
-  delete process.env.LLM_PRE_SEND_DEV;
+  const prev = process.env.API_MASTER_DEV;
+  delete process.env.API_MASTER_DEV;
   const next = async (p) => {
     if (p.provider === 'fake-beta') return iterOf([okChunk, stopChunk]);
     throw new Error('boom');
@@ -351,18 +354,18 @@ test('B3 生产模式零 devlog: 未设 DEV 时无 [llm-pre-send:dev] 行，生�
   try {
     res = await h.intercept({ provider: 'ghost-out', model: 'x', sessionId: 'sub-1' }, next, rtSub('sub-1'), null, { sleepMs: 5, firstChunkTimeoutMs: 200, ledgerFile: LEDGER_TMP, preLoopDelayMs: 0 });
   } finally {
-    if (prev !== undefined) process.env.LLM_PRE_SEND_DEV = prev;
+    if (prev !== undefined) process.env.API_MASTER_DEV = prev;
   }
   const out = [];
   for await (const c of res) out.push(c);
   assert.ok(out.length > 0, '成功回放有块');
-  assert.equal(logs.some((l) => l.includes('[llm-pre-send:dev]')), false, '生产零 devlog 输出');
+  assert.equal(logs.some((l) => l.includes('[api-master:dev]')), false, '生产零 devlog 输出');
   assert.ok(logs.some((l) => l.includes('已切换 API → fake-beta / m2')), '生产切换打印照常');
 });
 
 test('D1 身份解析五路: 主对话/队友/子代理/auto-review/注册表不可用', () => {
   const rtLead = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [{ id: 's-main', header: { id: 's-main', isSeeded: false } }] } : undefined) } };
-  assert.deepEqual(h.resolveIdentity({ sessionId: 's-main' }, rtLead), { kind: 'lead', name: '', sessionId: 's-main', depth: 0, source: 'sessions' }, '主对话');
+  assert.deepEqual(h.resolveIdentity({ sessionId: 's-main' }, rtLead), { kind: 'lead', name: '', sessionId: 's-main', depth: 0, agentPreset: null, source: 'sessions' }, '主对话（合并新增字段 agentPreset：会话头无 preset 时为 null）');
 
   const rtTeammate = { ctx: { get: (n) => {
     if (n === 'agents') return { get: (id) => ({ id }) };
@@ -370,10 +373,13 @@ test('D1 身份解析五路: 主对话/队友/子代理/auto-review/注册表不
     if (n === 'sessions') return { list: () => [{ id: 's-sub', header: { id: 's-sub', origin: 'subagent', delegationDepth: 1 } }] };
     return undefined;
   } } };
-  assert.deepEqual(h.resolveIdentity({ sessionId: 's-sub' }, rtTeammate), { kind: 'teammate', name: 'architect', sessionId: 's-sub', depth: 1, source: 'sessions' }, '队友（席位名来自 tryMembership）');
+  assert.deepEqual(h.resolveIdentity({ sessionId: 's-sub' }, rtTeammate), { kind: 'teammate', name: 'architect', sessionId: 's-sub', depth: 1, agentPreset: null, source: 'sessions' }, '队友（席位名来自 tryMembership）');
 
   const rtSub = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [{ id: 's-sub2', header: { id: 's-sub2', origin: 'subagent', delegationDepth: 2 } }] } : undefined) } };
-  assert.deepEqual(h.resolveIdentity({ sessionId: 's-sub2' }, rtSub), { kind: 'subagent', name: '', sessionId: 's-sub2', depth: 2, source: 'sessions' }, '子代理');
+  assert.deepEqual(h.resolveIdentity({ sessionId: 's-sub2' }, rtSub), { kind: 'subagent', name: '', sessionId: 's-sub2', depth: 2, agentPreset: null, source: 'sessions' }, '子代理');
+  // 合并新增（用户裁决 2）：会话头带 agentPreset 时读入 identity.agentPreset（任务类型映射输入）
+  const rtPreset = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [{ id: 's-p', header: { id: 's-p', agentPreset: 'reviewer' } }] } : undefined) } };
+  assert.equal(h.resolveIdentity({ sessionId: 's-p' }, rtPreset).agentPreset, 'reviewer', 'agentPreset 从 session.header 读入');
 
   assert.deepEqual(h.resolveIdentity({ sessionId: 's-a', purpose: 'auto-review' }, null), { kind: 'auto-review', name: '', sessionId: 's-a', depth: 0, source: 'payload' }, 'auto-review（不依赖注册表）');
 
@@ -421,7 +427,7 @@ test('E1 队内失败进循环后成功: 任何失败都不直接抛，也不落
   writeFixture([{ provider: 'fake-alpha', model: 'm1' }, { provider: 'fake-beta', model: 'm2' }]);
   h.saveRegistry([]);
   h.writeState({ mainApi: { provider: 'fake-alpha', model: 'm1' } });
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-e1-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-e1-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   let alphaCalls = 0;
   const next = async (p) => {
@@ -434,7 +440,7 @@ test('E1 队内失败进循环后成功: 任何失败都不直接抛，也不落
   assert.deepEqual(out, [okChunk, stopChunk], '重试后返回回放流');
   assert.equal(alphaCalls, 2, '队内首发 1 次 + 五次机会内重试 1 次');
   assert.equal(fs.existsSync(ledger), false, '成功不落放弃台账');
-  assert.ok(!logs.some((l) => l.startsWith('[llm-pre-send] 请求失败，进入重试：')), '五次机会内成功，未进循环');
+  assert.ok(!logs.some((l) => l.startsWith('[api-master] 请求失败，进入重试：')), '五次机会内成功，未进循环');
 });
 
 test('E2 轮次打印递增: 每轮一行且 K 逐一累加（abort 收尾）', async () => {
@@ -462,14 +468,14 @@ test('E3 进循环前打印: 队内与队外各恰一行原始失败', async () 
   const ac = new AbortController();
   setTimeout(() => ac.abort(), 250); // v4.14：abort 只作终止手段；放宽到五次机会（约 50ms）跑完之后，不短路「进循环前打印」断言
   await h.intercept({ provider: 'fake-alpha', model: 'm1', sessionId: 's1' }, next, rtSub('s1'), ac.signal, { sleepMs: 5, ledgerFile: LEDGER_TMP, preLoopDelayMs: 0 }).catch(() => {});
-  const enters = logs.filter((l) => l.startsWith('[llm-pre-send] 请求失败，进入重试：'));
+  const enters = logs.filter((l) => l.startsWith('[api-master] 请求失败，进入重试：'));
   assert.equal(enters.length, 1, '队内：进循环前恰一行');
   assert.ok(enters[0].includes('fake-alpha / m1') && enters[0].includes('no such provider'), '队内：原始失败信息');
   logs.length = 0;
   const ac2 = new AbortController();
   setTimeout(() => ac2.abort(), 250);
   await h.intercept({ provider: 'ghost-out', model: 'x', sessionId: 's1' }, next, rtSub('s1'), ac2.signal, { sleepMs: 5, ledgerFile: LEDGER_TMP, preLoopDelayMs: 0 }).catch(() => {});
-  const enters2 = logs.filter((l) => l.startsWith('[llm-pre-send] 请求失败，进入重试：'));
+  const enters2 = logs.filter((l) => l.startsWith('[api-master] 请求失败，进入重试：'));
   assert.equal(enters2.length, 1, '非 state-main 请求（v4.15 改判据）：进循环前恰一行');
   assert.ok(enters2[0].includes('ghost-out / x') && enters2[0].includes('no such provider'), '打印原始失败信息');
   assert.ok(!enters2[0].includes('队外'), 'v4.15 起请求 provider 为建队首选正源恒入列，不再有「队外」形态');
@@ -506,7 +512,7 @@ test('F1 首块为 finish+error: 判失败并进五次机会，重试后成功',
   for await (const c of res) out.push(c);
   assert.equal(calls, 2, '首块 finish+error 后在同 API 上重试一次即成功');
   assert.equal(out[out.length - 1].reason.kind, 'stop', '最终拿到正常流');
-  assert.ok(!logs.some((l) => l.startsWith('[llm-pre-send] 请求失败，进入重试：')), '五次机会内已成功，未进循环');
+  assert.ok(!logs.some((l) => l.startsWith('[api-master] 请求失败，进入重试：')), '五次机会内已成功，未进循环');
 });
 
 test('F2 首块为 finish+stop 或 block-start: 判成功', async () => {
@@ -539,7 +545,7 @@ test('F3 首块 block-start 后 finish+error（未提交）: 内部重发，调�
   for await (const c of r.result) out.push(c);
   assert.equal(calls, 2, '提交前失败 → 内部重发一次');
   assert.deepEqual(out.map((c) => c.type), ['block-start', 'text-delta', 'finish'], '只看到新流的块，零错误');
-  assert.ok(!logs.some((l) => l.startsWith('[llm-pre-send] 流内失败：')), '未吐错给调用方');
+  assert.ok(!logs.some((l) => l.startsWith('[api-master] 流内失败：')), '未吐错给调用方');
 });
 
 test('F4 text-delta 后 finish+error（v4.4 未提交）: 内部重发接续，调用方零错误', async () => {
@@ -588,7 +594,7 @@ test('G1 首次尝试五次机会: 前四次失败第五次成功，不换 API�
   for await (const c of res) out.push(c);
   assert.equal(calls, 5, '同一 API 恰被调 5 次');
   assert.ok(seen.every((p) => p === 'fake-alpha'), '未换 API');
-  assert.ok(!logs.some((l) => l.startsWith('[llm-pre-send] 请求失败，进入重试：')), '未进循环');
+  assert.ok(!logs.some((l) => l.startsWith('[api-master] 请求失败，进入重试：')), '未进循环');
   assert.equal(out[out.length - 1].reason.kind, 'stop', '返回回放流');
 });
 
@@ -601,7 +607,7 @@ test('G2 五次全失败: 首次尝试恰 5 次、只打印一行且是最后一
   const ac = new AbortController();
   setTimeout(() => ac.abort(), 250); // v4.14：abort 只作终止手段；放宽到五次机会烧完之后，不把 lastErr 换成 ABORTED（断言对象是 err5）
   await h.intercept({ provider: 'fake-alpha', model: 'm1', sessionId: 's1' }, next, rtSub('s1'), ac.signal, { sleepMs: 5, firstChunkTimeoutMs: 100, ledgerFile: LEDGER_TMP, preLoopDelayMs: 0 }).catch(() => {});
-  const enters = logs.filter((l) => l.startsWith('[llm-pre-send] 请求失败，进入重试：'));
+  const enters = logs.filter((l) => l.startsWith('[api-master] 请求失败，进入重试：'));
   assert.equal(enters.length, 1, '只打印一行');
   assert.ok(enters[0].includes('err5'), '打印最后一次错误');
   assert.ok(!enters[0].includes('err1'), '不含中间错误');
@@ -632,7 +638,7 @@ test('G4 请求 provider 恒入列（v4.15 改判据）: 原队外场景现走�
   const ac = new AbortController();
   setTimeout(() => ac.abort(), 250); // v4.15：ghost-out 已首选入列（队内），放宽到五次机会烧完之后
   await h.intercept({ provider: 'ghost-out', model: 'x', sessionId: 's1' }, next, rtSub('s1'), ac.signal, { sleepMs: 5, firstChunkTimeoutMs: 100, ledgerFile: LEDGER_TMP, preLoopDelayMs: 0 }).catch(() => {});
-  const enters = logs.filter((l) => l.startsWith('[llm-pre-send] 请求失败，进入重试：'));
+  const enters = logs.filter((l) => l.startsWith('[api-master] 请求失败，进入重试：'));
   assert.equal(enters.length, 1, '只打印一行');
   assert.ok(!enters[0].includes('队外'), '请求 provider 首选入列（v4.15 两级正源），无队外形态');
   assert.ok(enters[0].includes('ghost-out / x') && enters[0].includes('boom'), '打印五次机会最后一次原始错误');
@@ -738,13 +744,13 @@ test('H3 总时长护栏已删除（v4.19 ①，用户选择「删总时长上�
     yield { type: 'text-delta', index: 0, text: 'body' };
     yield stopChunk;
   })();
-  const prev = process.env.LLM_PRE_SEND_MAX_TOTAL_MS;
-  process.env.LLM_PRE_SEND_MAX_TOTAL_MS = '1'; // 若仍有读取点，1ms 即判 MAX_TOTAL_MS
+  const prev = process.env.API_MASTER_MAX_TOTAL_MS;
+  process.env.API_MASTER_MAX_TOTAL_MS = '1'; // 若仍有读取点，1ms 即判 MAX_TOTAL_MS
   let r;
   try {
     r = await h.confirmSend({ provider: 'p', model: 'm' }, next, 100, { api: { provider: 'p', model: 'm' }, rounds: 1, ledgerFile: LEDGER_TMP, maxTotalMs: 1 });
   } finally {
-    if (prev === undefined) delete process.env.LLM_PRE_SEND_MAX_TOTAL_MS; else process.env.LLM_PRE_SEND_MAX_TOTAL_MS = prev;
+    if (prev === undefined) delete process.env.API_MASTER_MAX_TOTAL_MS; else process.env.API_MASTER_MAX_TOTAL_MS = prev;
   }
   assert.equal(r.ok, true, '持续有块（未提交）不再被判总时长超限');
   assert.equal(blocks, 20, `20 块全部读到（实际 ${blocks}）`);
@@ -973,7 +979,7 @@ test('P2 主对话队内直透（缺陷②）: 会话路由≠服务默认时不
   for await (const c of res) out.push(c);
   assert.deepEqual(sent, ['zai-coding-cn'], '主对话 API 命中队内直透、原样直发（v4.13 修复前：服务值 svc-default 压制 → 队外进循环）');
   assert.ok(!logs.some((l) => l.includes('队外')), '不再打「当前 API 不在可用队列（队外请求）」');
-  assert.ok(!logs.some((l) => l.startsWith('[llm-pre-send] 请求失败，进入重试：')), '未进重试循环');
+  assert.ok(!logs.some((l) => l.startsWith('[api-master] 请求失败，进入重试：')), '未进重试循环');
   const q = h.maintainQueue({ isMainDialogue: true, requestApi: { provider: 'zai-coding-cn', model: 'glm-5.3' }, rt: rtMixed }); // v4.14 现行口径：reqCtx.requestApi＝请求自带路由（intercept 组装同源）
   const avail = q.filter((e) => e.available);
   assert.equal(avail.length, 1, 'leader 建队可用项唯一');
@@ -986,7 +992,7 @@ test('P3 sleep 可中断（缺陷③）: 轮间等待中 abort 立即受控退�
   h.saveRegistry([]);
   const next = async () => { throw new Error('no such provider'); };
   const ac = new AbortController();
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-p3s-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-p3s-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   const t0 = Date.now();
   setTimeout(() => ac.abort(), 30);
@@ -1013,7 +1019,7 @@ test('P4 轮内 abort（缺陷③）: abort 后流内重发立即停、队列不
     await sleep(150); // 模拟在途流，abort 后宿主立即以 aborted finish 收尾（adapterFailureChunk 同型）
     return iterOf([{ type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'aborted by caller' } } }]);
   };
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-p4-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-p4-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   const t0 = Date.now();
   setTimeout(() => ac.abort(), 40);
@@ -1072,7 +1078,7 @@ test('N2 等待可中止: signal 中止后大循环秒级退出并落 aborted �
   writeFixture([{ provider: 'ghost-a', model: 'g1' }]);
   h.saveRegistry([]);
   h.writeState({ mainApi: null });
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-n2-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-n2-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   const next = async () => { throw new Error('boom'); };
   const ac = new AbortController();
@@ -1095,7 +1101,7 @@ test('N3 入口即中止: signal 已 aborted 时零尝试零等待直接受控�
   writeFixture([{ provider: 'ghost-a', model: 'g1' }]);
   h.saveRegistry([]);
   h.writeState({ mainApi: null });
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-n3-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-n3-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   let calls = 0;
   const next = async () => { calls += 1; throw new Error('boom'); };
@@ -1167,7 +1173,7 @@ const qFault = async (name, isLead, currentImpl, faultDesc) => test(name, async 
   assert.equal(out[out.length - 1].reason.kind, 'stop', '内容流正常返回');
   assert.deepEqual(sent, ['req-p'], '队内直透本请求 API，不试任何其他 API');
   assert.ok(!logs.some((l) => l.includes('当前 API 不在可用队列')), '不进队外路径（无队外 enter）');
-  assert.ok(!logs.some((l) => l.startsWith('[llm-pre-send] 请求失败，进入重试：')), '未进重试循环');
+  assert.ok(!logs.some((l) => l.startsWith('[api-master] 请求失败，进入重试：')), '未进重试循环');
 });
 await qFault('Q1 故障注入 leader×model.current 返回 null: 队列含 mainAPI、请求不进队外', true, () => null, '返回 null');
 await qFault('Q2 故障注入 leader×model.current 抛异常: 队列含 mainAPI、请求不进队外', true, () => { throw new Error('current boom'); }, '抛异常');
@@ -1340,7 +1346,7 @@ test('V1 循环中 abort 放行原生流（①）: intercept 返回 next(payload
   writeFixture([{ provider: 'ghost-a', model: 'g1' }]);
   h.saveRegistry([]);
   h.writeState({ mainApi: null });
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-v1-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-v1-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   const nativeAbortedChunk = { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'aborted by caller' } } };
   const ORIG = 'abort-passthru';
@@ -1360,7 +1366,7 @@ test('V1 循环中 abort 放行原生流（①）: intercept 返回 next(payload
   const out = [];
   for await (const c of res) out.push(c);
   assert.deepEqual(out, [nativeAbortedChunk], '消费得原生 aborted finish 分片（宿主 adapterFailureChunk 同型）');
-  assert.ok(!logs.some((l) => l.includes('llm-pre-send-aborted')), '零自定义错误串');
+  assert.ok(!logs.some((l) => l.includes('llm-pre-send-aborted') || l.includes('api-master-aborted')), '零自定义错误串（新旧名均不得出现）');
   const rows = fs.readFileSync(ledger, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.event === 'aborted');
   assert.equal(rows.length, 1, 'aborted 台账恰一行');
   fs.rmSync(ledger, { force: true });
@@ -1495,7 +1501,7 @@ test('S1 单飞门①: 同 sessionId 并发两请求只起一个循环；后来�
   h.saveRegistry([]);
   h.writeState({ mainApi: null });
   const sid = 's-sf1';
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-s1-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-s1-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   const leaderSent = [];
   const followerSent = [];
@@ -1542,7 +1548,7 @@ test('S2 单飞门②: 后来者按胜出 API 重发失败 → errorFinishStream
   h.saveRegistry([]);
   h.writeState({ mainApi: null });
   const sid = 's-sf2';
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-s2-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-s2-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   let betaCalls = 0;
   let signalLoopStarted;
@@ -1577,7 +1583,7 @@ test('S3 单飞门③: 在跑循环 abort → 后来者走 abortExit 口径放�
   h.saveRegistry([]);
   h.writeState({ mainApi: null });
   const sid = 's-sf3';
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-s3-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-s3-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   const nativeChunk = { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'aborted by caller' } } };
   const followerStream = iterOf([nativeChunk]);
@@ -1638,7 +1644,7 @@ test('S5 辅助/后台请求不排队（v4.19 ②）: purpose 非空一律不进
   assert.equal(h.runningLoops.size, 0, '辅助请求不登记单飞门');
   // B：有主循环在跑 → 仍立即放行（不附到其结局、不等待、不按胜出 API 重发）
   const sid = 's-sf5b';
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-s5-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-s5-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   const ac = new AbortController();
   const leaderNext = async () => { throw new Error('boom'); };
@@ -1680,18 +1686,18 @@ test('R1 无限循环复核（v4.18 ①）: 无轮数上限常量/环境变量�
   writeFixture([{ provider: 'ghost-a', model: 'g1' }]);
   h.saveRegistry([]);
   h.writeState({ mainApi: null });
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-r1-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-r1-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
-  process.env.LLM_PRE_SEND_MAX_ROUNDS = '1'; // 若仍存在读取点，round 会在 1 轮后 give-up
+  process.env.API_MASTER_MAX_ROUNDS = '1'; // 若仍存在读取点，round 会在 1 轮后 give-up
   let rounds = 0;
   const ac = new AbortController();
   setTimeout(() => ac.abort(), 80);
   try {
     await h.handleDisallowed({ provider: 'r1-req', model: 'r1', sessionId: 's-r1' }, async () => { throw new Error('no such provider'); }, null, ac.signal, { loopWaitMs: 5, firstChunkTimeoutMs: 100, ledgerFile: ledger, onRound: () => { rounds += 1; } }).catch(() => {});
   } finally {
-    delete process.env.LLM_PRE_SEND_MAX_ROUNDS;
+    delete process.env.API_MASTER_MAX_ROUNDS;
   }
-  assert.ok(rounds >= 5, `设 LLM_PRE_SEND_MAX_ROUNDS=1 仍继续多轮（实际 ${rounds} 轮）——无上限`);
+  assert.ok(rounds >= 5, `设 API_MASTER_MAX_ROUNDS=1 仍继续多轮（实际 ${rounds} 轮）——无上限`);
   const rows = fs.readFileSync(ledger, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   assert.ok(!rows.some((r) => r.event === 'give-up'), '零 give-up 行（放弃台账构造不存在）');
   const aborted = rows.filter((r) => r.event === 'aborted');
@@ -1712,7 +1718,7 @@ test('W1 等待提示时间戳＋去重窗口（v4.18 ③／v4.19 ③）: stdout
   await h.handleDisallowed({ provider: 'ts-req', model: 'tr', sessionId: 's-w1' }, async () => { throw new Error('boom'); }, null, ac.signal, { sleepMs: 5, firstChunkTimeoutMs: 100, ledgerFile: LEDGER_TMP }, { session: fakeSession, sessionId: 's-w1', notified: new Set() }).catch(() => {});
   const waitLines = logs.filter((l) => l.includes('所有 API 路径均不可用'));
   assert.ok(waitLines.length >= 1, '等待提示照发');
-  assert.match(waitLines[0], /^\[llm-pre-send\] \[\d{2}:\d{2}:\d{2}\] 所有 API 路径均不可用，等待 \d+ 秒后重试（第 1 轮，/, `stdout 句首时间戳（实际：${waitLines[0]}）`);
+  assert.match(waitLines[0], /^\[api-master\] \[\d{2}:\d{2}:\d{2}\] 所有 API 路径均不可用，等待 \d+ 秒后重试（第 1 轮，/, `stdout 句首时间戳（实际：${waitLines[0]}）`);
   const waitDone = gui.filter((g) => g.type === 'command/done').map((g) => g.data.text).find((t) => typeof t === 'string' && t.includes('所有 API 路径均不可用'));
   assert.ok(waitDone, 'GUI 通道有等待提示');
   assert.match(waitDone, /^\[\d{2}:\d{2}:\d{2}\] 所有 API 路径均不可用，等待 \d+ 秒后重试/, `commandText 句首时间戳（实际：${waitDone}）`);
@@ -1783,7 +1789,7 @@ test('U2 leader 切第三个 API 后子代理队列随读随变（v4.20 A）: �
 });
 
 test('U3 等待中变化提前醒（v4.20 B）: 可用集合变化／leader 分槽变化 → 不等满 waitMs 立即进下一轮', async () => {
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-u3-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-u3-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   // 阶段一：允许清单在等待中新增 API → 可用集合变化即提前醒来，下一轮打到新 API 成功
   writeFixture([{ provider: 'w-a', model: 'wa' }]);
@@ -1859,7 +1865,7 @@ test('U4 每 API 每轮 3 次（仅网络类）（v4.20 C）: 网络类 3 次才
   ]);
   h.saveRegistry([]);
   h.writeState({ mainApi: null });
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-u4-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-u4-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   const counts = new Map();
   let phase = 1;
@@ -1911,8 +1917,8 @@ test('X1 leader 读链实时比对（v4.21 R1）: payload=旧值、model.current
   h.writeState({ mainApi: null });
   const rt = rtLeadModel('s-x1', () => ({ provider: 'opencode-go', model: 'deepseek-v4.1-flash' }));
   const reqCtx = { identity: { kind: 'lead', sessionId: 's-x1' }, isMainDialogue: true, payload: { provider: 'amazon-bedrock', model: 'amazon.nova-pro-v1:0', sessionId: 's-x1' }, rt, ledgerFile: LEDGER_TMP };
-  const prev = process.env.LLM_PRE_SEND_DEV;
-  process.env.LLM_PRE_SEND_DEV = '1';
+  const prev = process.env.API_MASTER_DEV;
+  process.env.API_MASTER_DEV = '1';
   let trace = {};
   try {
     const q = h.maintainQueue(reqCtx);
@@ -1923,7 +1929,7 @@ test('X1 leader 读链实时比对（v4.21 R1）: payload=旧值、model.current
     assert.deepEqual(h.queueSourcesOf(q), { 'opencode-go::deepseek-v4.1-flash': 'model-current' }, '台账来源标注＝model-current');
     assert.ok(!avail.some((e) => h.keyOf(e) === 'amazon-bedrock::amazon.nova-pro-v1:0'), '旧 payload API 不再可用');
   } finally {
-    if (prev === undefined) delete process.env.LLM_PRE_SEND_DEV; else process.env.LLM_PRE_SEND_DEV = prev;
+    if (prev === undefined) delete process.env.API_MASTER_DEV; else process.env.API_MASTER_DEV = prev;
   }
   assert.equal(trace.source, 'model-current', 'trace 来源＝model-current');
   assert.ok(logs.some((l) => l.includes('以 model.current() 为准') && l.includes("mainApiSource='model-current'")), `devlog 标 model-current（实际：${logs.find((l) => l.includes('model.current()')) ?? '无'}）`);
@@ -1955,7 +1961,7 @@ test('X3 等待段中 leader 切换 → 唤醒并跟随新 API（v4.21 R1+R2+R3 
   writeFixture([]);
   h.saveRegistry([]);
   h.writeState({ mainApi: null });
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-x3-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-x3-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   let current = { provider: 'bedrock-x', model: 'old' };
   const rt = rtLeadModel('s-x3', () => current);
@@ -1996,7 +2002,7 @@ test('X4 switch-followed 台账行（v4.21 R5）: 字段完整且同一切换只
   writeFixture([]);
   h.saveRegistry([]);
   h.writeState({ mainApi: null });
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-x4-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-x4-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   let cur = { provider: 'new-q', model: 'nq' };
   const rt = rtLeadModel('s-x4', () => cur);
@@ -2066,7 +2072,7 @@ test('SW1 等待段实时比对写槽（W1）: leader 切换（model.current 返
     if (!switched) { switched = true; setTimeout(() => { currentApiRef.value = { provider: 'new-p', model: 'new-m' }; }, 10); } // 首败后用户切换（不再有新请求经过 intercept——07a2aaa0 事件序）
     throw new Error('Provider is not configured'); // 确定性错误：同 API 一轮只试一次，轮次边界干净
   };
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-sw1-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-sw1-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   const reqCtx = { identity: { kind: 'lead', sessionId: sid, name: 'lead', depth: 0, source: 'sessions' }, isMainDialogue: true, requestApi: { provider: 'old-p', model: 'old-m' }, rt, notified: new Set() };
   const t0 = Date.now();
@@ -2126,7 +2132,7 @@ test('SW3 切换前后两轮台账来源（W1 落账）: 切换前轮 sources=re
     if (!switched) { switched = true; setTimeout(() => { currentApiRef.value = { provider: 'new-p', model: 'new-m' }; }, 10); }
     throw new Error('Provider is not configured');
   };
-  const ledger = path.join(os.tmpdir(), `llm-pre-send-sw3-${process.pid}-${Date.now()}.jsonl`);
+  const ledger = path.join(os.tmpdir(), `api-master-sw3-${process.pid}-${Date.now()}.jsonl`);
   fs.rmSync(ledger, { force: true });
   const reqCtx = { identity: { kind: 'lead', sessionId: sid, name: 'lead', depth: 0, source: 'sessions' }, isMainDialogue: true, requestApi: { provider: 'old-p', model: 'old-m' }, rt, notified: new Set() };
   const res = await h.handleDisallowed({ provider: 'old-p', model: 'old-m', sessionId: sid }, next, rt, null, { loopWaitMs: 60000, loopWaitSegmentMs: 40, firstChunkTimeoutMs: 100, ledgerFile: ledger }, reqCtx);

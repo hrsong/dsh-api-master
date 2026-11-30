@@ -4,7 +4,8 @@
  * 覆盖（任务书变更后）：apiSwitches 的 CRUD/时段校验/非法拒绝；三任务池结构校验
  * （池内不再有 enabled/window，schema 拒绝多余结构或忽略并测试）；池 CRUD 与顺序保持；
  * 关键防偷跑测试（关闭 apiSwitches 某 provider 后三个池候选都排除它）；普通池与
- * allowedModels 的导出/导入映射；空池；自检（pre-llm 未安装 warn / 已安装 ok）。
+ * allowedModels 的导出/导入映射；空池；profile yml 解析；presetTaskMap 存储（合并 A 方案新增）。
+ * 合并迁移（2026-11-30）：原「成对自检 inspectPreSendPresence」三断言随函数删除（自己检自己无意义）。
  * 全部用 os.tmpdir() 一次性目录，不触真实 ~。
  */
 import assert from 'node:assert/strict';
@@ -15,7 +16,10 @@ import path from 'node:path';
 
 import {
   createModelPoolStore,
+  createPresetTaskMapStore,
   validateModelPool,
+  validatePresetTaskMap,
+  normalizePresetTaskMap,
   validateTimeWindow,
   normalizeModelPool,
   isSwitchActive,
@@ -23,12 +27,13 @@ import {
   exportAllowedModels,
   importAllowedModels,
   readAllowedModelsFromProfileYml,
-  inspectPreSendPresence,
   resolveProfileYml,
   emptyModelPool,
   DEFAULT_MODEL_POOL_PATH,
+  DEFAULT_PRESET_TASK_MAP_PATH,
   MODEL_POOL_VERSION,
   POOL_KINDS,
+  TASK_KINDS,
 } from '../lib/model-pool.mjs';
 
 function tmpDir() {
@@ -234,17 +239,16 @@ test('导出/导入映射：普通池 → allowedModels（provider+model 复合�
   assert.deepEqual(importAllowedModels([{ provider: 'a' }]), [], '缺 model 拒绝');
 });
 
-/* ---------- ⑤ profile 解析与自检（追加约束：成对绑定） ---------- */
+/* ---------- ⑤ profile 解析（合并后钩子侧 getAllowedApis 与面板兜底同源） ---------- */
 
 function sampleProfileYml() {
   return [
     '- id: agent-default-model',
     '  name: "@deepseek-ai/dsh-agent-default-model"',
     '  config: { provider: test-y, model: test-model }',
-    '- id: llm-pre-send',
-    '  name: "@local/dsh-llm-pre-send"',
-    '  config:',
-    '    corePath: C:/x/hook-core.mjs',
+    '- id: api-master',
+    '  name: "@local/api-master"',
+    '  config: {}',
     '- id: subagent-model-selection-settings',
     '  name: "@deepseek-ai/dsh-tool-subagent"',
     '  config:',
@@ -268,23 +272,11 @@ test('readAllowedModelsFromProfileYml：解析 subagent-model-selection-settings
   assert.deepEqual(readAllowedModelsFromProfileYml(path.join(dir, 'missing.yml')), [], '文件缺失 → 空');
 });
 
-test('inspectPreSendPresence：未安装 → warn（sup 出 appending 约束：单独在役＝池无人消费）＋ 已安装 → ok', () => {
-  const dir = tmpDir();
-  const yml = path.join(dir, 'cordis.patch.yml');
-  nodeFs.writeFileSync(yml, sampleProfileYml(), 'utf8');
-  const present = inspectPreSendPresence({ profilePath: yml });
-  assert.equal(present.present, true, '已装 dsh-llm-pre-send → ok');
-  assert.match(present.matched, /dsh-llm-pre-send/);
-  const absentYml = path.join(dir, 'absent.yml');
-  nodeFs.writeFileSync(absentYml, [
-    '- id: agent-default-model',
-    '  name: "@deepseek-ai/dsh-agent-default-model"',
-    '  config: { provider: test-y, model: test-model }',
-  ].join('\n'), 'utf8');
-  const absent = inspectPreSendPresence({ profilePath: absentYml });
-  assert.equal(absent.present, false, '未装 → warn 态（apply 时打一行 WARN）');
-  const missing = inspectPreSendPresence({ profilePath: path.join(dir, 'nope.yml') });
-  assert.equal(missing.present, false, 'profile 文件缺失 → warn 态');
+test('合并迁移：lib/model-pool.mjs 不再导出 inspectPreSendPresence（成对自检整体作废）', async () => {
+  const mod = await import('../lib/model-pool.mjs');
+  assert.equal('inspectPreSendPresence' in mod, false, '函数已删除——单一插件自己检自己无意义');
+  const idx = await import('../lib/index.js');
+  assert.equal('inspectPreSendPresence' in idx, false, 'index.js 再导出面同步删除');
 });
 
 test('resolveProfileYml：DSH_PROFILE/DSH_HOME 两级解析（testkit 隔离家园可读）', () => {
@@ -292,4 +284,50 @@ test('resolveProfileYml：DSH_PROFILE/DSH_HOME 两级解析（testkit 隔离家�
   assert.equal(p, path.join('C:/x/home', '.dsh', 'profiles', 'plugtest-x', 'cordis.patch.yml'));
   const web = resolveProfileYml({});
   assert.equal(web, path.join(os.homedir(), '.dsh', 'profiles', 'web', 'cordis.patch.yml'), '缺省 web profile');
+});
+
+/* ---------- ⑥ presetTaskMap 存储（合并 A 方案新增，用户裁决 2：逻辑型按 agentPreset 映射） ---------- */
+
+test('validatePresetTaskMap/normalizePresetTaskMap：合法映射通过；非法值/空键/非对象拒绝', () => {
+  assert.deepEqual(validatePresetTaskMap({ reviewer: 'logic', worker: 'normal', vision: 'multimodal' }), { ok: true, errors: [] });
+  const norm = normalizePresetTaskMap({ ' reviewer ': 'logic', worker: 'normal' });
+  assert.deepEqual(norm.data, { reviewer: 'logic', worker: 'normal' }, '键 trim');
+  assert.equal(validatePresetTaskMap({ x: 'unknown' }).ok, false, '值不在 TASK_KINDS 拒绝');
+  assert.equal(validatePresetTaskMap({ '': 'logic' }).ok, false, '空键拒绝');
+  assert.equal(validatePresetTaskMap(null).ok, false);
+  assert.equal(validatePresetTaskMap([]).ok, false, '数组拒绝');
+  assert.deepEqual([...TASK_KINDS], ['logic', 'normal', 'multimodal'], '任务类型枚举与 POOL_KINDS 同序');
+});
+
+test('createPresetTaskMapStore：set 落盘原子写＋内存读；非法不落盘；回载；默认路径常量', async () => {
+  const dir = tmpDir();
+  const p = path.join(dir, 'preset.json');
+  const store = createPresetTaskMapStore({ statePath: p, fs: nodeFs });
+  assert.deepEqual(store.get(), {}, '未配置返回空映射（结构恒定）');
+  const r = await store.set({ reviewer: 'logic', worker: 'normal' });
+  assert.equal(r.ok, true);
+  assert.deepEqual(store.get(), { reviewer: 'logic', worker: 'normal' }, '内存读即新值');
+  const onDisk = JSON.parse(nodeFs.readFileSync(p, 'utf8'));
+  assert.deepEqual(onDisk, { version: 1, presetTaskMap: { reviewer: 'logic', worker: 'normal' } }, '落盘形状');
+  const bad = await store.set({ x: 'nope' });
+  assert.equal(bad.ok, false, '非法不落盘');
+  assert.deepEqual(JSON.parse(nodeFs.readFileSync(p, 'utf8')).presetTaskMap, { reviewer: 'logic', worker: 'normal' }, '盘上值不变');
+  // 回载：另一实例读同一文件
+  const store2 = createPresetTaskMapStore({ statePath: p, fs: nodeFs });
+  assert.deepEqual(store2.get(), { reviewer: 'logic', worker: 'normal' }, '新实例从盘回载');
+  // 整表覆盖（删除键）
+  await store.set({ worker: 'multimodal' });
+  assert.deepEqual(store.get(), { worker: 'multimodal' }, '整表覆盖：reviewer 键被移除');
+  assert.equal(DEFAULT_PRESET_TASK_MAP_PATH.endsWith('.dsh_rule_api_master_preset_task_map.json'), true, '默认路径常量');
+});
+
+test('isSwitchActive 跨零点时段：22:00-08:00 → 23:00 与 03:00 在窗内，12:00 在窗外', () => {
+  const sw = { provider: 'p', enabled: true, window: '22:00-08:00' };
+  const min = (h, m) => h * 60 + m;
+  assert.equal(isSwitchActive(sw, min(23, 0)), true, '23:00 在跨零点窗内');
+  assert.equal(isSwitchActive(sw, min(3, 0)), true, '03:00 在跨零点窗内（次日段）');
+  assert.equal(isSwitchActive(sw, min(22, 0)), true, '起点含');
+  assert.equal(isSwitchActive(sw, min(8, 0)), false, '终点不含');
+  assert.equal(isSwitchActive(sw, min(12, 0)), false, '12:00 在窗外');
+  assert.equal(isSwitchActive({ ...sw, enabled: false }, min(23, 0)), false, '关闭恒不可用');
 });

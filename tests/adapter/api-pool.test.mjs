@@ -4,21 +4,23 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-// ===== api-master 池接线单测（api-master 两步直连·第二步，≥10 例） =====
+// ===== api-master 池消费面单测（合并 A 方案：进程内 store 直读，废除跨仓文件契约） =====
 // 环境隔离（必须全部在 import 前设置，hook-core 的状态件路径是模块加载期求值）：
-//   DSH_PROFILE 假 profile（允许清单 fixture）＋ LLM_PRE_SEND_STATE_FILE/REGISTRY_FILE/LIMITS_FILE
-//   ＋ API_MASTER_POOLS_FILE（池文件，api-pool.mjs 惰性求值，测试内可随时改写文件）。
-// 语义依据 reports/AGENT_ROLE_MAP_DESIGN.md（第一步定稿）。
+//   DSH_PROFILE 假 profile（允许清单 fixture）＋ API_MASTER_STATE_FILE/REGISTRY_FILE/LIMITS_FILE。
+// 池数据不再经文件：用真实 createPoolStore / createModelPoolStore / createPresetTaskMapStore 建内存 store，
+// 经 createHookAdapter().getPoolReader() 注入核心（setPoolReader）——测的是真实接线而非 mock。
+// 语义依据 reports/AGENT_ROLE_MAP_DESIGN.md、reports/PRE_SEND_MERGE_PLAN.md §4.1、用户四项裁决（2026-11-30）。
 const PROFILE_NAME = 'llmpresend-apipool-test';
 const PROFILE_DIR = path.join(os.homedir(), '.dsh', 'profiles', PROFILE_NAME);
+// 合并注：getAllowedApis 已合一到 lib/model-pool.mjs resolveProfileYml（认 DSH_HOME，面板同口径）。本套件 fixture 按 os.homedir() 构造，
+// 故须清掉宿主 shell 继承的 DSH_HOME，否则路径解析到 <DSH_HOME>/.dsh/... 与 fixture 分叉（隔离失效）。
+if (process.env.DSH_HOME) delete process.env.DSH_HOME;
 process.env.DSH_PROFILE = PROFILE_NAME;
 fs.mkdirSync(PROFILE_DIR, { recursive: true });
 const TMP_BASE = fs.mkdtempSync(path.join(os.tmpdir(), `api-pool-test-${process.pid}-`));
-const POOLS_FILE = path.join(TMP_BASE, 'pools.json');
-process.env.LLM_PRE_SEND_STATE_FILE = path.join(TMP_BASE, 'state.json');
-process.env.LLM_PRE_SEND_REGISTRY_FILE = path.join(TMP_BASE, 'registry.json');
-process.env.LLM_PRE_SEND_LIMITS_FILE = path.join(TMP_BASE, 'limits.json');
-process.env.API_MASTER_POOLS_FILE = POOLS_FILE;
+process.env.API_MASTER_STATE_FILE = path.join(TMP_BASE, 'state.json');
+process.env.API_MASTER_REGISTRY_FILE = path.join(TMP_BASE, 'registry.json');
+process.env.API_MASTER_LIMITS_FILE = path.join(TMP_BASE, 'limits.json');
 fs.writeFileSync(path.join(PROFILE_DIR, 'cordis.patch.yml'), [
   '- id: agent-default-model',
   '  config:',
@@ -38,20 +40,47 @@ fs.writeFileSync(path.join(PROFILE_DIR, 'cordis.patch.yml'), [
 
 const api = await import('../../lib/adapter/api-pool.mjs');
 const h = await import('../../lib/adapter/hook-core.mjs');
+const { createPoolStore } = await import('../../lib/pool.mjs');
+const { createModelPoolStore, createPresetTaskMapStore } = await import('../../lib/model-pool.mjs');
+const { createHookAdapter } = await import('../../lib/adapter/plugin-shell.mjs');
 
-/** 写池文件（dsh-api-master/lib/pool.mjs persist 同构形状）。 */
-function writePool(pools) {
-  fs.writeFileSync(POOLS_FILE, `${JSON.stringify({ version: 1, pools }, null, 2)}\n`, 'utf8');
-  api.__resetPoolCacheForTest(); // 单测直改文件后强制下次重读（等价 mtime/size 变化的自然失效）
+/** 三个真实 store（内存态；落盘指向临时目录）。 */
+const poolStore = createPoolStore({ statePath: path.join(TMP_BASE, 'pools.json'), onDebug: null });
+const modelPoolStore = createModelPoolStore({ statePath: path.join(TMP_BASE, 'model-pool.json'), onDebug: null });
+const presetTaskMapStore = createPresetTaskMapStore({ statePath: path.join(TMP_BASE, 'preset-map.json') });
+/** 时钟注入（时段窗用例可控）。 */
+let fixedMinute = null;
+const adapter = createHookAdapter({ poolStore, modelPoolStore, presetTaskMapStore, nowMinute: () => fixedMinute });
+
+/** 写会话池（等价面板 pool.set；同步落地）。 */
+async function writePool(pools) {
+  for (const [sid, pool] of Object.entries(pools)) {
+    const r = await poolStore.set(sid, { ...pool, updatedAt: Date.now() });
+    assert.equal(r.ok, true, `writePool ${sid}: ${r.errors?.join(';')}`);
+  }
 }
-/** 标准槽 fixture。 */
+/** 写模型池（等价面板 modelPool.set）。 */
+async function writeModelPool(mp) {
+  const r = await modelPoolStore.set(mp);
+  assert.equal(r.ok, true, `writeModelPool: ${r.errors?.join(';')}`);
+}
+/** 标准 slot fixture。 */
 const slotOf = (over = {}) => ({
   useSystem: false, configureTeam: false, configureTask: false,
   apis: [
     { name: 'alpha', main: 'alpha', team: '', task: '' },
     { name: 'beta', main: '', team: 'beta', task: 'beta' },
   ],
-  updatedAt: 1,
+  ...over,
+});
+/** 标准模型池 fixture：总开关 alpha/beta/gamma 全开；任务池 logic=[gamma], normal=[alpha,beta], multimodal=[gamma]。 */
+const modelPoolOf = (over = {}) => ({
+  apiSwitches: [
+    { provider: 'alpha', enabled: true, window: null },
+    { provider: 'beta', enabled: true, window: null },
+    { provider: 'gamma', enabled: true, window: null },
+  ],
+  pools: { logic: [{ provider: 'gamma', model: 'g1' }], normal: [{ provider: 'alpha', model: 'm1' }, { provider: 'beta', model: 'm2' }], multimodal: [{ provider: 'gamma', model: 'g1' }] },
   ...over,
 });
 
@@ -64,40 +93,40 @@ test('P1 角色映射 poolColumnOf: lead→main 列（2026-11-30 修订：作兜
   }
 });
 
-test('P2 槽缺失 → null（不限制，fail-open）', () => {
-  writePool({ 'other-session': slotOf() });
+test('P2 槽缺失 → null（不限制，fail-open）', async () => {
+  await writePool({ 'other-session': slotOf() });
   assert.equal(api.resolvePoolAllowSet('absent-session', 'subagent'), null, '会话无槽位＝未配置＝不限制');
 });
 
-test('P3 useSystem=true → null（不限制）；false 正常取集', () => {
-  writePool({ s1: slotOf({ useSystem: true }) });
+test('P3 useSystem=true → null（不限制）；false 正常取集', async () => {
+  await writePool({ s1: slotOf({ useSystem: true }) });
   assert.equal(api.resolvePoolAllowSet('s1', 'subagent'), null, 'useSystem＝系统默认，池不生效');
-  writePool({ s1: slotOf() });
+  await writePool({ s1: slotOf() });
   assert.deepEqual([...api.resolvePoolAllowSet('s1', 'subagent')], ['alpha'], 'useSystem=false 正常取集（configureTask 默认 false → subagent 镜像 main 列）');
 });
 
-test('P4 三列取集: main 列 alpha、team 列 beta、task 列 beta（configure*=true 独立列）', () => {
-  writePool({ s1: slotOf({ configureTeam: true, configureTask: true }) });
+test('P4 三列取集: main 列 alpha、team 列 beta、task 列 beta（configure*=true 独立列）', async () => {
+  await writePool({ s1: slotOf({ configureTeam: true, configureTask: true }) });
   assert.deepEqual([...api.resolvePoolAllowSet('s1', 'lead')], ['alpha'], 'lead 回 main 列（2026-11-30 修订：作兜底候选集，useSystem=false 时非 null）');
   assert.deepEqual([...api.resolvePoolAllowSet('s1', 'teammate')], ['beta'], 'team 独立列');
   assert.deepEqual([...api.resolvePoolAllowSet('s1', 'subagent')], ['beta'], 'task 独立列');
   assert.deepEqual([...api.resolvePoolAllowSet('s1', 'unknown')], ['alpha'], '未知身份回落 main 列（fail-open 链第一层）');
 });
 
-test('P5 继承镜像: configureTeam=false → teammate 取 main 列（alpha），非 team 列', () => {
-  writePool({ s1: slotOf({ configureTeam: false }) });
+test('P5 继承镜像: configureTeam=false → teammate 取 main 列（alpha），非 team 列', async () => {
+  await writePool({ s1: slotOf({ configureTeam: false }) });
   assert.deepEqual([...api.resolvePoolAllowSet('s1', 'teammate')], ['alpha'], '未单独配置团队席→镜像主对话列');
 });
 
-test('P6 继承镜像（task 同构）: configureTask=false → subagent 取 main 列；true 取 task 列', () => {
-  writePool({ s1: slotOf({ configureTask: false }) });
+test('P6 继承镜像（task 同构）: configureTask=false → subagent 取 main 列；true 取 task 列', async () => {
+  await writePool({ s1: slotOf({ configureTask: false }) });
   assert.deepEqual([...api.resolvePoolAllowSet('s1', 'subagent')], ['alpha'], '任务席未单独配置→镜像 main 列');
-  writePool({ s1: slotOf({ configureTask: true }) });
+  await writePool({ s1: slotOf({ configureTask: true }) });
   assert.deepEqual([...api.resolvePoolAllowSet('s1', 'subagent')], ['beta'], '单独配置→task 列独立值');
 });
 
-test('P7 列全不勾 → 空 Set（限制语义：自动候选全剔除，设计档 §4 修正口径）', () => {
-  writePool({ s1: slotOf({ configureTask: true, apis: [
+test('P7 列全不勾 → 空 Set（限制语义：自动候选全剔除，设计档 §4 修正口径）', async () => {
+  await writePool({ s1: slotOf({ configureTask: true, apis: [
     { name: 'alpha', main: 'alpha', team: '', task: '' },
     { name: 'beta', main: '', team: '', task: '' },
   ] }) });
@@ -105,16 +134,23 @@ test('P7 列全不勾 → 空 Set（限制语义：自动候选全剔除，设�
   assert.ok(set instanceof Set && set.size === 0, '空 Set≠null：全不勾＝明确配置全关（可依用户批语反转）');
 });
 
-test('P8 坏档/文件缺失 → null（fail-open，不抛错）', () => {
-  fs.writeFileSync(POOLS_FILE, '{ 这不是 JSON', 'utf8');
-  api.__resetPoolCacheForTest();
-  assert.equal(api.resolvePoolAllowSet('s1', 'subagent'), null, '坏档→不限制');
-  fs.rmSync(POOLS_FILE, { force: true });
-  api.__resetPoolCacheForTest();
-  assert.equal(api.resolvePoolAllowSet('s1', 'subagent'), null, '文件不存在→不限制');
-  fs.writeFileSync(POOLS_FILE, '{"version":1,"no-pools-key":{}}', 'utf8');
-  api.__resetPoolCacheForTest();
-  assert.equal(api.resolvePoolAllowSet('s1', 'subagent'), null, '缺 pools 键→不限制');
+test('P8 坏档/reader 缺席 → null（fail-open，不抛错）——合并后口径：store 槽位非法时 load 期即被丢弃，钩子读到 null', async () => {
+  // createPoolStore.load 对非法槽位 validatePool 不过即不入内存 map（pool.mjs 既有行为）→ 钩子侧读到 null
+  const badStore = createPoolStore({ statePath: path.join(TMP_BASE, 'bad-pools.json'), onDebug: null });
+  const prev = api.getPoolReader();
+  api.setPoolReader({ sessionAllowSet: (sid, kind) => api.sessionAllowSetOf(badStore.get(sid), kind) });
+  try {
+    assert.equal(api.resolvePoolAllowSet('s1', 'subagent'), null, '槽缺失→不限制');
+    assert.equal(api.sessionAllowSetOf(null, 'subagent'), null, 'pool=null → null');
+    assert.equal(api.sessionAllowSetOf([], 'subagent'), null, 'pool 非对象 → null');
+    assert.equal(api.sessionAllowSetOf({ useSystem: 'yes' }, 'subagent') instanceof Set, true, 'useSystem 非 true 按配置处理（空 Set）');
+  } finally {
+    api.setPoolReader(prev);
+  }
+  // reader 完全缺席 → null
+  api.setPoolReader(null);
+  try { assert.equal(api.resolvePoolAllowSet('s1', 'subagent'), null, '无 reader＝fail-open'); }
+  finally { api.setPoolReader(adapter.getPoolReader()); }
 });
 
 test('P9 poolAllowsCandidate: null 集恒放行；leader-slot/request-payload 豁免；allowlist 三自动来源按集判定', () => {
@@ -130,21 +166,21 @@ test('P9 poolAllowsCandidate: null 集恒放行；leader-slot/request-payload �
   assert.equal(api.isPoolAutoSource('allowlist'), true);
 });
 
-test('P10 mtime 缓存失效: 池文件内容变化（size 变）→ 下次解析读到新值（pool.set 后下一请求生效）', () => {
-  writePool({ s1: slotOf({ configureTask: true }) }); // task 列＝beta
+test('P10 store set 后下一请求生效（原 mtime 缓存失效用例改写为 store 断言）：pool.set 改写 → 下次 resolvePoolAllowSet 读到新值', async () => {
+  await writePool({ s1: slotOf({ configureTask: true }) }); // task 列＝beta
   assert.deepEqual([...api.resolvePoolAllowSet('s1', 'subagent')], ['beta']);
-  // 模拟 pool.set 改写（不经 __reset，靠 size/mtime 变化自然失效；再补一次强制失效路径）
-  const next = { version: 1, pools: { s1: slotOf({ configureTask: true, apis: [
+  await writePool({ s1: slotOf({ configureTask: true, apis: [
     { name: 'gamma', main: 'gamma', team: '', task: 'gamma' },
     { name: 'beta', main: '', team: 'beta', task: 'beta' },
-  ] }) } };
-  fs.writeFileSync(POOLS_FILE, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
-  assert.deepEqual([...api.resolvePoolAllowSet('s1', 'subagent')], ['gamma', 'beta'], '写盘后（stat 变化）缓存失效、读到新集合');
-  assert.deepEqual([...api.resolvePoolAllowSet('s1', 'subagent')], ['gamma', 'beta'], '未再写盘→读缓存同值');
+  ] }) });
+  assert.deepEqual([...api.resolvePoolAllowSet('s1', 'subagent')], ['gamma', 'beta'], 'store.set 后内存即新值（零缓存失效逻辑）');
+  assert.deepEqual([...api.resolvePoolAllowSet('s1', 'subagent')], ['gamma', 'beta'], '再读同值');
 });
 
-test('P11 集成·subagent 建队: 池槽键＝leader 链根（面板给主对话配池约束其子代理），allowlist 项不在池集被剔除、本请求 payload 豁免保留', () => {
-  writePool({ lead1: slotOf({ configureTask: true }) }); // 槽键＝leader 链根 lead1（sub1 经 parentSession 链解析）
+// —— 集成：经 hook-core.queuePlanOf 验证建队 ——
+
+test('P11 集成·subagent 建队: 池槽键＝leader 链根（面板给主对话配池约束其子代理），allowlist 项不在池集被剔除、本请求 payload 豁免保留', async () => {
+  await writePool({ lead1: slotOf({ configureTask: true }) }); // 槽键＝leader 链根 lead1（sub1 经 parentSession 链解析）
   h.writeState({ mainApis: { lead1: { provider: 'lead-api', model: 'lm', source: 'test', updatedAt: 1, writerSessionId: 'lead1' } } });
   h.saveRegistry([]);
   const rt = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [
@@ -161,8 +197,8 @@ test('P11 集成·subagent 建队: 池槽键＝leader 链根（面板给主对�
   assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist').map((it) => it.api.provider), ['beta']);
 });
 
-test('P12 集成·teammate 建队: configureTeam=true → allowlist 按团队列过滤（槽键＝teammate 的 leader 链根）', () => {
-  writePool({ 'lead-t1': slotOf({ configureTeam: true }) }); // 槽键＝team1 经 parentSession 链解析出的 lead-t1
+test('P12 集成·teammate 建队: configureTeam=true → allowlist 按团队列过滤（槽键＝teammate 的 leader 链根）', async () => {
+  await writePool({ 'lead-t1': slotOf({ configureTeam: true }) });
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   const rt = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [
@@ -175,38 +211,39 @@ test('P12 集成·teammate 建队: configureTeam=true → allowlist 按团队列
   assert.deepEqual(allow, ['beta'], '团队席：允许清单按 team 列过滤（alpha 不在团队列被剔除）');
 });
 
-test('P13 集成·leader 手选优先＋池 main 列兜底（2026-11-30 用户原话「主对话手动选择的模型优先，不可用时使用为主对话设置的api池」）: 手选 provider 恒在候选首位，池 main 列 provider 作为失败后的兜底候选；手选 provider 本身不过池', () => {
-  writePool({ lead1: slotOf() }); // 池配置了 main 列＝{alpha}（useSystem:false）
+test('P13 集成·leader 手选优先＋任务池兜底（2026-11-30 用户原话「主对话手动选择的模型优先，不可用时使用为主对话设置的api池」）: 手选 provider 恒在候选首位，任务池 ∩ 会话池 main 列 ∩ 开关作兜底候选；手选 provider 本身不过池不过开关', async () => {
+  await writePool({ lead1: slotOf() }); // 会话池 main 列＝{alpha}
+  await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [{ provider: 'alpha', model: 'mp-alpha' }, { provider: 'beta', model: 'mp-beta' }, { provider: 'gamma', model: 'g1' }], multimodal: [] } }));
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   const rt = { ctx: { get: () => undefined } };
   const plan = h.queuePlanOf({ identity: { kind: 'lead', sessionId: 'lead1' }, isMainDialogue: true,
     requestApi: { provider: 'hand-picked', model: 'hp1' }, rt });
-  const providers = plan.items.map((it) => it.api.provider);
-  assert.deepEqual(providers, ['hand-picked', 'alpha'], 'leader 队列＝手选首位＋池 main 列兜底候选（alpha 来自池，非 allowlist 全量——beta 不在 main 列不出现）');
+  assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand-picked', 'alpha'], 'leader 队列＝手选首位＋任务池∩会话池兜底（alpha 同时在 normal 池与会话池 main 列；beta 在池但不在会话池；gamma 在池但不在会话池）');
   assert.equal(plan.items[0].source, 'request-payload', '手选（mainAPI）来源标注保留');
   const fb = plan.items.find((it) => it.api.provider === 'alpha');
-  assert.equal(fb.source, 'pool-fallback', '池兜底候选来源＝pool-fallback');
-  assert.equal(fb.api.model, 'm1', 'model 优先取既有登记/允许清单同 provider 项（alpha::m1 来自 fixture allowlist）');
+  assert.equal(fb.source, 'model-pool', '任务池兜底候选来源＝model-pool（替代旧 pool-fallback）');
+  assert.equal(fb.api.model, 'mp-alpha', 'model 直接取任务池条目（不再推断）');
+  assert.equal(plan.taskKind, 'normal', '无 image、无 preset 映射 → normal');
 });
 
-test('P13b 集成·手选 provider 恰在池内时不重复入列（按 provider 去重）: 池 main 同时含手选与池外项', () => {
-  writePool({ lead1: slotOf({ apis: [
+test('P13b 集成·手选 provider 恰在池内时不重复入列（按 provider+model 键去重）', async () => {
+  await writePool({ lead1: slotOf({ apis: [
     { name: 'hand-picked', main: 'hand-picked', team: '', task: '' },
     { name: 'alpha', main: 'alpha', team: '', task: '' },
-    { name: 'beta', main: 'beta', team: '', task: '' },
-  ] }) }); // main 集＝{hand-picked, alpha, beta}
+  ] }) });
+  await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [{ provider: 'hand-picked', model: 'hp1' }, { provider: 'alpha', model: 'm1' }], multimodal: [] } }));
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   const rt = { ctx: { get: () => undefined } };
   const plan = h.queuePlanOf({ identity: { kind: 'lead', sessionId: 'lead1' }, isMainDialogue: true,
     requestApi: { provider: 'hand-picked', model: 'hp1' }, rt });
-  assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand-picked', 'alpha', 'beta'], '手选不重复，池内其余 provider 按序在后');
+  assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand-picked', 'alpha'], '手选不重复，池内其余条目按序在后');
 });
 
-test('P14 集成·自动兜底候选被滤: 请求不在场时 model-current/legacy-state 不在池集 → 剔除（槽键＝leader 链根）', () => {
-  writePool({ lead2: slotOf({ configureTask: true }) }); // 槽键＝sub2 经 parentSession 链解析出的 lead2
-  h.writeState({ mainApi: { provider: 'delta', model: 'm4' } }); // 旧单键 → legacy-state 来源
+test('P14 集成·自动兜底候选被滤: 请求不在场时 model-current/legacy-state 不在池集 → 剔除（槽键＝leader 链根）', async () => {
+  await writePool({ lead2: slotOf({ configureTask: true }) });
+  h.writeState({ mainApi: { provider: 'delta', model: 'm4' } });
   h.saveRegistry([]);
   const rt = { ctx: { get: (n) => {
     if (n === 'sessions') return { list: () => [
@@ -219,12 +256,12 @@ test('P14 集成·自动兜底候选被滤: 请求不在场时 model-current/leg
   const plan = h.queuePlanOf({ identity: { kind: 'subagent', sessionId: 'sub2' }, isMainDialogue: false, rt });
   const providers = plan.items.map((it) => it.api.provider);
   assert.ok(!providers.includes('delta'), 'legacy-state 旧单键不在池集被剔除');
-  // gamma（model-current）同样不在 task 集 → 剔除；只留 beta
-  assert.deepEqual(providers, ['beta'], '请求不在场时自动兜底全部过池（实际 ' + JSON.stringify(providers) + '）');
+  assert.ok(!providers.includes('gamma'), 'gamma（model-current）不在 task 集 → 剔除');
+  assert.deepEqual(providers, ['beta'], '请求不在场时自动兜底全部过池（任务池 gamma 不在会话池 task 列亦剔除）（实际 ' + JSON.stringify(providers) + '）');
 });
 
-test('P15 集成·未知身份直调口径: allowlist 按 main 列回落过滤（槽键＝unknown 会话的链根）；mainAPI 链（豁免面）不滤', () => {
-  writePool({ 'unk-lead': slotOf() }); // 槽键＝unk1 经 parentSession 链解析出的 unk-lead；main 集＝{alpha}
+test('P15 集成·未知身份直调口径: allowlist 按 main 列回落过滤（槽键＝unknown 会话的链根）；mainAPI 链（豁免面）不滤', async () => {
+  await writePool({ 'unk-lead': slotOf() });
   h.writeState({ mainApi: { provider: 'delta', model: 'm4' } });
   h.saveRegistry([]);
   const rt = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [
@@ -237,7 +274,7 @@ test('P15 集成·未知身份直调口径: allowlist 按 main 列回落过滤�
   assert.ok(plan.items.some((it) => it.api.provider === 'delta'), 'v4.15 mainAPI 链产物（legacy-state 标注）属豁免面不滤');
 });
 
-test('P16 集成·池 set 后下一次建队即生效（缓存失效→allowlist 剔除翻转；槽键＝leader 链根）', () => {
+test('P16 集成·池 set 后下一次建队即生效（allowlist 剔除翻转；槽键＝leader 链根）', async () => {
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   const rt = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [
@@ -246,13 +283,13 @@ test('P16 集成·池 set 后下一次建队即生效（缓存失效→allowlist
   ] } : undefined) } };
   const subCtx = () => ({ identity: { kind: 'subagent', sessionId: 'sub3' }, isMainDialogue: false,
     requestApi: { provider: 'zai-coding-cn', model: 'glm-5.3' }, rt });
-  writePool({ lead3: slotOf({ configureTask: true, apis: [
+  await writePool({ lead3: slotOf({ configureTask: true, apis: [
     { name: 'alpha', main: 'alpha', team: '', task: 'alpha' },
     { name: 'beta', main: '', team: 'beta', task: '' },
   ] }) }); // task 集＝{alpha}
   let plan = h.queuePlanOf(subCtx());
   assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist').map((it) => it.api.provider), ['alpha']);
-  writePool({ lead3: slotOf({ configureTask: true, apis: [
+  await writePool({ lead3: slotOf({ configureTask: true, apis: [
     { name: 'alpha', main: 'alpha', team: '', task: '' },
     { name: 'beta', main: '', team: 'beta', task: 'beta' },
   ] }) }); // pool.set 翻转：task 集改＝{beta}
@@ -260,8 +297,7 @@ test('P16 集成·池 set 后下一次建队即生效（缓存失效→allowlist
   assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist').map((it) => it.api.provider), ['beta'], '下一请求（重建队）即用新池值');
 });
 
-// ===== P23–P27 leader 手选优先＋池 main 列兜底（2026-11-30 用户原话「主对话手动选择的模型优先，不可用时
-// 使用为主对话设置的api池」）——集成换挡行为 =====
+// ===== P23–P27 leader 手选优先＋池兜底（2026-11-30 用户原话）——集成换挡行为 =====
 const okChunkP = { type: 'token' };
 const stopChunkP = { type: 'finish', reason: { kind: 'stop' } };
 const iterOfP = (chunks) => (async function* g() { yield* chunks; })();
@@ -280,7 +316,8 @@ async function runLeaderSent(payload, next, sid) {
 }
 
 test('P23 集成·手选 provider 可用时池内其他 provider 不进候选首位（直通路径零池参与）: 队内命中后只试手选，池内 alpha 一次都不碰', async () => {
-  writePool({ 's-p23': slotOf() }); // main 列＝{alpha}
+  await writePool({ 's-p23': slotOf() });
+  await writeModelPool(modelPoolOf());
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   const next = (p) => (p.provider === 'hand-picked' ? iterOfP([okChunkP, stopChunkP]) : rateLimit429);
@@ -289,8 +326,9 @@ test('P23 集成·手选 provider 可用时池内其他 provider 不进候选首
   assert.equal(out[out.length - 1].reason.kind, 'stop', '内容流照常返回');
 });
 
-test('P24 集成·手选 429 后兜底候选＝本对话池 main 列: 先落手选、429 后换到池 main 列 alpha；池外 beta（allowlist 有但不在池）不作为兜底候选', async () => {
-  writePool({ 's-p24': slotOf() }); // main 列＝{alpha}；beta 只在 allowlist/team/task 列
+test('P24 集成·手选 429 后兜底候选＝任务池∩会话池 main 列: 先落手选、429 后换到 alpha；池外 beta 不作为兜底候选', async () => {
+  await writePool({ 's-p24': slotOf() }); // 会话池 main 列＝{alpha}
+  await writeModelPool(modelPoolOf());    // normal=[alpha,beta]
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   const next = (p) => (p.provider === 'alpha' ? iterOfP([okChunkP, stopChunkP]) : rateLimit429);
@@ -303,9 +341,10 @@ test('P24 集成·手选 429 后兜底候选＝本对话池 main 列: 先落手�
 });
 
 test('P25 集成·池含 provider Y 而手选 X 失败→换到 Y: 池 main 只含 beta，手选 hand-picked 429 → 兜底换成 beta', async () => {
-  writePool({ 's-p25': { useSystem: false, configureTeam: false, configureTask: false, updatedAt: 1, apis: [
+  await writePool({ 's-p25': { useSystem: false, configureTeam: false, configureTask: false, apis: [
     { name: 'beta', main: 'beta', team: '', task: '' },
-  ] } }); // main 列＝{beta}（Y）；alpha 不在 main 列（X 的池外项不作为候选）
+  ] } }); // 会话池 main 列＝{beta}
+  await writeModelPool(modelPoolOf());
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   const next = (p) => (p.provider === 'beta' ? iterOfP([okChunkP, stopChunkP]) : rateLimit429);
@@ -313,37 +352,38 @@ test('P25 集成·池含 provider Y 而手选 X 失败→换到 Y: 池 main 只�
   assert.equal(sent[0], 'hand-picked', '先试手选 X');
   assert.ok(sent.includes('beta'), `X 失败后换到池内 Y=beta（实际 ${JSON.stringify(sent)}）`);
   assert.equal(sent[sent.length - 1], 'beta', '胜出＝Y');
-  assert.ok(!sent.includes('alpha'), `alpha 不在池 main 列，不作为兜底候选（实际 ${JSON.stringify(sent)}）`);
+  assert.ok(!sent.includes('alpha'), `alpha 不在会话池 main 列，不作为兜底候选（实际 ${JSON.stringify(sent)}）`);
   assert.equal(out[out.length - 1].reason.kind, 'stop', '换挡成功');
 });
 
-test('P26 useSystem:true 时不限制（走原有 leader 逻辑）: poolSet=null → 无池兜底候选，队列仍只有手选 mainAPI', () => {
-  writePool({ 's-p26': slotOf({ useSystem: true }) }); // useSystem=true → 不限制
+test('P26 useSystem:true 时不限制（走原有 leader 逻辑）: poolSet=null → 任务池候选不再受会话池约束但仍有候选；开关关闭则全空', async () => {
+  await writePool({ 's-p26': slotOf({ useSystem: true }) }); // useSystem=true → 不限制
+  await writeModelPool(modelPoolOf({ apiSwitches: [] }));    // 无开关（全放行）→ 任务池候选 = normal 全量
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   const rt = { ctx: { get: () => undefined } };
   const plan = h.queuePlanOf({ identity: { kind: 'lead', sessionId: 's-p26' }, isMainDialogue: true,
     requestApi: { provider: 'hand-picked', model: 'hp1' }, rt });
-  assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand-picked'], 'useSystem：无池兜底候选（fail-open，原 leader 队列口径）');
-  assert.ok(!plan.items.some((it) => it.source === 'pool-fallback'), '不生成 pool-fallback 来源项');
-  // 队列侧同步：可用项仍只手选一项
+  assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand-picked', 'alpha', 'beta'], 'useSystem：会话池不限制，任务池 normal 全量作兜底（按任务池顺序）');
+  assert.ok(!plan.items.some((it) => it.source === 'pool-fallback'), '旧来源 pool-fallback 不再生成');
   const q = h.maintainQueue({ identity: { kind: 'lead', sessionId: 's-p26' }, isMainDialogue: true, requestApi: { provider: 'hand-picked', model: 'hp1' }, rt });
-  assert.deepEqual(q.filter((e) => e.available).map((e) => h.keyOf(e)), ['hand-picked::hp1']);
+  assert.deepEqual(q.filter((e) => e.available).map((e) => h.keyOf(e)), ['hand-picked::hp1', 'alpha::m1', 'beta::m2'], '队列可用项按任务池顺序');
 });
 
-test('P27 池空不崩溃: apis 为空数组 / main 列全不勾（显式全禁）→ 空 Set，leader 建队不抛、无池兜底候选', () => {
+test('P27 池空不崩溃: apis 为空数组 / main 列全不勾（显式全禁）→ 空 Set，leader 建队不抛、无兜底候选', async () => {
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   const rt = { ctx: { get: () => undefined } };
+  await writeModelPool(modelPoolOf()); // 任务池有候选，但会话池空集 → 全剔除
   // 形态①：apis 空数组
-  writePool({ 's-p27': { useSystem: false, configureTeam: false, configureTask: false, updatedAt: 1, apis: [] } });
+  await writePool({ 's-p27': { useSystem: false, configureTeam: false, configureTask: false, apis: [] } });
   let set = api.resolvePoolAllowSet('s-p27', 'lead');
   assert.ok(set instanceof Set && set.size === 0, '空数组→空 Set（不限制≠空集语义：显式全禁）');
   let plan = h.queuePlanOf({ identity: { kind: 'lead', sessionId: 's-p27' }, isMainDialogue: true,
     requestApi: { provider: 'hand-picked', model: 'hp1' }, rt });
   assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand-picked'], '不崩溃、无兜底候选');
   // 形态②：main 列全不勾
-  writePool({ 's-p27': { useSystem: false, configureTeam: false, configureTask: false, updatedAt: 1, apis: [
+  await writePool({ 's-p27': { useSystem: false, configureTeam: false, configureTask: false, apis: [
     { name: 'alpha', main: '', team: '', task: '' },
     { name: 'beta', main: '', team: '', task: '' },
   ] } });
@@ -354,112 +394,332 @@ test('P27 池空不崩溃: apis 为空数组 / main 列全不勾（显式全禁�
   assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand-picked'], '空集同口径不崩溃');
 });
 
-// （清理用例已移至文件末尾——P19/P20/P22 仍需 TMP_BASE 落盘）
+// ===== P17–P22 池路径契约 → 合并后改写为 store 直读契约（不删例） =====
+// 背景：原 poolsPathOf 四级解析（config poolsPath → env API_MASTER_POOLS_FILE → state 目录 → ~）随跨仓文件契约
+// 整体废除；钩子与面板同一进程同一 store。本组钉死：reader 注入链、横幅行、fail-open、旧 env 兼容 WARN。
 
-// ===== P17–P22 池文件路径契约（2026-11-30 修正：钩子与面板必须读同一文件） =====
-// 背景：原 poolsPathOf 只认 env API_MASTER_POOLS_FILE，否则回落 ~——面板写的文件从未被钩子读到，
-// e2e 全落 /default。本组钉死四级解析顺序、启动横幅行与不存在时的 fail-open。
-
-/** 本组用例统一复位：清 config 注入、清 env、清缓存。 */
-function resetPathState({ env = undefined } = {}) {
-  api.__resetPoolsPathConfigForTest();
-  if (env === undefined) delete process.env.API_MASTER_POOLS_FILE;
-  else process.env.API_MASTER_POOLS_FILE = env;
-  api.__resetPoolCacheForTest();
-}
-
-test('P17 路径解析优先级: ①config poolsPath > ②env > ③api-master state 目录 > ④默认 ~', () => {
-  const cfgPath = path.join(TMP_BASE, 'by-config.json');
-  const envPath = path.join(TMP_BASE, 'by-env.json');
-  const stateDir = path.join(TMP_BASE, 'apimaster-state');
-  // 全部四级同时配置 → ①胜
-  resetPathState({ env: envPath });
-  api.configurePoolsPath({ poolsPath: cfgPath, stateDir });
-  assert.equal(api.poolsPathOf(), cfgPath, '①config 显式路径最高优先');
-  // 去① → ②胜
-  api.configurePoolsPath({ poolsPath: null });
-  assert.equal(api.poolsPathOf(), envPath, '②env 次之');
-  // 去①② → ③胜（<stateDir>/api_master_pools.json）
-  resetPathState();
-  api.configurePoolsPath({ stateDir });
-  assert.equal(api.poolsPathOf(), path.join(stateDir, 'api_master_pools.json'), '③api-master 同目录兜底拼默认文件名');
-  // 全空 → ④默认
-  resetPathState();
-  assert.equal(api.poolsPathOf(), api.DEFAULT_POOLS_PATH, '④回落默认 ~ 路径');
-  assert.equal(api.DEFAULT_POOLS_PATH, path.join(os.homedir(), '.dsh_rule_api_master_pools.json'), '默认值与 api-master DEFAULT_STATE_PATH 逐字一致');
-  resetPathState();
+test('P17 （改写）reader 注入链: createHookAdapter 把 poolStore 包成 poolReader；未注入 → null；setPoolReader(null) 清除', () => {
+  assert.equal(typeof adapter.getPoolReader().sessionAllowSet, 'function', '适配器产出 reader');
+  // 工厂创建即注入（createHookAdapter 内部 setPoolReader）
+  assert.equal(api.getPoolReader(), adapter.getPoolReader(), '核心消费面拿到的是同一 reader');
+  assert.equal('poolsPathOf' in api, false, '四级路径函数已删除');
+  assert.equal('configurePoolsPath' in api, false, 'config 路径注入已删除');
+  assert.equal('DEFAULT_POOLS_PATH' in api, false, '默认池文件路径常量已删除');
+  assert.equal('POOLS_FILE_ENV' in api, false, 'env API_MASTER_POOLS_FILE 常量已删除');
 });
 
-test('P18 空白值逐级穿透: config 空白 / env 空白 均视同未设，继续向下一级', () => {
-  const envPath = path.join(TMP_BASE, 'by-env2.json');
-  // config 空白 → 落到 env
-  resetPathState({ env: envPath });
-  api.configurePoolsPath({ poolsPath: '   ' });
-  assert.equal(api.poolsPathOf(), envPath, 'config 空白视同未配→env');
-  // env 空白 → 落到默认（无 state 目录）
-  resetPathState({ env: '  ' });
-  assert.equal(api.poolsPathOf(), api.DEFAULT_POOLS_PATH, 'env 空白视同未设→默认');
-  // config 非字符串 → 视同未配
-  resetPathState({ env: envPath });
-  api.configurePoolsPath({ poolsPath: 12345 });
-  assert.equal(api.poolsPathOf(), envPath, 'config 非字符串视同未配');
-  resetPathState();
+test('P18 （改写）空白/非法输入穿透: sessionAllowSetOf 对 null/数组/缺字段 pool 均归 null 或空集，不抛错', () => {
+  assert.equal(api.sessionAllowSetOf(null, 'subagent'), null);
+  assert.equal(api.sessionAllowSetOf(undefined, 'subagent'), null);
+  assert.equal(api.sessionAllowSetOf([], 'subagent'), null);
+  assert.equal(api.sessionAllowSetOf({ useSystem: true }, 'lead'), null);
+  const s = api.sessionAllowSetOf({ useSystem: false, apis: 'not-array' }, 'subagent');
+  assert.ok(s instanceof Set && s.size === 0, 'apis 非数组按空处理 → 空 Set');
+  const s2 = api.sessionAllowSetOf({ useSystem: false, apis: [null, 42, { name: '', main: 'x' }, { name: 'ok', main: '' }] }, 'subagent');
+  assert.deepEqual([...s2], [], '非法行跳过；勾选为空串不算勾');
 });
 
-test('P19 config poolsPath 端到端: 面板写的文件经 config 路径被钩子读到（原缺陷的回归锁）', () => {
-  const panelFile = path.join(TMP_BASE, 'panel-written-pools.json'); // 模拟 api-master statePath 落盘位置
-  fs.writeFileSync(panelFile, JSON.stringify({ version: 1, pools: { sA: slotOf({ configureTask: true }) } }), 'utf8');
-  resetPathState(); // 无 env、无 state 目录——原实现在此必回落 ~、读不到 panelFile
-  api.configurePoolsPath({ poolsPath: panelFile });
-  assert.equal(api.poolsPathOf(), panelFile);
-  assert.deepEqual([...api.resolvePoolAllowSet('sA', 'subagent')], ['beta'], '钩子经 config 路径读到面板写的池（task 列勾 beta）');
-  api.__resetPoolCacheForTest();
-  fs.unlinkSync(panelFile);
-  resetPathState();
+test('P19 （改写）面板写的池经 store 被钩子读到（原缺陷「面板写的文件从未被钩子读到」的回归锁——现在是同一 store）', async () => {
+  // 面板 pool.set 落盘 + 内存；钩子 resolvePoolAllowSet 读同一 store
+  const r = await poolStore.set('sA', { ...slotOf({ configureTask: true }), updatedAt: 1 });
+  assert.equal(r.ok, true);
+  assert.deepEqual([...api.resolvePoolAllowSet('sA', 'subagent')], ['beta'], '钩子经 store 读到面板写的池（task 列勾 beta）');
+  await poolStore.clear('sA');
+  assert.equal(api.resolvePoolAllowSet('sA', 'subagent'), null, 'clear 后钩子读到 null（fail-open）');
 });
 
-test('P20 启动横幅: 行格式 `[api-pool] pools=<path> exists=<bool>`；文件存在时无 WARN', () => {
+test('P20 （改写）启动横幅: 行格式 `[api-pool] sessions=<n> modelPool=<configured|empty>`；有槽时无 WARN', async () => {
   const logged = [];
   const warned = [];
-  const existing = path.join(TMP_BASE, 'banner-exists.json');
-  fs.writeFileSync(existing, '{"version":1,"pools":{}}', 'utf8');
-  resetPathState({ env: existing });
-  const r = api.logPoolsPathBanner({ log: (m) => logged.push(m), warn: (m) => warned.push(m) });
-  assert.equal(r.path, existing);
-  assert.equal(r.exists, true);
+  await writePool({ 's-banner': slotOf() });
+  const r = api.logPoolsBanner({ sessionCount: 1, modelPoolConfigured: true, log: (m) => logged.push(m), warn: (m) => warned.push(m) });
   assert.equal(logged.length, 1);
-  assert.equal(logged[0], `[api-pool] pools=${existing} exists=true`, '横幅行逐字格式');
-  assert.equal(warned.length, 0, '文件存在不打 WARN');
-  fs.unlinkSync(existing);
-  resetPathState();
+  assert.equal(logged[0], '[api-pool] sessions=1 modelPool=configured', '横幅行逐字格式');
+  assert.equal(warned.length, 0, '有槽不打 WARN');
+  assert.deepEqual(r.lines, logged, '返回 lines 供测试断言');
 });
 
-test('P21 启动横幅 fail-open: 文件不存在 → exists=false 且 WARN 明示「池文件不存在，过滤 fail-open」', () => {
+test('P21 （改写）启动横幅 fail-open: 会话池为空 → sessions=0 且 WARN 明示「会话池未配置，过滤 fail-open」', () => {
   const logged = [];
   const warned = [];
-  const missing = path.join(TMP_BASE, 'not-here', 'missing-pools.json');
-  resetPathState({ env: missing });
-  const r = api.logPoolsPathBanner({ log: (m) => logged.push(m), warn: (m) => warned.push(m) });
-  assert.equal(r.exists, false);
-  assert.equal(logged[0], `[api-pool] pools=${missing} exists=false`);
-  assert.equal(warned.length, 1, '不存在恰一条 WARN');
-  assert.match(warned[0], /池文件不存在，过滤 fail-open/, 'WARN 文案明示 fail-open');
-  assert.ok(warned[0].includes(missing), 'WARN 携带路径，便于两侧对账');
-  resetPathState();
+  api.logPoolsBanner({ sessionCount: 0, modelPoolConfigured: false, log: (m) => logged.push(m), warn: (m) => warned.push(m) });
+  assert.equal(logged[0], '[api-pool] sessions=0 modelPool=empty');
+  assert.equal(warned.length, 1, '空池恰一条 WARN');
+  assert.match(warned[0], /会话池未配置，过滤 fail-open/, 'WARN 文案明示 fail-open');
 });
 
-test('P22 fail-open 行为: 横幅 WARN 后过滤面恒放行（null 集），且不抛错；文件随后出现即生效', () => {
-  const lateFile = path.join(TMP_BASE, 'late-pools.json');
-  resetPathState({ env: lateFile });
-  api.logPoolsPathBanner({ log: () => {}, warn: () => {} });
-  assert.equal(api.resolvePoolAllowSet('sB', 'subagent'), null, '文件不存在→不限制（fail-open）');
+test('P22 （改写）fail-open 行为: 横幅 WARN 后过滤面恒放行（null 集），且不抛错；面板随后保存即生效', async () => {
+  api.logPoolsBanner({ sessionCount: 0, modelPoolConfigured: false, log: () => {}, warn: () => {} });
+  assert.equal(api.resolvePoolAllowSet('sB', 'subagent'), null, '槽缺失→不限制（fail-open）');
   assert.equal(api.poolAllowsCandidate(api.resolvePoolAllowSet('sB', 'subagent'), { provider: 'anything' }, 'allowlist'), true, '候选恒放行');
-  // 面板随后保存 → 文件出现 → 下一请求生效（缓存因 stat 变化失效）
-  fs.writeFileSync(lateFile, JSON.stringify({ version: 1, pools: { sB: slotOf({ configureTask: true }) } }), 'utf8');
-  assert.deepEqual([...api.resolvePoolAllowSet('sB', 'subagent')], ['beta'], '文件出现后读到池');
-  api.__resetPoolCacheForTest();
-  fs.unlinkSync(lateFile);
-  resetPathState();
+  await writePool({ sB: slotOf({ configureTask: true }) });
+  assert.deepEqual([...api.resolvePoolAllowSet('sB', 'subagent')], ['beta'], '面板保存后读到池');
+});
+
+// ===== 合并新增：任务类型判定 / 三交集 / apiSwitches / 手选优先（用户四项裁决 2026-11-30） =====
+
+test('M1 contentHasImage: type===image 块命中（顶层/嵌套数组/子 content）；text 块与字符串不命中', () => {
+  assert.equal(api.contentHasImage([{ type: 'text', text: 'hi' }]), false);
+  assert.equal(api.contentHasImage([{ type: 'image', source: { type: 'base64' } }]), true, '顶层 image 块');
+  assert.equal(api.contentHasImage([[{ type: 'image' }]]), true, '嵌套数组');
+  assert.equal(api.contentHasImage([{ type: 'tool_result', content: [{ type: 'image' }] }]), true, '子 content 内 image');
+  assert.equal(api.contentHasImage('plain string'), false);
+  assert.equal(api.contentHasImage(null), false);
+  assert.equal(api.contentHasImage([{ type: 'image_url' }]), false, '非精确 type 不误判');
+});
+
+test('M2 payloadHasImage: messages[].content 含 image 命中；无 messages 时看顶层 content', () => {
+  assert.equal(api.payloadHasImage({ messages: [{ role: 'user', content: [{ type: 'text', text: 'q' }] }] }), false);
+  assert.equal(api.payloadHasImage({ messages: [{ role: 'user', content: [{ type: 'image' }] }] }), true);
+  assert.equal(api.payloadHasImage({ messages: [{ role: 'user', content: 'q' }, { role: 'user', content: [[{ type: 'image' }]] }] }), true);
+  assert.equal(api.payloadHasImage({ content: [{ type: 'image' }] }), true, '顶层 content 兜底');
+  assert.equal(api.payloadHasImage(null), false);
+});
+
+test('M3 taskKindOf: 请求含 image → multimodal（请求级优先于 preset 映射）；preset 命中 → 映射值；未命中 → normal', () => {
+  const map = { reviewer: 'logic', vision: 'multimodal', worker: 'normal' };
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: [{ type: 'image' }] }] }, agentPreset: 'reviewer', presetTaskMap: map }), 'multimodal', 'image 优先于 preset=logic');
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, agentPreset: 'reviewer', presetTaskMap: map }), 'logic', 'preset 命中 logic');
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, agentPreset: 'vision', presetTaskMap: map }), 'multimodal', 'preset 命中 multimodal');
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, agentPreset: 'worker', presetTaskMap: map }), 'normal', 'preset 命中 normal');
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, agentPreset: 'unknown-preset', presetTaskMap: map }), 'normal', '未命中 → normal');
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, agentPreset: null, presetTaskMap: map }), 'normal', '无 preset → normal');
+  assert.equal(api.taskKindOf({}), 'normal', '全空 → normal');
+  assert.equal(api.taskKindOf({ agentPreset: 'x', presetTaskMap: { x: 'bogus' } }), 'normal', '非法映射值按未命中');
+});
+
+test('M4 switchVerdictOf/switchAllowsCandidate: 表内关闭 → disabled；时段窗外 → outside-window；表外 → unmanaged 放行；手选来源恒放行', () => {
+  const table = api.switchTableOf({ apiSwitches: [
+    { provider: 'off', enabled: false, window: null },
+    { provider: 'night', enabled: true, window: '22:00-08:00' },
+    { provider: 'always', enabled: true, window: null },
+  ] });
+  assert.deepEqual(api.switchVerdictOf(table, 'off', 12 * 60), { allowed: false, reason: 'disabled' });
+  assert.deepEqual(api.switchVerdictOf(table, 'night', 12 * 60), { allowed: false, reason: 'outside-window' });
+  assert.deepEqual(api.switchVerdictOf(table, 'night', 23 * 60), { allowed: true, reason: 'on' }, '跨零点时段 23:00 在窗内');
+  assert.deepEqual(api.switchVerdictOf(table, 'night', 3 * 60), { allowed: true, reason: 'on' }, '跨零点时段 03:00 在窗内');
+  assert.deepEqual(api.switchVerdictOf(table, 'always', 12 * 60), { allowed: true, reason: 'on' });
+  assert.deepEqual(api.switchVerdictOf(table, 'unmanaged', 12 * 60), { allowed: true, reason: 'unmanaged' }, '未纳管放行');
+  assert.deepEqual(api.switchVerdictOf(null, 'off', 12 * 60), { allowed: true, reason: 'unmanaged' }, '无表放行');
+  // 手选来源恒放行（裁决 3）
+  assert.equal(api.switchAllowsCandidate(table, { provider: 'off' }, 'leader-slot', 12 * 60), true, 'leader-slot 豁免开关');
+  assert.equal(api.switchAllowsCandidate(table, { provider: 'off' }, 'request-payload', 12 * 60), true, 'request-payload 豁免开关');
+  assert.equal(api.switchAllowsCandidate(table, { provider: 'off' }, 'allowlist', 12 * 60), false, '自动候选受开关约束');
+  assert.equal(api.switchAllowsCandidate(table, { provider: 'off' }, 'model-pool', 12 * 60), false, '任务池候选受开关约束');
+  assert.equal(api.isManualSource('leader-slot'), true);
+  assert.equal(api.isManualSource('allowlist'), false);
+});
+
+test('M5 taskPoolCandidates: 按任务池顺序输出、过 apiSwitches；关闭/窗外进 excluded 并带 reason；非法行跳过', () => {
+  const mp = modelPoolOf({ apiSwitches: [
+    { provider: 'alpha', enabled: true, window: null },
+    { provider: 'beta', enabled: false, window: null },
+    { provider: 'gamma', enabled: true, window: '22:00-08:00' },
+  ], pools: { logic: [], normal: [{ provider: 'gamma', model: 'g1' }, { provider: 'beta', model: 'm2' }, { provider: 'alpha', model: 'm1' }], multimodal: [] } });
+  const noon = 12 * 60;
+  const r = api.taskPoolCandidates(mp, 'normal', noon);
+  assert.deepEqual(r.rows, [{ provider: 'alpha', model: 'm1' }], 'gamma 窗外、beta 关闭，只剩 alpha');
+  assert.deepEqual(r.excluded, [{ provider: 'gamma', reason: 'outside-window' }, { provider: 'beta', reason: 'disabled' }], 'excluded 带原因');
+  const night = api.taskPoolCandidates(mp, 'normal', 23 * 60);
+  assert.deepEqual(night.rows.map((e) => e.provider), ['gamma', 'alpha'], '顺序＝任务池顺序（gamma 在前）');
+  assert.deepEqual(api.taskPoolCandidates(null, 'normal', noon), { rows: [], excluded: [] }, '无模型池 → 空');
+  assert.deepEqual(api.taskPoolCandidates(mp, 'logic', noon).rows, [], 'logic 池为空');
+  assert.deepEqual(api.taskPoolCandidates({ pools: { normal: [null, { provider: '', model: 'x' }, { provider: 'alpha' }] } }, 'normal', noon).rows, [{ provider: 'alpha', model: '' }], '非法行跳过、缺 model 补空串');
+});
+
+test('M6 三交集与顺序（leader）: 任务池顺序决定优先级 ∩ 会话池 main 列 ∩ 开关；池外与关闭项剔除', async () => {
+  // 任务池 normal=[gamma, beta, alpha, delta]；会话池 main={beta, alpha, delta}；开关 delta 关闭
+  await writePool({ 'm6': slotOf({ apis: [
+    { name: 'beta', main: 'beta', team: '', task: '' },
+    { name: 'alpha', main: 'alpha', team: '', task: '' },
+    { name: 'delta', main: 'delta', team: '', task: '' },
+  ] }) });
+  await writeModelPool(modelPoolOf({ apiSwitches: [
+    { provider: 'alpha', enabled: true, window: null },
+    { provider: 'beta', enabled: true, window: null },
+    { provider: 'gamma', enabled: true, window: null },
+    { provider: 'delta', enabled: false, window: null },
+  ], pools: { logic: [], normal: [{ provider: 'gamma', model: 'g1' }, { provider: 'beta', model: 'm2' }, { provider: 'alpha', model: 'm1' }, { provider: 'delta', model: 'd1' }], multimodal: [] } }));
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const plan = h.queuePlanOf({ identity: { kind: 'lead', sessionId: 'm6' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: { ctx: { get: () => undefined } } });
+  const poolItems = plan.items.filter((it) => it.source === 'model-pool');
+  assert.deepEqual(poolItems.map((it) => it.api.provider), ['beta', 'alpha'], 'gamma 不在会话池、delta 开关关闭 → 按任务池顺序剩 beta, alpha');
+  assert.deepEqual(poolItems.map((it) => it.api.model), ['m2', 'm1'], 'model 取任务池条目');
+});
+
+test('M7 会话池收窄（subagent）: 任务池候选须同时在会话池 task 列；镜像语义照旧', async () => {
+  // 会话池 configureTask=true，task 列只勾 alpha
+  await writePool({ 'm7-lead': slotOf({ configureTask: true, apis: [
+    { name: 'alpha', main: 'alpha', team: '', task: 'alpha' },
+    { name: 'beta', main: '', team: 'beta', task: '' },
+  ] }) });
+  await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [{ provider: 'beta', model: 'm2' }, { provider: 'alpha', model: 'm1' }], multimodal: [] } }));
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const rt = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [
+    { id: 'm7-lead', header: { id: 'm7-lead', isSeeded: false } },
+    { id: 'm7-sub', header: { id: 'm7-sub', origin: 'subagent', delegationDepth: 1, parentSession: 'm7-lead' } },
+  ] } : undefined) } };
+  const plan = h.queuePlanOf({ identity: { kind: 'subagent', sessionId: 'm7-sub' }, isMainDialogue: false, requestApi: { provider: 'zai-coding-cn', model: 'glm-5.3' }, rt });
+  const poolItems = plan.items.filter((it) => it.source === 'model-pool');
+  assert.ok(!poolItems.some((it) => it.api.provider === 'beta'), 'beta 不在会话池 task 列被收窄掉');
+  // alpha 同时在 allowlist（fixture）与任务池：add 按 key 去重保留首来源 allowlist，故 model-pool 项为空是正确行为
+  assert.deepEqual(poolItems, [], '任务池候选与 allowlist 同键时去重（首来源 allowlist 保留）');
+  assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist').map((it) => it.api.provider), ['alpha'], 'allowlist 同样收窄');
+  assert.ok(plan.items.some((it) => it.source === 'request-payload'), '本请求 payload 豁免保留');
+});
+
+test('M8 总开关关闭后自动候选不落、手选仍落（裁决 3）: alpha 关闭 → allowlist/任务池中的 alpha 全剔除；手选 alpha 的 leader 请求仍以 alpha 首发', async () => {
+  await writeModelPool(modelPoolOf({ apiSwitches: [
+    { provider: 'alpha', enabled: false, window: null },
+    { provider: 'beta', enabled: true, window: null },
+  ] }));
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const rt = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [
+    { id: 'm8-lead', header: { id: 'm8-lead', isSeeded: false } },
+    { id: 'm8-sub', header: { id: 'm8-sub', origin: 'subagent', delegationDepth: 1, parentSession: 'm8-lead' } },
+  ] } : undefined) } };
+  // 子代理：allowlist 含 alpha（fixture），但 alpha 关闭 → 剔除
+  const subPlan = h.queuePlanOf({ identity: { kind: 'subagent', sessionId: 'm8-sub' }, isMainDialogue: false, requestApi: { provider: 'zai-coding-cn', model: 'glm-5.3' }, rt });
+  assert.ok(!subPlan.items.some((it) => it.api.provider === 'alpha' && it.source !== 'request-payload'), 'alpha 关闭：自动候选不落');
+  assert.ok(!subPlan.items.some((it) => it.source === 'model-pool' && it.api.provider === 'alpha'), '任务池中的 alpha 同样不落');
+  // leader：手选 alpha（request-payload）仍首位
+  const leadPlan = h.queuePlanOf({ identity: { kind: 'lead', sessionId: 'm8-lead' }, isMainDialogue: true, requestApi: { provider: 'alpha', model: 'm1' }, rt });
+  assert.equal(leadPlan.items[0].api.provider, 'alpha', '手选 alpha 仍在首位（豁免开关）');
+  assert.equal(leadPlan.items[0].source, 'request-payload');
+  // 行为级：手选 alpha 的请求真实发出
+  const next = (p) => (p.provider === 'alpha' ? iterOfP([okChunkP, stopChunkP]) : rateLimit429);
+  const { sent } = await runLeaderSent({ provider: 'alpha', model: 'm1', sessionId: 'm8-lead' }, next, 'm8-lead');
+  assert.deepEqual(sent, ['alpha'], `手选 alpha 可用 → 只发 alpha（实际 ${JSON.stringify(sent)}）`);
+});
+
+test('M9 时段窗外排除（跨零点 22:00-08:00）: 12:00 时 night 候选不落，23:00 时落；nowMinute 由适配器注入', async () => {
+  await writeModelPool(modelPoolOf({ apiSwitches: [
+    { provider: 'alpha', enabled: true, window: '22:00-08:00' },
+  ], pools: { logic: [], normal: [{ provider: 'alpha', model: 'm1' }], multimodal: [] } }));
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const ctx = (sid) => ({ identity: { kind: 'lead', sessionId: sid }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: { ctx: { get: () => undefined } } });
+  try {
+    fixedMinute = 12 * 60;
+    let plan = h.queuePlanOf(ctx('m9-noon'));
+    assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand'], '12:00 窗外：alpha 不作兜底');
+    fixedMinute = 23 * 60;
+    plan = h.queuePlanOf(ctx('m9-night'));
+    assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand', 'alpha'], '23:00 窗内：alpha 作兜底');
+    fixedMinute = 3 * 60;
+    plan = h.queuePlanOf(ctx('m9-dawn'));
+    assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand', 'alpha'], '03:00 窗内（次日段）：alpha 作兜底');
+    fixedMinute = 8 * 60;
+    plan = h.queuePlanOf(ctx('m9-8am'));
+    assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand'], '08:00 终点不含：窗外');
+  } finally { fixedMinute = null; }
+});
+
+test('M10 preset 映射命中 → 任务类型池切换: agentPreset=reviewer 映射 logic → 用 logic 池候选；未映射 preset → normal 池', async () => {
+  await writeModelPool(modelPoolOf()); // logic=[gamma], normal=[alpha,beta]
+  assert.equal((await presetTaskMapStore.set({ reviewer: 'logic' })).ok, true);
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const mk = (sid, preset) => ({ identity: { kind: 'lead', sessionId: sid, agentPreset: preset }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: { ctx: { get: () => undefined } } });
+  let plan = h.queuePlanOf(mk('m10a', 'reviewer'));
+  assert.equal(plan.taskKind, 'logic');
+  assert.deepEqual(plan.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider), ['gamma'], 'logic 池候选 gamma');
+  plan = h.queuePlanOf(mk('m10b', 'nobody'));
+  assert.equal(plan.taskKind, 'normal', '未命中 → normal');
+  assert.deepEqual(plan.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider), ['alpha', 'beta'], 'normal 池候选');
+  plan = h.queuePlanOf(mk('m10c', null));
+  assert.equal(plan.taskKind, 'normal', '无 preset → normal');
+  assert.equal((await presetTaskMapStore.set({})).ok, true, '清理映射');
+});
+
+test('M11 含 image 的请求优先走多模态池（覆盖 preset 映射）: preset=reviewer(logic) 但 payload 含 image → multimodal 池', async () => {
+  await writeModelPool(modelPoolOf({ pools: { logic: [{ provider: 'gamma', model: 'g1' }], normal: [{ provider: 'alpha', model: 'm1' }], multimodal: [{ provider: 'vision-pro', model: 'v1' }] } }));
+  assert.equal((await presetTaskMapStore.set({ reviewer: 'logic' })).ok, true);
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const plan = h.queuePlanOf({ identity: { kind: 'lead', sessionId: 'm11', agentPreset: 'reviewer' }, isMainDialogue: true,
+    requestApi: { provider: 'hand', model: 'hp' }, payload: { provider: 'hand', model: 'hp', messages: [{ role: 'user', content: [{ type: 'image' }] }] }, rt: { ctx: { get: () => undefined } } });
+  assert.equal(plan.taskKind, 'multimodal', 'image 优先于 preset 映射');
+  assert.deepEqual(plan.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider), ['vision-pro'], '走多模态池');
+  assert.equal((await presetTaskMapStore.set({})).ok, true);
+});
+
+test('M12 agentPreset 经 resolveIdentity 从 session.header 读入并驱动映射（端到端：会话头 → identity → taskKind → 池）', async () => {
+  await writeModelPool(modelPoolOf());
+  assert.equal((await presetTaskMapStore.set({ reviewer: 'logic' })).ok, true);
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const rt = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [{ id: 'm12', header: { id: 'm12', agentPreset: 'reviewer' } }] } : undefined) } };
+  const identity = h.resolveIdentity({ sessionId: 'm12' }, rt);
+  assert.equal(identity.agentPreset, 'reviewer');
+  const plan = h.queuePlanOf({ identity, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt });
+  assert.equal(plan.taskKind, 'logic');
+  assert.deepEqual(plan.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider), ['gamma']);
+  assert.equal((await presetTaskMapStore.set({})).ok, true);
+});
+
+test('M13 台账 sources 含 model-pool 新枚举: maintainQueue 挂的 sources Map 反映 model-pool 来源；旧 pool-fallback 不出现', async () => {
+  await writePool({ 'm13': slotOf() });
+  await writeModelPool(modelPoolOf());
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const q = h.maintainQueue({ identity: { kind: 'lead', sessionId: 'm13' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: { ctx: { get: () => undefined } } });
+  const sources = h.queueSourcesOf(q);
+  assert.equal(sources['hand::hp'], 'request-payload');
+  assert.equal(sources['alpha::m1'], 'model-pool', '任务池候选来源标注');
+  assert.ok(!Object.values(sources).includes('pool-fallback'), '旧枚举不出现');
+});
+
+test('M14 请求级缓存: 同一 reqCtx 多次 queuePlanOf 复用 poolSet/taskPool/switchTable（pool.set 后需新 reqCtx 才生效）', async () => {
+  await writePool({ 'm14': slotOf() });
+  await writeModelPool(modelPoolOf());
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const reqCtx = { identity: { kind: 'lead', sessionId: 'm14' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: { ctx: { get: () => undefined } } };
+  const p1 = h.queuePlanOf(reqCtx);
+  assert.deepEqual(p1.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider), ['alpha']);
+  await writePool({ 'm14': slotOf({ useSystem: true }) }); // 面板改为 useSystem
+  const p2 = h.queuePlanOf(reqCtx);
+  assert.deepEqual(p2.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider), ['alpha'], '同 reqCtx 复用请求级缓存（pool.set 对在跑请求不生效，下一请求生效）');
+  const p3 = h.queuePlanOf({ identity: reqCtx.identity, isMainDialogue: true, requestApi: reqCtx.requestApi, rt: reqCtx.rt }); // 新 reqCtx 不带缓存字段
+  assert.deepEqual(p3.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider), ['alpha', 'beta'], '新 reqCtx 读到新值（useSystem 不限制 → 任务池全量）');
+});
+
+test('M15 reader 缺席时钩子 fail-open：setPoolReader(null) → 无池过滤、无任务池候选、无开关约束', async () => {
+  await writePool({ 'm15': slotOf() });
+  await writeModelPool(modelPoolOf({ apiSwitches: [{ provider: 'alpha', enabled: false, window: null }] }));
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const prev = api.getPoolReader();
+  api.setPoolReader(null);
+  try {
+    const plan = h.queuePlanOf({ identity: { kind: 'subagent', sessionId: 'm15-sub' }, isMainDialogue: false, requestApi: { provider: 'zai-coding-cn', model: 'glm-5.3' }, rt: { ctx: { get: (n) => (n === 'sessions' ? { list: () => [
+      { id: 'm15', header: { id: 'm15' } }, { id: 'm15-sub', header: { id: 'm15-sub', origin: 'subagent', delegationDepth: 1, parentSession: 'm15' } },
+    ] } : undefined) } } });
+    assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist').map((it) => it.api.provider), ['alpha', 'beta'], '无 reader：会话池与开关均不约束（fail-open）');
+    assert.ok(!plan.items.some((it) => it.source === 'model-pool'), '无 reader：无任务池候选');
+    assert.equal(plan.taskKind, 'normal');
+  } finally { api.setPoolReader(prev); }
+});
+
+test('M16 旧 env API_MASTER_POOLS_FILE 兼容: 设置后核心不读该文件（store 为准），不抛错', async () => {
+  // 派单：废 env API_MASTER_POOLS_FILE。兼容面＝「读到旧 env 打一行 WARN 并按新名处理」——对池文件而言
+  // 新名就是 store，故仅打 WARN、不读文件。WARN 由适配器 attach 时对 config 旧键打（见 plugin-shell 测试）；
+  // 本例锁「env 存在也不影响 store 直读」。
+  const legacyFile = path.join(TMP_BASE, 'legacy-pools.json');
+  fs.writeFileSync(legacyFile, JSON.stringify({ version: 1, pools: { 'm16': slotOf({ configureTask: true, apis: [{ name: 'zzz', main: '', team: '', task: 'zzz' }] }) } }), 'utf8');
+  const prev = process.env.API_MASTER_POOLS_FILE;
+  process.env.API_MASTER_POOLS_FILE = legacyFile;
+  try {
+    await writePool({ 'm16': slotOf({ configureTask: true }) }); // store 里 task 列＝beta
+    assert.deepEqual([...api.resolvePoolAllowSet('m16', 'subagent')], ['beta'], '读到的是 store，不是旧 env 指向的文件（zzz 不出现）');
+  } finally {
+    if (prev === undefined) delete process.env.API_MASTER_POOLS_FILE; else process.env.API_MASTER_POOLS_FILE = prev;
+    fs.unlinkSync(legacyFile);
+  }
 });
 
 test('清理: 删除临时目录', () => {
