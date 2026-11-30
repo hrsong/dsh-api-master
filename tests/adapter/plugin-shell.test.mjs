@@ -42,7 +42,7 @@ if (process.env.DSH_HOME) delete process.env.DSH_HOME;
 const { createHookAdapter, makeNextAdapter, RETRY_PURPOSE, KILLSWITCH_KEY, KILLSWITCH_LEGACY_KEY, isHookDisabled, stateFilePath, core } = await import('../../lib/adapter/plugin-shell.mjs');
 const api = await import('../../lib/adapter/api-pool.mjs');
 const { createPoolStore } = await import('../../lib/pool.mjs');
-const { createModelPoolStore, createPresetTaskMapStore } = await import('../../lib/model-pool.mjs');
+const { createModelPoolStore, createPresetTaskMapStore, DEFAULT_PRESET_TASK_MAP } = await import('../../lib/model-pool.mjs');
 const { apply: applyPlugin, name: pluginName, inject: pluginInject } = await import('../../lib/index.js');
 
 // —— 基件 ——
@@ -401,7 +401,8 @@ test('⑥ createHookAdapter 把三个 store 包成 poolReader 注入核心；横
   assert.equal(reader.modelPool(), null, '模型池未配置 → null');
   await modelPoolStore.set({ apiSwitches: [], pools: { logic: [], normal: [{ provider: 'x', model: 'y' }], multimodal: [] } });
   assert.equal(reader.modelPool().pools.normal[0].provider, 'x', 'reader.modelPool 读 modelPoolStore');
-  assert.deepEqual(reader.presetTaskMap(), {}, 'presetTaskMap 未配置 → {}');
+  // 2026-12-01 用户裁决「身份标识与全局 API 策略绑定」：store 文件不存在时的初始值由 {} 改为预填 DEFAULT_PRESET_TASK_MAP（旧断言「未配置 → {}」作废）
+  assert.deepEqual(reader.presetTaskMap(), DEFAULT_PRESET_TASK_MAP, 'presetTaskMap 文件不存在 → reader 读到预填默认映射');
   // 横幅：有槽无 WARN
   const { ctx } = makeCtx({ sessions: { list: () => [] } });
   const warns = [];

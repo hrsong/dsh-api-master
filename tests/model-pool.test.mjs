@@ -31,6 +31,7 @@ import {
   emptyModelPool,
   DEFAULT_MODEL_POOL_PATH,
   DEFAULT_PRESET_TASK_MAP_PATH,
+  DEFAULT_PRESET_TASK_MAP,
   MODEL_POOL_VERSION,
   POOL_KINDS,
   TASK_KINDS,
@@ -318,7 +319,8 @@ test('createPresetTaskMapStore：set 落盘原子写＋内存读；非法不落�
   const dir = tmpDir();
   const p = path.join(dir, 'preset.json');
   const store = createPresetTaskMapStore({ statePath: p, fs: nodeFs });
-  assert.deepEqual(store.get(), {}, '未配置返回空映射（结构恒定）');
+  // 2026-12-01 用户裁决「身份标识与全局 API 策略绑定」：文件不存在时的初始值由 {} 改为预填 DEFAULT_PRESET_TASK_MAP（旧断言「未配置返回空映射」作废，见 I13/I14）
+  assert.deepEqual(store.get(), DEFAULT_PRESET_TASK_MAP, '文件不存在 → 预填默认映射');
   const r = await store.set({ reviewer: 'logic', worker: 'normal' });
   assert.equal(r.ok, true);
   assert.deepEqual(store.get(), { reviewer: 'logic', worker: 'normal' }, '内存读即新值');
@@ -334,6 +336,52 @@ test('createPresetTaskMapStore：set 落盘原子写＋内存读；非法不落�
   await store.set({ worker: 'multimodal' });
   assert.deepEqual(store.get(), { worker: 'multimodal' }, '整表覆盖：reviewer 键被移除');
   assert.equal(DEFAULT_PRESET_TASK_MAP_PATH.endsWith('.dsh_rule_api_master_preset_task_map.json'), true, '默认路径常量');
+});
+
+test('I13 DEFAULT_PRESET_TASK_MAP（用户 2026-12-01 裁决预填）: 13 键、值全在 TASK_KINDS、冻结；守护类四键含 guard-directory 归 logic', () => {
+  // 用户更正（2026-12-01）：守护类为「目录守护」，键 guard-directory。分类原话：读写用普通，多模态/识图用多模态，审查/分析/规划/守护类用逻辑。
+  assert.deepEqual(Object.keys(DEFAULT_PRESET_TASK_MAP), [
+    'review', 'audit', 'analysis', 'planning',
+    'guard-directory', 'guard-module', 'guard-system', 'guard-long-task',
+    'reader', 'writer', 'file-io',
+    'vision', 'multimodal',
+  ], '键集与顺序');
+  for (const v of Object.values(DEFAULT_PRESET_TASK_MAP)) assert.ok(TASK_KINDS.includes(v), `值 ${v} 在 TASK_KINDS 内`);
+  assert.deepEqual(DEFAULT_PRESET_TASK_MAP, {
+    review: 'logic', audit: 'logic', analysis: 'logic', planning: 'logic',
+    'guard-directory': 'logic', 'guard-module': 'logic', 'guard-system': 'logic', 'guard-long-task': 'logic',
+    reader: 'normal', writer: 'normal', 'file-io': 'normal',
+    vision: 'multimodal', multimodal: 'multimodal',
+  }, '逐键映射');
+  assert.equal(Object.isFrozen(DEFAULT_PRESET_TASK_MAP), true, '冻结');
+  assert.deepEqual(validatePresetTaskMap(DEFAULT_PRESET_TASK_MAP), { ok: true, errors: [] }, '默认映射自身过校验');
+});
+
+test('I14 createPresetTaskMapStore 预填语义: 文件不存在 → 默认映射拷贝且不落盘；文件存在有用户数据 → 不覆盖不合并；文件存在但 {} → {}；坏 JSON → 默认；set 整表覆盖后默认键不残留', async () => {
+  const dir = tmpDir();
+  const p = path.join(dir, 'ptm-default.json');
+  const store = createPresetTaskMapStore({ statePath: p, fs: nodeFs });
+  const got = store.get();
+  assert.deepEqual(got, DEFAULT_PRESET_TASK_MAP, '文件不存在 → 预填默认映射');
+  assert.notEqual(got, DEFAULT_PRESET_TASK_MAP, '返回的是拷贝');
+  assert.equal(nodeFs.existsSync(p), false, '预填只是初始值，不落盘');
+  // 文件存在且有用户数据：只认用户数据
+  nodeFs.writeFileSync(p, JSON.stringify({ version: 1, presetTaskMap: { mine: 'logic' } }), 'utf8');
+  assert.deepEqual(createPresetTaskMapStore({ statePath: p, fs: nodeFs }).get(), { mine: 'logic' }, '文件存在 → 用户数据原样，不与默认值合并');
+  // 文件存在但空表：用户清空即空
+  nodeFs.writeFileSync(p, JSON.stringify({ version: 1, presetTaskMap: {} }), 'utf8');
+  assert.deepEqual(createPresetTaskMapStore({ statePath: p, fs: nodeFs }).get(), {}, '文件存在但 {} → {}');
+  // 坏 JSON：视同不存在
+  nodeFs.writeFileSync(p, '{ not json', 'utf8');
+  assert.deepEqual(createPresetTaskMapStore({ statePath: p, fs: nodeFs }).get(), DEFAULT_PRESET_TASK_MAP, '坏 JSON → 默认');
+  // set 整表覆盖：默认键不残留
+  const store3 = createPresetTaskMapStore({ statePath: path.join(dir, 'ptm-3.json'), fs: nodeFs });
+  assert.equal((await store3.set({ only: 'normal' })).ok, true);
+  assert.deepEqual(store3.get(), { only: 'normal' }, 'set 整表覆盖：默认键不残留');
+  assert.deepEqual(JSON.parse(nodeFs.readFileSync(path.join(dir, 'ptm-3.json'), 'utf8')).presetTaskMap, { only: 'normal' }, '落盘亦无默认键');
+  // load() 口径一致
+  const store4 = createPresetTaskMapStore({ statePath: path.join(dir, 'ptm-4.json'), fs: nodeFs });
+  assert.deepEqual(store4.load(), DEFAULT_PRESET_TASK_MAP, 'load() 文件不存在 → 默认');
 });
 
 test('isSwitchActive 跨零点时段：22:00-08:00 → 23:00 与 03:00 在窗内，12:00 在窗外', () => {

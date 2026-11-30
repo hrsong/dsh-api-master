@@ -506,16 +506,19 @@ test('M2 payloadHasImage: messages[].content 含 image 命中；无 messages 时
   assert.equal(api.payloadHasImage(null), false);
 });
 
-test('M3 taskKindOf: 请求含 image → multimodal（请求级优先于 preset 映射）；preset 命中 → 映射值；未命中 → normal', () => {
+test('M3 taskKindOf: 请求含 image → multimodal（请求级优先于标识映射）；标识命中 → 映射值；未命中 → normal', () => {
+  // 2026-12-01 用户裁决「system 身份标识绑定全局 API 池」：入参 agentPreset 改为 identityKey（payload 标记优先，回落 identity 的角色名/preset 名）；
+  // 判定规则不变：带图走多模态（身份优先、带图改走多模态），否则查 presetTaskMap[identityKey]，未命中 normal。旧断言按新签名改写。
   const map = { reviewer: 'logic', vision: 'multimodal', worker: 'normal' };
-  assert.equal(api.taskKindOf({ payload: { messages: [{ content: [{ type: 'image' }] }] }, agentPreset: 'reviewer', presetTaskMap: map }), 'multimodal', 'image 优先于 preset=logic');
-  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, agentPreset: 'reviewer', presetTaskMap: map }), 'logic', 'preset 命中 logic');
-  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, agentPreset: 'vision', presetTaskMap: map }), 'multimodal', 'preset 命中 multimodal');
-  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, agentPreset: 'worker', presetTaskMap: map }), 'normal', 'preset 命中 normal');
-  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, agentPreset: 'unknown-preset', presetTaskMap: map }), 'normal', '未命中 → normal');
-  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, agentPreset: null, presetTaskMap: map }), 'normal', '无 preset → normal');
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: [{ type: 'image' }] }] }, identityKey: 'reviewer', presetTaskMap: map }), 'multimodal', 'image 优先于 标识=logic');
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, identityKey: 'reviewer', presetTaskMap: map }), 'logic', '标识命中 logic');
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, identityKey: 'vision', presetTaskMap: map }), 'multimodal', '标识命中 multimodal');
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, identityKey: 'worker', presetTaskMap: map }), 'normal', '标识命中 normal');
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, identityKey: 'unknown-preset', presetTaskMap: map }), 'normal', '未命中 → normal');
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, identityKey: null, presetTaskMap: map }), 'normal', '无标识 → normal');
   assert.equal(api.taskKindOf({}), 'normal', '全空 → normal');
-  assert.equal(api.taskKindOf({ agentPreset: 'x', presetTaskMap: { x: 'bogus' } }), 'normal', '非法映射值按未命中');
+  assert.equal(api.taskKindOf({ identityKey: 'x', presetTaskMap: { x: 'bogus' } }), 'normal', '非法映射值按未命中');
+  assert.equal(api.taskKindOf({ agentPreset: 'reviewer', presetTaskMap: map }), 'normal', '旧入参 agentPreset 已废（不再参与判定）→ normal');
 });
 
 test('M4 switchVerdictOf/switchAllowsCandidate: 表内关闭 → disabled；时段窗外 → outside-window；表非空时表外 → unmanaged 不可用；空表/无表放行；手选来源恒放行', () => {
@@ -706,6 +709,211 @@ test('M12 agentPreset 经 resolveIdentity 从 session.header 读入并驱动映�
   assert.equal((await presetTaskMapStore.set({})).ok, true);
 });
 
+// ———— I 系列：system 身份标识绑定全局 API 池 ＋ 去请求级缓存（用户裁决 2026-12-01） ————
+// 用户原话：「每个agent都应该有一个身份标识，可以放在system，身份标识与全局API策略绑定，这也就知道应该读取哪个池的顺序了。
+// ……决定顺序的池是变化的了，不再是固定的，需要在每次队列维护时重新读取生成」。标识取值（用户选定）：preset 名为主，团队角色名覆盖；
+// 带图（用户选定）：身份优先，带图改走多模态。
+/** 宿主同款深度冻结（dsh-llm 对请求 payload 做 deepFreeze；此处复刻以验证 appendIdentityMark 不改原对象）。 */
+const deepFreeze = (o) => {
+  if (o && typeof o === 'object' && !Object.isFrozen(o)) { Object.freeze(o); for (const v of Object.values(o)) deepFreeze(v); }
+  return o;
+};
+const sysMsg = (text) => ({ role: 'system', content: [{ type: 'text', text }] });
+const poolItemsOf = (plan) => plan.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider);
+
+test('I1 identityKeyOf: 团队角色名覆盖 preset 名；无角色名回落 preset 名；都没有 → null', () => {
+  assert.equal(api.identityKeyOf({ kind: 'teammate', name: 'architect', agentPreset: 'review' }), 'architect', '角色名覆盖');
+  assert.equal(api.identityKeyOf({ kind: 'lead', name: '', agentPreset: 'review' }), 'review', '无角色名 → preset 名为主');
+  assert.equal(api.identityKeyOf({ kind: 'lead', name: '   ', agentPreset: 'review' }), 'review', '纯空白角色名视为无');
+  assert.equal(api.identityKeyOf({ kind: 'lead', name: '', agentPreset: null }), null, '都没有 → null');
+  assert.equal(api.identityKeyOf({ kind: 'lead' }), null, '字段缺失 → null');
+  assert.equal(api.identityKeyOf(null), null, 'null → null');
+  assert.equal(api.identityKeyOf({ name: 123, agentPreset: 'review' }), 'review', '非字符串 name 忽略');
+});
+
+test('I2 identityKeyFromPayload: 读回标记 key；多个标记取最后；多行文本里的标记行；非整行/无标记/字符串 content/无 messages → null', () => {
+  const base = { messages: [sysMsg('sys'), { role: 'user', content: 'q' }] };
+  assert.equal(api.identityKeyFromPayload(api.appendIdentityMark(base, 'review')), 'review', '读回 appendIdentityMark 写入的 key');
+  assert.equal(api.identityKeyFromPayload(base), null, '原 payload 无标记 → null');
+  const twice = api.appendIdentityMark(api.appendIdentityMark(base, 'review'), 'writer');
+  assert.equal(api.identityKeyFromPayload(twice), 'writer', '多个标记取最后');
+  assert.equal(api.identityKeyFromPayload({ messages: [{ role: 'system', content: [{ type: 'text', text: 'a\n[api-master:identity guard-directory]\nb' }] }] }), 'guard-directory', '多行文本里的标记行');
+  assert.equal(api.identityKeyFromPayload({ messages: [{ role: 'system', content: [{ type: 'text', text: 'x [api-master:identity review] y' }] }] }), null, '非整行不匹配');
+  assert.equal(api.identityKeyFromPayload({ messages: [{ role: 'system', content: [{ type: 'text', text: '[api-master:identity ]' }] }] }), null, '空 key 不匹配');
+  assert.equal(api.identityKeyFromPayload({ messages: [{ role: 'system', content: 'plain' }] }), null, '字符串 content 无标记 → null');
+  assert.equal(api.identityKeyFromPayload({ messages: [{ role: 'system', content: '[api-master:identity review]' }] }), 'review', '字符串 content 的标记行也认');
+  assert.equal(api.identityKeyFromPayload({ messages: [] }), null, '无消息 → null');
+  assert.equal(api.identityKeyFromPayload({}), null);
+  assert.equal(api.identityKeyFromPayload(null), null);
+});
+
+test('I3 appendIdentityMark 不改原对象: deepFreeze 的 payload 不抛且内容不变；其余消息与首条其余字段保持引用；只在首条 content 末尾追加新块', () => {
+  const textBlock = { type: 'text', text: 'sys' };
+  const first = { role: 'system', content: [textBlock], source: { kind: 'system-prompt' } };
+  const user = { role: 'user', content: [{ type: 'text', text: 'q' }] };
+  const payload = deepFreeze({ provider: 'p', model: 'm', maxTokens: 10, messages: [first, user] });
+  const marked = api.appendIdentityMark(payload, 'review');
+  assert.notEqual(marked, payload, '返回新对象');
+  assert.equal(marked.messages.length, 2, '消息数不变');
+  assert.equal(payload.messages.length, 2, '原 messages 长度不变');
+  assert.equal(first.content.length, 1, '原首条 content 长度不变');
+  assert.equal(first.content[0], textBlock, '原文本块引用不变');
+  assert.notEqual(marked.messages[0], first, '首条为拷贝（非同一对象）');
+  assert.equal(marked.messages[1], user, '其余消息保持引用');
+  assert.equal(marked.messages[0].source, first.source, '首条其余字段保持引用');
+  assert.equal(marked.messages[0].role, 'system');
+  assert.equal(marked.messages[0].content[0], textBlock, '拷贝里原文本块保持引用');
+  assert.deepEqual(marked.messages[0].content[1], { type: 'text', text: '[api-master:identity review]' }, '末尾追加一个新文本块');
+  assert.equal(marked.provider, 'p');
+  assert.equal(marked.model, 'm');
+  assert.equal(marked.maxTokens, 10, '其余字段照抄');
+  assert.equal(api.identityKeyFromPayload(marked), 'review');
+});
+
+test('I4 appendIdentityMark 边界: key 为 null/空 原样返回；同 key 幂等不重复追加；换 key 追加在后；无 messages 原样返回；裸字符串 content 转块数组', () => {
+  const base = { messages: [sysMsg('sys')] };
+  assert.equal(api.appendIdentityMark(base, null), base, 'null → 原样');
+  assert.equal(api.appendIdentityMark(base, ''), base, '空串 → 原样');
+  const once = api.appendIdentityMark(base, 'review');
+  assert.equal(api.appendIdentityMark(once, 'review'), once, '同 key → 同对象（幂等）');
+  assert.equal(once.messages[0].content.length, 2, '不重复追加');
+  assert.equal(api.identityKeyFromPayload(api.appendIdentityMark(once, 'writer')), 'writer', '换 key 追加在后、读最后');
+  const noMsg = { provider: 'p' };
+  assert.equal(api.appendIdentityMark(noMsg, 'review'), noMsg, '无 messages → 原样');
+  const str = api.appendIdentityMark({ messages: [{ role: 'system', content: 'sys' }] }, 'review');
+  assert.deepEqual(str.messages[0].content, [{ type: 'text', text: 'sys' }, { type: 'text', text: '[api-master:identity review]' }], '裸字符串 content → [原文本块, 标记块]');
+  assert.equal(api.identityMarkOf('x'), '[api-master:identity x]');
+  assert.equal(api.identityMarkOf(''), null);
+});
+
+test('I5 adaptForApi 写入 system 标记: 有 identity → 发送拷贝首条末尾带标记（角色名覆盖 preset 名）、原 payload 不动；无 identity → 不追加', () => {
+  const base = deepFreeze({ provider: 'out', model: 'x', maxTokens: 100, messages: [sysMsg('sys')] });
+  const api1 = { provider: 'alpha', model: 'm1' };
+  const byName = h.adaptForApi(base, api1, { identity: { kind: 'teammate', name: 'architect', agentPreset: 'review' } });
+  assert.equal(api.identityKeyFromPayload(byName), 'architect', '角色名覆盖 preset 名');
+  assert.equal(byName.provider, 'alpha');
+  assert.equal(byName.model, 'm1');
+  assert.equal(byName.maxTokens, 100);
+  assert.equal(base.messages[0].content.length, 1, '原 payload 不动');
+  const byPreset = h.adaptForApi(base, api1, { identity: { kind: 'lead', name: '', agentPreset: 'review' } });
+  assert.equal(api.identityKeyFromPayload(byPreset), 'review', '无角色名 → preset 名');
+  const none = h.adaptForApi(base, api1);
+  assert.equal(none.messages, base.messages, '无 reqCtx → messages 引用不变（不追加）');
+  assert.equal(h.adaptForApi(base, api1, { identity: { kind: 'lead', name: '', agentPreset: null } }).messages, base.messages, 'identity 无标识 → 不追加');
+});
+
+test('I6 taskKindOf 新签名全链（identityKeyFromPayload ?? identityKeyOf → taskKindOf）: payload 标记优先于 identity；按标识查映射；带图走多模态；未命中 normal', () => {
+  const map = { review: 'logic', reader: 'normal', vision: 'multimodal' };
+  const identity = { kind: 'lead', name: '', agentPreset: 'review' };
+  const keyOf = (p, id) => api.identityKeyFromPayload(p) ?? api.identityKeyOf(id);
+  const marked = { messages: api.appendIdentityMark({ messages: [sysMsg('s')] }, 'vision').messages }; // 发送拷贝形态的 payload
+  assert.equal(keyOf(marked, identity), 'vision', 'payload 标记优先于 identity 的 preset');
+  assert.equal(api.taskKindOf({ payload: marked, identityKey: keyOf(marked, identity), presetTaskMap: map }), 'multimodal', '按标记查映射 → multimodal');
+  assert.equal(api.taskKindOf({ payload: {}, identityKey: keyOf({}, identity), presetTaskMap: map }), 'logic', '无标记回落 preset → logic');
+  assert.equal(api.taskKindOf({ payload: {}, identityKey: keyOf({}, { name: 'reader', agentPreset: 'review' }), presetTaskMap: map }), 'normal', '回落角色名 → normal');
+  assert.equal(api.taskKindOf({ payload: { messages: [{ role: 'user', content: [{ type: 'image' }] }] }, identityKey: 'review', presetTaskMap: map }), 'multimodal', '带图覆盖 logic 标识（身份优先，带图改走多模态）');
+  assert.equal(api.taskKindOf({ payload: {}, identityKey: 'nobody', presetTaskMap: map }), 'normal', '未命中 → normal');
+  assert.equal(api.taskKindOf({ payload: {}, identityKey: keyOf({}, { kind: 'lead', name: '', agentPreset: null }), presetTaskMap: map }), 'normal', '都拿不到 → normal');
+});
+
+test('I7 queuePlanOf 身份标识优先级: payload 标记 > identity.name > identity.agentPreset > normal（映射表经真实 store 注入）', async () => {
+  await writeModelPool(modelPoolOf()); // logic=[gamma], normal=[alpha,beta], multimodal=[gamma]
+  assert.equal((await presetTaskMapStore.set({ review: 'logic', architect: 'multimodal', writer: 'normal' })).ok, true);
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  try {
+    const rt = { ctx: { get: () => undefined } };
+    const mk = (identity, payload) => ({ identity, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, payload, rt });
+    const handPayload = { provider: 'hand', model: 'hp' };
+    // ① payload 标记覆盖 identity（identity.agentPreset=review→logic，标记 writer→normal）
+    const p1 = h.queuePlanOf(mk({ kind: 'lead', sessionId: 'i7', name: '', agentPreset: 'review' }, { ...handPayload, messages: api.appendIdentityMark({ messages: [sysMsg('s')] }, 'writer').messages }));
+    assert.equal(p1.taskKind, 'normal', 'payload 标记 writer → normal（覆盖 identity.agentPreset=review）');
+    assert.deepEqual(poolItemsOf(p1), ['alpha', 'beta']);
+    // ② 无标记：角色名覆盖 preset
+    const p2 = h.queuePlanOf(mk({ kind: 'lead', sessionId: 'i7', name: 'architect', agentPreset: 'review' }, { ...handPayload, messages: [sysMsg('s')] }));
+    assert.equal(p2.taskKind, 'multimodal', 'identity.name=architect → multimodal（角色名覆盖 preset=review）');
+    assert.deepEqual(poolItemsOf(p2), ['gamma'], '走多模态池');
+    // ③ 无角色名 → preset
+    const p3 = h.queuePlanOf(mk({ kind: 'lead', sessionId: 'i7', name: '', agentPreset: 'review' }, { ...handPayload, messages: [sysMsg('s')] }));
+    assert.equal(p3.taskKind, 'logic', '回落 identity.agentPreset=review → logic');
+    assert.deepEqual(poolItemsOf(p3), ['gamma'], '走 logic 池');
+    // ④ 都没有 → normal
+    const p4 = h.queuePlanOf(mk({ kind: 'lead', sessionId: 'i7', name: '', agentPreset: null }, { ...handPayload, messages: [sysMsg('s')] }));
+    assert.equal(p4.taskKind, 'normal', '都拿不到 → normal');
+  } finally { assert.equal((await presetTaskMapStore.set({})).ok, true, '清理映射'); }
+});
+
+test('I8 去缓存·映射表: 同一在跑 reqCtx，首次建队后改映射表，第二次 queuePlanOf 的 taskKind 与候选池随之变化', async () => {
+  await writeModelPool(modelPoolOf());
+  assert.equal((await presetTaskMapStore.set({ review: 'logic' })).ok, true);
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  try {
+    const reqCtx = { identity: { kind: 'lead', sessionId: 'i8', name: '', agentPreset: 'review' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, payload: { provider: 'hand', model: 'hp', messages: [sysMsg('s')] }, rt: { ctx: { get: () => undefined } } };
+    const p1 = h.queuePlanOf(reqCtx);
+    assert.equal(p1.taskKind, 'logic', '首次建队：review→logic');
+    assert.deepEqual(poolItemsOf(p1), ['gamma'], 'logic 池');
+    assert.equal((await presetTaskMapStore.set({ review: 'multimodal' })).ok, true); // 用户在面板改映射
+    const p2 = h.queuePlanOf(reqCtx);
+    assert.equal(p2.taskKind, 'multimodal', '同一 reqCtx 二次维护读到新映射');
+    assert.equal((await presetTaskMapStore.set({ review: 'normal' })).ok, true);
+    const p3 = h.queuePlanOf(reqCtx);
+    assert.equal(p3.taskKind, 'normal', '再改再变');
+    assert.deepEqual(poolItemsOf(p3), ['alpha', 'beta'], 'normal 池');
+  } finally { assert.equal((await presetTaskMapStore.set({})).ok, true, '清理映射'); }
+});
+
+test('I9 去缓存·池顺序: 同一 reqCtx，面板调换 normal 池顺序后第二次 queuePlanOf 的候选顺序随之变化（保持全局池顺序）', async () => {
+  await writeModelPool(modelPoolOf()); // normal=[alpha,beta]
+  assert.equal((await presetTaskMapStore.set({})).ok, true);
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const reqCtx = { identity: { kind: 'lead', sessionId: 'i9' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: { ctx: { get: () => undefined } } };
+  assert.deepEqual(poolItemsOf(h.queuePlanOf(reqCtx)), ['alpha', 'beta'], '首次：按全局池顺序 alpha, beta');
+  await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [{ provider: 'beta', model: 'm2' }, { provider: 'alpha', model: 'm1' }], multimodal: [] } })); // 面板调序
+  assert.deepEqual(poolItemsOf(h.queuePlanOf(reqCtx)), ['beta', 'alpha'], '同一 reqCtx 二次维护按新顺序 beta, alpha');
+});
+
+test('I10 去缓存·总开关: 同一 reqCtx，关闭 alpha 后第二次 queuePlanOf 剔除 alpha（reason disabled），改回后恢复', async () => {
+  await writeModelPool(modelPoolOf());
+  assert.equal((await presetTaskMapStore.set({})).ok, true);
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const reqCtx = { identity: { kind: 'lead', sessionId: 'i10' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: { ctx: { get: () => undefined } } };
+  assert.deepEqual(poolItemsOf(h.queuePlanOf(reqCtx)), ['alpha', 'beta'], '首次：全开');
+  await writeModelPool(modelPoolOf({ apiSwitches: [{ provider: 'alpha', enabled: false, window: null }, { provider: 'beta', enabled: true, window: null }, { provider: 'gamma', enabled: true, window: null }] }));
+  const p2 = h.queuePlanOf(reqCtx);
+  assert.deepEqual(poolItemsOf(p2), ['beta'], '同一 reqCtx 二次维护：alpha 被开关剔除');
+  assert.deepEqual(p2.excludedBySwitch, [{ provider: 'alpha', model: 'm1', source: 'model-pool', reason: 'disabled' }], '剔除项进可观测表');
+  await writeModelPool(modelPoolOf());
+  assert.deepEqual(poolItemsOf(h.queuePlanOf(reqCtx)), ['alpha', 'beta'], '改回后第三次维护恢复');
+});
+
+test('I11 switchTableOf 无内部 memo: 同一 modelPool 两次调用返回不同 Map，开关变化立刻反映（hook-core 的 Cached 别名已取消）', () => {
+  const mp = modelPoolOf();
+  const t1 = api.switchTableOf(mp);
+  const t2 = api.switchTableOf(mp);
+  assert.notEqual(t1, t2, '每次新建 Map（无模块级缓存）');
+  assert.equal(api.switchVerdictOf(t1, 'alpha', 12 * 60).allowed, true);
+  const off = modelPoolOf({ apiSwitches: [{ provider: 'alpha', enabled: false, window: null }] });
+  assert.equal(api.switchVerdictOf(api.switchTableOf(off), 'alpha', 12 * 60).reason, 'disabled', '改开关后新表立刻反映');
+});
+
+test('I12 等待段生效: maintainQueue 建队后改池，waitForQueueChange 首段维护即读到新池并返回 changed（去缓存前 reqCtx 缓存让在跑请求永远看不到变化）', async () => {
+  await writeModelPool(modelPoolOf());
+  assert.equal((await presetTaskMapStore.set({})).ok, true);
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const reqCtx = { identity: { kind: 'lead', sessionId: 'i12' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: { ctx: { get: () => undefined } } };
+  const q1 = h.maintainQueue(reqCtx);
+  assert.deepEqual(q1.filter((e) => e.available).map((e) => e.provider), ['hand', 'alpha', 'beta'], '首次建队');
+  await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [{ provider: 'beta', model: 'm2' }], multimodal: [] } })); // 面板删掉 alpha
+  const r = await h.waitForQueueChange(200, null, reqCtx, q1, { loopWaitSegmentMs: 5 });
+  assert.equal(r.aborted, false);
+  assert.equal(r.changed, true, '首段维护即读到新池 → 提前结束等待');
+  assert.deepEqual(r.queue.filter((e) => e.available).map((e) => e.provider), ['hand', 'beta'], '新队列不含 alpha');
+});
+
 test('M13 台账 sources 含 model-pool 新枚举: maintainQueue 挂的 sources Map 反映 model-pool 来源；旧 pool-fallback 不出现', async () => {
   await writePool({ 'm13': slotOf() });
   await writeModelPool(modelPoolOf());
@@ -718,7 +926,8 @@ test('M13 台账 sources 含 model-pool 新枚举: maintainQueue 挂的 sources 
   assert.ok(!Object.values(sources).includes('pool-fallback'), '旧枚举不出现');
 });
 
-test('M14 请求级缓存: 同一 reqCtx 多次 queuePlanOf 复用 poolSet/modelPool/switchTable（pool.set 后需新 reqCtx 才生效）', async () => {
+test('M14 无请求级缓存（2026-12-01 用户裁决「决定顺序的池是变化的，需要在每次队列维护时重新读取生成」）: 同一 reqCtx 二次 queuePlanOf 读到新会话池，且 reqCtx 上不落缓存字段', async () => {
+  // 旧断言「同 reqCtx 复用 poolSet/modelPool/switchTable，pool.set 对在跑请求不生效」作废（依据上述用户原话）；改为每次现算。
   await writePool({ 'm14': slotOf() });
   await writeModelPool(modelPoolOf());
   h.writeState({ mainApis: {} });
@@ -728,9 +937,8 @@ test('M14 请求级缓存: 同一 reqCtx 多次 queuePlanOf 复用 poolSet/model
   assert.deepEqual(p1.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider), ['alpha']);
   await writePool({ 'm14': slotOf({ useSystem: true }) }); // 面板改为 useSystem
   const p2 = h.queuePlanOf(reqCtx);
-  assert.deepEqual(p2.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider), ['alpha'], '同 reqCtx 复用请求级缓存（pool.set 对在跑请求不生效，下一请求生效）');
-  const p3 = h.queuePlanOf({ identity: reqCtx.identity, isMainDialogue: true, requestApi: reqCtx.requestApi, rt: reqCtx.rt }); // 新 reqCtx 不带缓存字段
-  assert.deepEqual(p3.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider), ['alpha', 'beta'], '新 reqCtx 读到新值（useSystem 不限制 → 任务池全量）');
+  assert.deepEqual(p2.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider), ['alpha', 'beta'], '同 reqCtx 二次维护即读到新值（useSystem 不限制 → 任务池全量；无缓存）');
+  for (const k of ['poolSet', 'taskKind', 'modelPool', 'switchTable', 'taskPool']) assert.equal(k in reqCtx, false, `reqCtx.${k} 不再落缓存字段`);
 });
 
 test('M15 reader 缺席时钩子 fail-open：setPoolReader(null) → 无池过滤、无任务池候选、无开关约束', async () => {
