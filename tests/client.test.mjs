@@ -618,6 +618,70 @@ test('模型池：addPoolEntry/movePoolEntry/removePoolEntry——追加末尾�
   ]);
 });
 
+test('模型池拖动：arrayMove——后移（from<to）元素按目标位插入', () => {
+  const base = ['a', 'b', 'c', 'd'];
+  assert.deepEqual(api.arrayMove(base, 1, 3), ['a', 'c', 'd', 'b'], 'b 从 1 移到 3');
+  assert.deepEqual(api.arrayMove(base, 0, 3), ['b', 'c', 'd', 'a'], '首行移到尾');
+});
+
+test('模型池拖动：arrayMove——前移（from>to）元素按目标位插入', () => {
+  const base = ['a', 'b', 'c', 'd'];
+  assert.deepEqual(api.arrayMove(base, 3, 1), ['a', 'd', 'b', 'c'], 'd 从 3 移到 1');
+  assert.deepEqual(api.arrayMove(base, 3, 0), ['d', 'a', 'b', 'c'], '末行移到首');
+});
+
+test('模型池拖动：arrayMove——同位置原样（同引用返回）', () => {
+  const base = ['a', 'b', 'c', 'd'];
+  assert.equal(api.arrayMove(base, 2, 2), base, 'from===to 返回同引用');
+});
+
+test('模型池拖动：arrayMove——越界/非法参数不动作', () => {
+  const base = ['a', 'b', 'c', 'd'];
+  assert.equal(api.arrayMove(base, -1, 2), base, 'from 下界越界原样');
+  assert.equal(api.arrayMove(base, 0, 4), base, 'to 上界越界原样');
+  assert.equal(api.arrayMove(base, 0, 99), base, 'to 大越界原样');
+  assert.equal(api.arrayMove(base, 1.5, 2), base, '非整数 from 原样');
+  assert.equal(api.arrayMove(base, 0, 2.5), base, '非整数 to 原样');
+  assert.deepEqual(api.arrayMove(['x'], 0, 0), ['x'], '单元素池不变且可断言');
+  assert.deepEqual(api.arrayMove([], 0, 0), [], '空数组原样');
+});
+
+test('模型池拖动：dropPoolEntry——onDrop 处理器产出新数组顺序正确（arrayMove 各向）', () => {
+  const pools = {
+    logic: [{ provider: 'a', model: 'ma' }, { provider: 'b', model: 'mb' }, { provider: 'c', model: 'mc' }],
+    normal: [{ provider: 'n1', model: 'mn1' }, { provider: 'n2', model: 'mn2' }, { provider: 'n3', model: 'mn3' }],
+    multimodal: [{ provider: 'z', model: 'mz' }],
+  };
+  // onDrop 处理器等价路径：setPools(prev => dropPoolEntry(prev, kind, from, to))
+  const dropDown = (prev) => api.dropPoolEntry(prev, 'logic', 0, 2);
+  assert.deepEqual(dropDown(pools).logic.map((e) => e.model), ['mb', 'mc', 'ma'], '首行拖到末尾 → [b,c,a]');
+  const dropUp = (prev) => api.dropPoolEntry(prev, 'normal', 2, 0);
+  assert.deepEqual(dropUp(pools).normal.map((e) => e.model), ['mn3', 'mn1', 'mn2'], '末行拖到首 → [n3,n1,n2]');
+});
+
+test('模型池拖动：dropPoolEntry——三池独立互不影响', () => {
+  const logic = [{ provider: 'a', model: 'ma' }, { provider: 'b', model: 'mb' }];
+  const normal = [{ provider: 'n1', model: 'mn1' }, { provider: 'n2', model: 'mn2' }];
+  const multimodal = [{ provider: 'z', model: 'mz' }];
+  const pools = { logic, normal, multimodal };
+  const out = api.dropPoolEntry(pools, 'logic', 0, 1);
+  assert.deepEqual(out.logic, [{ provider: 'b', model: 'mb' }, { provider: 'a', model: 'ma' }], '逻辑池拖后顺序变');
+  assert.equal(out.normal, normal, '普通池保持原引用，不受影响');
+  assert.equal(out.multimodal, multimodal, '多模态池保持原引用，不受影响');
+  assert.notEqual(out, pools, '返回新 pools 对象');
+});
+
+test('模型池拖动：dropPoolEntry——越界/同位置原样，且不产生新 pools', () => {
+  const pools = {
+    logic: [{ provider: 'a', model: 'ma' }, { provider: 'b', model: 'mb' }],
+    normal: [], multimodal: [],
+  };
+  assert.equal(api.dropPoolEntry(pools, 'logic', -1, 0), pools, 'from 越界原样');
+  assert.equal(api.dropPoolEntry(pools, 'logic', 0, 5), pools, 'to 越界原样');
+  assert.equal(api.dropPoolEntry(pools, 'logic', 1, 1), pools, '同位置原样');
+  assert.equal(api.dropPoolEntry(pools, 'normal', 0, 1), pools, '空池拖动原样');
+});
+
 test('模型池：exportAllowedModelsFromPool 导出普通池为 allowedModels（顺序保持、复合 provider/model）', () => {
   const exported = api.exportAllowedModelsFromPool([
     { provider: 'zai-coding-cn', model: 'glm-5' },
