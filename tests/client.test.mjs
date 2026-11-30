@@ -69,6 +69,8 @@ globalThis.document = { documentElement: { dataset: {} } };
 
 const requireStub = (name) => {
   if (name === 'react') return reactProxy;
+  // portal 替身：不碰真实 DOM，只把 children 包成可断言的 Portal 元素
+  if (name === 'react-dom') return { createPortal: (children) => element('Portal', { children }) };
   if (name === 'react/jsx-runtime') return { jsx, jsxs, Fragment: Symbol.for('react.fragment') };
   if (name === '@deepseek-ai/dsh-client-ui-primitives') return primitives;
   throw new Error(`测试替身没准备这个模块：${name}`);
@@ -292,7 +294,9 @@ test('徽标：pool.get 返回 useSystem=false 的槽位 → 徽标出现；useS
 
 /* ---------- ⑥ 面板渲染与继承列 ---------- */
 
-function renderDialogOnce(harness, sessionId = 'session-abcd1234') {
+function renderDialogOnce(harness, sessionId = 'session-abcd1234', { open = true } = {}) {
+  // open 是面板第 3 个 useState（索引 2）；默认渲染为打开态（open=false 时组件返回 null，不产生树）
+  if (open === true) harness.cells[2] = { value: true };
   current = harness;
   harness.beginRender();
   return api.ApiPoolDialog({ sessionId });
@@ -305,12 +309,21 @@ function dialogCells(harness) {
   };
 }
 
-test('面板渲染：标题含「本对话 API 权限」＋会话 id 尾 4 位；useSystem 开关默认勾选；灰显容器生效', () => {
+test('面板渲染：portal 到 body 的独立浮层（mask＋dialog）；标题含「本对话 API 权限」＋会话 id 尾 4 位；useSystem 开关默认勾选；灰显容器生效', () => {
   const harness = createHookHarness();
   const tree = renderDialogOnce(harness, 'session-abcd1234');
-  assert.equal(typeName(tree.t), 'Modal');
-  assert.match(tree.p.title, /本对话 API 权限 …1234/, '标题＝标题＋尾部 4 位');
-  assert.equal(typeof tree.p.onClose, 'function');
+  assert.equal(typeName(tree.t), 'Portal', '面板必须经 createPortal 渲染为独立浮层');
+  const mask = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'mask');
+  const dialog = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'dialog');
+  assert.ok(mask, '找不到半透明遮罩');
+  assert.equal(mask.p.style.position, 'fixed', '遮罩 fixed 铺满视口');
+  assert.ok(dialog, '找不到面板容器');
+  assert.match(dialog.p['aria-label'], /本对话 API 权限 …1234/, '标题＝标题＋尾部 4 位');
+  assert.equal(dialog.p.style.width, 'min(560px, 92vw)', '面板定宽（560px 上限）');
+  assert.equal(dialog.p.style.minWidth, '480px', '面板最小宽度 480px');
+  const closeButton = findNode(tree, (n) => typeName(n.t) === 'button' && n.p?.['aria-label'] === '关闭');
+  assert.ok(closeButton, '缺少关闭按钮');
+  assert.equal(typeof closeButton.p.onClick, 'function');
   const useSystemSwitch = findNode(tree, (n) => typeName(n.t) === 'Switch' && n.p.label === '使用系统值');
   assert.ok(useSystemSwitch, '找不到使用系统值开关');
   assert.equal(useSystemSwitch.p.checked, true, '默认勾选');
@@ -382,9 +395,9 @@ test('继承列：勾选「单独配置」后对应列可独立编辑（disabled
 
 /* ---------- ⑦ 打开面板拉数据（effect 链） ---------- */
 
-test('打开面板：surface.setOpen(true) → Modal open；拉取 effect 发 pool.get＋providers.list 并初始化编辑态', async () => {
+test('打开面板：surface.setOpen(true) → portal 浮层出现；拉取 effect 发 pool.get＋providers.list 并初始化编辑态', async () => {
   const harness = createHookHarness();
-  renderDialogOnce(harness, 'session-abcd1234');
+  renderDialogOnce(harness, 'session-abcd1234', { open: false });
   const effects = activeEffects(harness);
   assert.equal(effects.length, 3, 'useLife＋订阅＋拉取三个 effect');
   const surface = api.surfaceFor('session-abcd1234');
@@ -404,7 +417,7 @@ test('打开面板：surface.setOpen(true) → Modal open；拉取 effect 发 po
   const index = dialogCells(harness);
   assert.equal(harness.cells[index.open].value, true, 'open 状态翻 true');
   const opened = renderDialogOnce(harness, 'session-abcd1234');
-  assert.equal(opened.p.open, true, 'Modal open=true');
+  assert.ok(findNode(opened, (n) => n.p?.['data-dsh-api-master'] === 'dialog'), '打开态渲染独立浮层 dialog');
 
   // open=true 渲染登记的拉取 effect（第 3 个）再执行
   const effectsAfterOpen = activeEffects(harness);

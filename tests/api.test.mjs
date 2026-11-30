@@ -29,10 +29,10 @@ function samplePool(overrides = {}) {
 }
 
 /** 造 handler + 临时存储。env 默认无杀开关变量。 */
-function makeHandler({ env = {}, statePath, markerPath, getService } = {}) {
+function makeHandler({ env = {}, statePath, markerPath, getService, includeConfigurable = false } = {}) {
   const store = createPoolStore({ statePath });
   const gate = createKillswitch({ env, markerPath });
-  const handler = createApiHandler({ store, gate, getService });
+  const handler = createApiHandler({ store, gate, getService, includeConfigurable });
   return { store, gate, handler };
 }
 
@@ -134,7 +134,7 @@ test('pool.clear：删除槽位 200 幂等；data.existed 报告', async () => {
   assert.equal(got.json.data, null);
 });
 
-test('providers.list：llm 服务 join 两法去重（active＋configurable 合并）', async () => {
+test('providers.list：默认只返回已注册路由（active），不并入可配置目录（44 个未配置项排除）', async () => {
   const llm = {
     listProviders: () => [{ id: 'p1', name: 'Provider One' }, { id: 'p2', name: 'Provider Two' }],
     listConfigurableProviders: () => [
@@ -143,6 +143,24 @@ test('providers.list：llm 服务 join 两法去重（active＋configurable 合�
     ],
   };
   const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: () => llm });
+  const { status, json } = await call(handler, { method: 'providers.list', params: {} });
+  assert.equal(status, 200);
+  assert.deepEqual(json.data, [
+    { id: 'p1', name: 'Provider One', active: true, configurable: false },
+    { id: 'p2', name: 'Provider Two', active: true, configurable: false },
+  ]);
+  assert.equal(json.data.length, 2, '未注册（active:false）的 p3 不得出现在面板数据源');
+});
+
+test('providers.list：includeConfigurable=true 调试开关才并入可配置目录（去重合并）', async () => {
+  const llm = {
+    listProviders: () => [{ id: 'p1', name: 'Provider One' }, { id: 'p2', name: 'Provider Two' }],
+    listConfigurableProviders: () => [
+      { provider: 'p2', displayName: 'Provider Two', settingsNs: 'ns' },
+      { provider: 'p3', displayName: 'Dormant Three', settingsNs: 'ns' },
+    ],
+  };
+  const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: () => llm, includeConfigurable: true });
   const { status, json } = await call(handler, { method: 'providers.list', params: {} });
   assert.equal(status, 200);
   assert.deepEqual(json.data, [
@@ -163,13 +181,17 @@ test('providers.list：llm 缺席 → 空数组（不抛错）；getService 抛�
   assert.deepEqual(second.json.data, []);
 });
 
-test('collectProviders：单侧异常不挡另一侧（纯函数直调）', () => {
+test('collectProviders：默认只含已注册；includeConfigurable 才含目录；单侧异常不挡另一侧', () => {
   const llm = {
     listProviders: () => { throw new Error('boom'); },
     listConfigurableProviders: () => [{ provider: 'p3', displayName: 'Dormant Three', settingsNs: 'ns' }],
   };
-  const rows = collectProviders(llm);
-  assert.deepEqual(rows, [{ id: 'p3', name: 'Dormant Three', active: false, configurable: true }]);
+  assert.deepEqual(collectProviders(llm), [], '默认不并入目录：listProviders 失败即空清单');
+  assert.deepEqual(
+    collectProviders(llm, { includeConfigurable: true }),
+    [{ id: 'p3', name: 'Dormant Three', active: false, configurable: true }],
+    '调试开关开启后才含目录条目'
+  );
 });
 
 test('handler 内部异常 → 500 且不外抛（store.set 抛错形态）', async () => {
@@ -221,11 +243,14 @@ test('createKillswitch：env 精确 ===1 触发，其它值不触发；默认标
   assert.equal(DEFAULT_DISABLE_MARKER, path.join(os.homedir(), '.dsh', 'api-master.disabled'));
 });
 
-test('normalizeConfig：statePath/markderPath 归一与默认值', () => {
+test('normalizeConfig：statePath/markerPath 归一与默认值；includeConfigurable 默认关闭', () => {
   const config = normalizeConfig({});
   assert.equal(config.statePath, path.join(os.homedir(), '.dsh_rule_api_master_pools.json'));
   assert.equal(config.disableMarkerPath, DEFAULT_DISABLE_MARKER);
-  const custom = normalizeConfig({ statePath: '  C:/x/p.json  ', disableMarkerPath: 'C:/y/m' });
+  assert.equal(config.includeConfigurable, false, '调试开关默认关闭（只展示已注册 API）');
+  const custom = normalizeConfig({ statePath: '  C:/x/p.json  ', disableMarkerPath: 'C:/y/m', includeConfigurable: true });
   assert.equal(custom.statePath, path.resolve('C:/x/p.json'));
   assert.equal(custom.disableMarkerPath, path.resolve('C:/y/m'));
+  assert.equal(custom.includeConfigurable, true);
+  assert.equal(normalizeConfig({ includeConfigurable: 'yes' }).includeConfigurable, false, '非严格 true 不开启');
 });

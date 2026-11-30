@@ -34,9 +34,11 @@ function makeRequireStub() {
     useCallback: (f) => f, useMemo: (f) => f(), createElement: () => null, Fragment: 'Fragment',
   };
   const jsxRuntime = { jsx: () => null, jsxs: () => null, Fragment: 'Fragment' };
+  const reactDom = { createPortal: () => null };
   const primitives = new Proxy({}, { get: () => () => null });
   return (spec) => {
     if (spec === 'react') return react;
+    if (spec === 'react-dom') return reactDom;
     if (spec === 'react/jsx-runtime') return jsxRuntime;
     if (spec === '@deepseek-ai/dsh-client-ui-primitives') return primitives;
     throw new Error('unexpected require: ' + spec);
