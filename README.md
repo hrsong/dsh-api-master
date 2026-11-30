@@ -85,6 +85,15 @@ handler 内部异常 → **500**（绝不外抛）。
 
 profile 的 package.json 依赖：`"@local/api-master": "file:../../Desktop/dsh_rule/dsh-api-master"`。
 
+> **两侧必须指向同一文件（2026-11-30 契约修正）**：本插件（写）与 llm-pre-send 钩子
+> （读）消费同一份池文件，否则面板保存的池钩子永远读不到（根因：钩子旧实现只认环境
+> 变量、读不到 `statePath` 落盘的文件）。钩子侧解析顺序：①config `poolsPath` →
+> ②环境变量 `API_MASTER_POOLS_FILE` → ③api-master 的 `state` 目录
+> （`<dir>/api_master_pools.json`）→ ④`~/.dsh_rule_api_master_pools.json`；
+> 本插件 `statePath` 未配时默认就是第④级路径。部署方改任一侧路径时**必须同步对齐
+> 另一侧**；两侧启动各打印一行落盘位置——api-master：`[api-master] state=<path>
+> exists=<bool>`；钩子：`[api-pool] pools=<path> exists=<bool>`——供逐字对账。
+
 ### 4. 停用与回滚（热加载型生产插件必带紧急开关）
 
 - 环境变量 `API_MASTER_DISABLE=1`，或标志文件 `~/.dsh/api-master.disabled` 存在 →

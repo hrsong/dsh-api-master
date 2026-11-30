@@ -248,3 +248,32 @@ test('跨实例合并：另一实例写盘后，本实例 set 不覆盖其槽位
 test('DEFAULT_STATE_PATH：默认路径为 ~/.dsh_rule_api_master_pools.json（设计稿 §1）', () => {
   assert.equal(DEFAULT_STATE_PATH, path.join(os.homedir(), '.dsh_rule_api_master_pools.json'));
 });
+
+test('DEFAULT_STATE_PATH：与钩子侧回落路径逐字一致（2026-11-30 契约：两侧必须同一文件）', () => {
+  // 钩子侧 DEFAULT_POOLS_PATH 与 api-master DEFAULT_STATE_PATH 必须相同；跨仓粘贴比对以免未来漂移。
+  const hookDefault = path.join(os.homedir(), '.dsh_rule_api_master_pools.json');
+  assert.equal(DEFAULT_STATE_PATH, hookDefault, 'api-master 写路径与钩子回落路径指向同一文件');
+});
+
+test('启动横幅：构造时打 `[api-master] state=<path> exists=<bool>`（落盘位置对账）', () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, 'pools.json');
+  const lines = [];
+  const store = createPoolStore({ statePath, onDebug: (m) => lines.push(m) });
+  assert.equal(lines.length, 1, '构造时恰打一条横幅');
+  assert.equal(lines[0], `[api-master] state=${statePath} exists=false`, '文件未建时 exists=false');
+  assert.equal(store.statePath, statePath);
+  // 已存在文件 → exists=true
+  nodeFs.writeFileSync(statePath, '{"version":1,"pools":{}}', 'utf8');
+  const lines2 = [];
+  const store2 = createPoolStore({ statePath, onDebug: (m) => lines2.push(m) });
+  assert.equal(lines2[0], `[api-master] state=${statePath} exists=true`, '文件已存在时 exists=true');
+  nodeFs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('启动横幅：onDebug 缺省（默认 console.log）不抛错', () => {
+  // 不传 onDebug → 走默认 console.log；构造不抛即通过。
+  const dir = tmpDir();
+  assert.doesNotThrow(() => createPoolStore({ statePath: path.join(dir, 'pools.json') }));
+  nodeFs.rmSync(dir, { recursive: true, force: true });
+});
