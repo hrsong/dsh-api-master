@@ -215,10 +215,18 @@ test('computeCandidates：时段窗过滤——时段内保留、时段外排除
   const night = computeCandidates(mp, { nowMinute: 23 * 60 + 30 });
   assert.deepEqual(night.logic.rows, [{ provider: 'b', model: 'm2' }, { provider: 'c', model: 'm3' }], '跨午夜 22:00-06:00 在 23:30 命中；free 仍未纳管不落');
   assert.deepEqual(night.logic.excluded, [{ provider: 'a', reason: 'outside-window' }, { provider: 'free', reason: 'unmanaged' }], '夜里 a 窗外记 outside-window、c 回窗内、free 仍未纳管');
-  // 连带效果：apiSwitches 从未登记任何 provider → 池内全部不可用（面板「可用性」展示与钩子同口径）
+  // 表为空或缺省 → 全放行（lead 裁定 2026-12-01：避免新用户未登记即无候选）；excluded 为空
   const noSwitch = computeCandidates({ apiSwitches: [], pools: { logic: [{ provider: 'a', model: 'm1' }], normal: [], multimodal: [] } }, { nowMinute: 12 * 60 });
-  assert.deepEqual(noSwitch.logic.rows, [], '空开关表＝全部未登记＝全不可用');
-  assert.deepEqual(noSwitch.logic.excluded, [{ provider: 'a', reason: 'unmanaged' }]);
+  assert.deepEqual(noSwitch.logic.rows, [{ provider: 'a', model: 'm1' }], '空开关表＝全放行，池内候选保留');
+  assert.deepEqual(noSwitch.logic.excluded, [], '空开关表 excluded 为空');
+  // 表缺失（apiSwitches 字段缺省）同样按空表全放行
+  const noField = computeCandidates({ pools: { logic: [{ provider: 'a', model: 'm1' }], normal: [], multimodal: [] } }, { nowMinute: 12 * 60 });
+  assert.deepEqual(noField.logic.rows, [{ provider: 'a', model: 'm1' }], 'apiSwitches 字段缺失＝空表全放行');
+  assert.deepEqual(noField.logic.excluded, [], 'apiSwitches 字段缺失 excluded 为空');
+  // 表非空但只登记了 a，候选却是 b → b 不可用（与空表放行明确区分）
+  const onlyA = computeCandidates({ apiSwitches: [{ provider: 'a', enabled: true, window: null }], pools: { logic: [{ provider: 'a', model: 'm1' }, { provider: 'b', model: 'm2' }], normal: [], multimodal: [] } }, { nowMinute: 12 * 60 });
+  assert.deepEqual(onlyA.logic.rows, [{ provider: 'a', model: 'm1' }], '表非空：登记放行，表外 b 不可用');
+  assert.deepEqual(onlyA.logic.excluded, [{ provider: 'b', reason: 'unmanaged' }], '表非空：表外 b 记 unmanaged');
 });
 
 test('isSwitchActive：enabled=false 恒不可用；window=null 恒可用；起止相等＝全天', () => {

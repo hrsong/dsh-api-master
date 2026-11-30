@@ -376,7 +376,7 @@ test('P25 集成·池含 provider Y 而手选 X 失败→换到 Y: 池 main 只�
   assert.equal(out[out.length - 1].reason.kind, 'stop', '换挡成功');
 });
 
-test('P26 useSystem:true 时不限制（走原有 leader 逻辑）: poolSet=null → 池内候选不受会话池约束但仍有候选；总开关表为空则池内全不可用', async () => {
+test('P26 useSystem:true 时不限制（走原有 leader 逻辑）: poolSet=null → 池内候选不受会话池约束但仍有候选；总开关表为空则全放行', async () => {
   // 2026-12-01 用户裁决「全局池决定可用」（lead 推定表外 provider 不可用、用户未反对）：旧 fixture 用 apiSwitches:[] 模拟「无开关全放行」
   // 已不成立（空表＝全部未登记＝全不可用），改为登记全开；「空表全不可用」单独断言在末尾。
   await writePool({ 's-p26': slotOf({ useSystem: true }) }); // useSystem=true → 不限制
@@ -391,11 +391,13 @@ test('P26 useSystem:true 时不限制（走原有 leader 逻辑）: poolSet=null
   assert.ok(!plan.items.some((it) => it.source === 'pool-fallback'), '旧来源 pool-fallback 不再生成');
   const q = h.maintainQueue({ identity: { kind: 'lead', sessionId: 's-p26' }, isMainDialogue: true, requestApi: { provider: 'hand-picked', model: 'hp1' }, rt });
   assert.deepEqual(q.filter((e) => e.available).map((e) => h.keyOf(e)), ['hand-picked::hp1', 'alpha::m1', 'beta::m2'], '队列可用项按任务池顺序');
-  // 空开关表（面板从未登记任何 provider）→ 池内 alpha/beta 均 unmanaged → 主对话只剩手选
+  // 空开关表（面板从未登记任何 provider）→ 全放行：池内 alpha/beta 入队，主对话队列含池内候选
   await writeModelPool(modelPoolOf({ apiSwitches: [] }));
   const empty = h.queuePlanOf(ctx());
-  assert.deepEqual(empty.items.map((it) => it.api.provider), ['hand-picked'], '空开关表：池内全不可用，主对话只有手选');
-  assert.deepEqual(empty.excludedBySwitch.map((e) => `${e.provider}:${e.reason}`), ['alpha:unmanaged', 'beta:unmanaged'], '按池顺序记 unmanaged');
+  assert.deepEqual(empty.items.map((it) => it.api.provider), ['hand-picked', 'alpha', 'beta'], '空开关表：全放行，任务池候选入队');
+  assert.deepEqual(empty.excludedBySwitch, [], '空开关表：excludedBySwitch 为空');
+  const eq = h.maintainQueue({ identity: { kind: 'lead', sessionId: 's-p26' }, isMainDialogue: true, requestApi: { provider: 'hand-picked', model: 'hp1' }, rt });
+  assert.deepEqual(eq.filter((e) => e.available).map((e) => h.keyOf(e)), ['hand-picked::hp1', 'alpha::m1', 'beta::m2'], '空开关表：主对话队列含池内候选');
 });
 
 test('P27 池空不崩溃: apis 为空数组 / main 列全不勾（显式全禁）→ 空 Set，leader 建队不抛、无兜底候选', async () => {
@@ -516,9 +518,10 @@ test('M3 taskKindOf: 请求含 image → multimodal（请求级优先于 preset 
   assert.equal(api.taskKindOf({ agentPreset: 'x', presetTaskMap: { x: 'bogus' } }), 'normal', '非法映射值按未命中');
 });
 
-test('M4 switchVerdictOf/switchAllowsCandidate: 表内关闭 → disabled；时段窗外 → outside-window；表外 → unmanaged 不可用（2026-12-01 改）；无表放行；手选来源恒放行', () => {
+test('M4 switchVerdictOf/switchAllowsCandidate: 表内关闭 → disabled；时段窗外 → outside-window；表非空时表外 → unmanaged 不可用；空表/无表放行；手选来源恒放行', () => {
   // 2026-12-01 用户裁决「全局池决定的是顺序和可用」（lead 推定「没登记的 provider 不再默认放行」、用户未反对）：
-  // 旧断言「表外 unmanaged 放行」作废，改为不可用；「无表（switchTable 为 null，开关面缺席）放行」的 fail-open 口径不动（M15）。
+  // 旧断言「表外 unmanaged 放行」作废：表非空时改为不可用；空表（size 0）与无表（switchTable 为 null，开关面缺席）都放行
+  // （lead 裁定 2026-12-01：空表全放行，避免新用户未登记即无候选）。
   const table = api.switchTableOf({ apiSwitches: [
     { provider: 'off', enabled: false, window: null },
     { provider: 'night', enabled: true, window: '22:00-08:00' },
@@ -530,14 +533,14 @@ test('M4 switchVerdictOf/switchAllowsCandidate: 表内关闭 → disabled；时�
   assert.deepEqual(api.switchVerdictOf(table, 'night', 3 * 60), { allowed: true, reason: 'on' }, '跨零点时段 03:00 在窗内');
   assert.deepEqual(api.switchVerdictOf(table, 'always', 12 * 60), { allowed: true, reason: 'on' });
   assert.deepEqual(api.switchVerdictOf(table, 'unmanaged', 12 * 60), { allowed: false, reason: 'unmanaged' }, '表外未登记 → 不可用（新口径）');
-  assert.deepEqual(api.switchVerdictOf(api.switchTableOf({ apiSwitches: [] }), 'alpha', 12 * 60), { allowed: false, reason: 'unmanaged' }, '空表＝全部未登记 → 不可用');
+  assert.deepEqual(api.switchVerdictOf(api.switchTableOf({ apiSwitches: [] }), 'alpha', 12 * 60), { allowed: true, reason: 'unmanaged' }, '空表＝全放行（lead 裁定 2026-12-01）');
   assert.deepEqual(api.switchVerdictOf(null, 'off', 12 * 60), { allowed: true, reason: 'unmanaged' }, '无表（开关面缺席）放行，fail-open 不动');
   // 手选来源恒放行（裁决 3）
   assert.equal(api.switchAllowsCandidate(table, { provider: 'off' }, 'leader-slot', 12 * 60), true, 'leader-slot 豁免开关');
   assert.equal(api.switchAllowsCandidate(table, { provider: 'off' }, 'request-payload', 12 * 60), true, 'request-payload 豁免开关');
   assert.equal(api.switchAllowsCandidate(table, { provider: 'off' }, 'allowlist', 12 * 60), false, '自动候选受开关约束');
   assert.equal(api.switchAllowsCandidate(table, { provider: 'off' }, 'model-pool', 12 * 60), false, '任务池候选受开关约束');
-  assert.equal(api.switchAllowsCandidate(api.switchTableOf({ apiSwitches: [] }), { provider: 'who' }, 'allowlist', 12 * 60), false, '未登记的自动候选不可用');
+  assert.equal(api.switchAllowsCandidate(api.switchTableOf({ apiSwitches: [] }), { provider: 'who' }, 'allowlist', 12 * 60), true, '空表＝全放行，自动候选可用');
   assert.equal(api.isManualSource('leader-slot'), true);
   assert.equal(api.isManualSource('allowlist'), false);
 });
@@ -556,10 +559,15 @@ test('M5 taskPoolCandidates: 按任务池顺序输出、过 apiSwitches；关闭
   assert.deepEqual(night.rows.map((e) => e.provider), ['gamma', 'alpha'], '顺序＝任务池顺序（gamma 在前）');
   assert.deepEqual(api.taskPoolCandidates(null, 'normal', noon), { rows: [], excluded: [] }, '无模型池 → 空');
   assert.deepEqual(api.taskPoolCandidates(mp, 'logic', noon).rows, [], 'logic 池为空');
-  // 2026-12-01 新口径：无 apiSwitches 的模型池＝空表＝全部未登记 → alpha 不可用（旧断言「非法行跳过后 alpha 放行」作废）
-  const unmanaged = api.taskPoolCandidates({ pools: { normal: [null, { provider: '', model: 'x' }, { provider: 'alpha' }] } }, 'normal', noon);
-  assert.deepEqual(unmanaged.rows, [], '非法行跳过；alpha 未登记不可用');
-  assert.deepEqual(unmanaged.excluded, [{ provider: 'alpha', model: '', source: 'model-pool', reason: 'unmanaged' }], '缺 model 补空串，记 unmanaged');
+  // 2026-12-01 新口径：无 apiSwitches 字段的模型池＝空表＝全放行 → alpha 入 rows（旧断言「alpha 不可用」作废）；
+  // 非法行（null / 空 provider）仍由 taskPoolEntries 跳过。
+  const empty = api.taskPoolCandidates({ pools: { normal: [null, { provider: '', model: 'x' }, { provider: 'alpha' }] } }, 'normal', noon);
+  assert.deepEqual(empty.rows, [{ provider: 'alpha', model: '' }], '空表全放行：非法行跳过、alpha 保留');
+  assert.deepEqual(empty.excluded, [], '空表全放行：excluded 为空');
+  // 表非空但未登记 alpha → 不可用（与空表放行明确区分）
+  const registered = api.taskPoolCandidates({ apiSwitches: [{ provider: 'gamma', enabled: true, window: null }], pools: { normal: [null, { provider: 'alpha' }] } }, 'normal', noon);
+  assert.deepEqual(registered.rows, [], '表非空：未登记 alpha 不可用');
+  assert.deepEqual(registered.excluded, [{ provider: 'alpha', model: '', source: 'model-pool', reason: 'unmanaged' }], '表非空：未登记记 unmanaged');
 });
 
 test('M6 三交集与顺序（leader）: 任务池顺序决定优先级 ∩ 会话池 main 列 ∩ 开关；池外与关闭项剔除', async () => {
