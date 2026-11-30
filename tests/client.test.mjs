@@ -349,7 +349,7 @@ test('面板渲染：两个选项行（团队席/任务席 单独配置，默认
   const head = findNode(tree, (n) => n.p?.style?.height === '32px' && n.p?.style?.borderBottom?.includes('rgba(127,127,127,0.28)'));
   assert.ok(head, '表头行高 32px');
   const rowStyle = findNode(tree, (n) => n.p?.style?.height === '32px' && n.p?.style?.borderBottom?.includes('rgba(127,127,127,0.18)'));
-  assert.ok(rowStyle || allTexts.includes('可用 API 清单为空'), '数据行 32px（空态时显示空态文案）');
+  assert.ok(rowStyle || allTexts.includes('当前没有已配置凭据的 API'), '数据行 32px（空态时显示凭据空态文案）');
 });
 
 test('继承列：席位不勾单独配置 → 对应列 Checkbox 灰显且镜像 main 勾选（只读）', () => {
