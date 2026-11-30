@@ -11,7 +11,7 @@ import nodeFs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { createApiHandler, createKillswitch, collectProviders, normalizeConfig, resolveCredentialSpec, PROVIDER_CREDENTIAL_MAP, DEEPSEEK_BASE_URL_ENV, API_PATH, DEFAULT_DISABLE_MARKER } from '../lib/index.js';
+import { createApiHandler, createKillswitch, collectProviders, normalizeConfig, resolveCredentialSpec, PROVIDER_CREDENTIAL_MAP, DEEPSEEK_BASE_URL_ENV, API_PATH, DEFAULT_DISABLE_MARKER, createModelPoolStore, DEFAULT_MODEL_POOL_PATH, SUBAGENT_MODEL_SELECTION_NS } from '../lib/index.js';
 import { createPoolStore } from '../lib/pool.mjs';
 
 function tmpDir() {
@@ -29,11 +29,12 @@ function samplePool(overrides = {}) {
 }
 
 /** 造 handler + 临时存储。env 默认无杀开关变量。 */
-function makeHandler({ env = {}, statePath, markerPath, getService, includeConfigurable = false, includeUnavailable = false, showUnknown = false, credentialRefs = {} } = {}) {
+function makeHandler({ env = {}, statePath, modelPoolStatePath, markerPath, getService, includeConfigurable = false, includeUnavailable = false, showUnknown = false, credentialRefs = {}, profileYmlPath = null, fs = undefined } = {}) {
   const store = createPoolStore({ statePath });
+  const modelPoolStore = createModelPoolStore({ statePath: modelPoolStatePath ?? path.join(os.tmpdir(), `api-master-mp-${Math.random().toString(36).slice(2)}.json`) });
   const gate = createKillswitch({ env, markerPath });
-  const handler = createApiHandler({ store, gate, getService, includeConfigurable, includeUnavailable, showUnknown, credentialRefs, env });
-  return { store, gate, handler };
+  const handler = createApiHandler({ store, modelPoolStore, gate, getService, includeConfigurable, includeUnavailable, showUnknown, credentialRefs, env, profileYmlPath, fs });
+  return { store, modelPoolStore, gate, handler };
 }
 
 async function call(handler, payload, { raw = null } = {}) {
@@ -358,4 +359,180 @@ test('normalizeConfig：statePath/markerPath 归一与默认值；includeConfigu
   assert.equal(normalizeConfig({ includeConfigurable: 'yes' }).includeConfigurable, false, '非严格 true 不开启');
   assert.equal(normalizeConfig({ includeUnavailable: 'yes' }).includeUnavailable, false, '非严格 true 不开启');
   assert.deepEqual(normalizeConfig({ credentialRefs: 'nope' }).credentialRefs, {}, '非对象映射归一为空');
+});
+
+/* ---------- ④ 模型池 API（modelPool.get/set） ---------- */
+
+function modelPoolPayload(overrides = {}) {
+  return {
+    apiSwitches: [{ provider: 'zai-coding-cn', enabled: true, window: null }],
+    pools: { logic: [{ provider: 'zai-coding-cn', model: 'glm-5' }], normal: [], multimodal: [] },
+    ...overrides,
+  };
+}
+
+test('modelPool.get：未配置返回空默认（结构恒定）；set 后回读一致且顺序保持', async () => {
+  const dir = tmpDir();
+  const { handler } = makeHandler({ modelPoolStatePath: path.join(dir, 'model-pool.json') });
+  const before = await call(handler, { method: 'modelPool.get', params: {} });
+  assert.equal(before.status, 200);
+  assert.deepEqual(before.json.data, { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } }, '未配置返回空默认（可直接编辑）');
+
+  const saved = await call(handler, { method: 'modelPool.set', params: modelPoolPayload() });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.json.data.saved, true);
+  assert.ok(Number.isFinite(saved.json.data.updatedAt));
+
+  const after = await call(handler, { method: 'modelPool.get', params: {} });
+  assert.deepEqual(after.json.data.pools.logic, [{ provider: 'zai-coding-cn', model: 'glm-5' }]);
+  assert.equal(after.json.data.apiSwitches[0].window, null, 'window null 回读（留空＝全天）');
+  const disk = JSON.parse(nodeFs.readFileSync(path.join(dir, 'model-pool.json'), 'utf8'));
+  assert.equal(disk.modelPool.pools.logic[0].model, 'glm-5', '文件内容核对');
+});
+
+test('modelPool.set：非法配置 400 不落盘；缺参 400；window 归一补零', async () => {
+  const dir = tmpDir();
+  const modelPoolStatePath = path.join(dir, 'model-pool.json');
+  const { handler } = makeHandler({ modelPoolStatePath });
+  const bad = await call(handler, { method: 'modelPool.set', params: modelPoolPayload({ apiSwitches: [{ provider: 'a', enabled: true, window: '9-18' }] }) });
+  assert.equal(bad.status, 400);
+  assert.match(bad.json.error, /invalid model pool/);
+  assert.equal(nodeFs.existsSync(modelPoolStatePath), false, '校验失败不落盘');
+  const missing = await call(handler, { method: 'modelPool.set', params: {} });
+  assert.equal(missing.status, 400);
+  const dup = await call(handler, { method: 'modelPool.set', params: modelPoolPayload({ pools: { logic: [{ provider: 'a', model: 'm1' }, { provider: 'a', model: 'm1' }], normal: [], multimodal: [] } }) });
+  assert.equal(dup.status, 400);
+  assert.match(dup.json.error, /duplicated route/);
+  const norm = await call(handler, { method: 'modelPool.set', params: modelPoolPayload({ apiSwitches: [{ provider: 'a', enabled: true, window: '9:5-18:00' }] }) });
+  assert.equal(norm.status, 200);
+  const got = await call(handler, { method: 'modelPool.get', params: {} });
+  assert.equal(got.json.data.apiSwitches[0].window, '09:05-18:00', '归一补零后落盘');
+});
+
+/* ---------- ⑤ 普通池双向同步（allowedModels.get/set） ---------- */
+
+test('allowedModels.get：settings 服务命中 → source=settings（含 enabled、allowedModels、revision、writable）', async () => {
+  const { handler } = makeHandler({
+    statePath: path.join(tmpDir(), 'pools.json'),
+    getService: (n) => (n === 'settings' ? {
+      writable: true,
+      describe: () => [{
+        ns: SUBAGENT_MODEL_SELECTION_NS,
+        revision: 9,
+        value: { enabled: true, allowedModels: [{ provider: 'zai-coding-cn', model: 'glm-5' }] },
+      }],
+    } : undefined),
+  });
+  const { status, json } = await call(handler, { method: 'allowedModels.get', params: {} });
+  assert.equal(status, 200);
+  assert.equal(json.data.source, 'settings');
+  assert.equal(json.data.enabled, true);
+  assert.deepEqual(json.data.allowedModels, [{ provider: 'zai-coding-cn', model: 'glm-5' }]);
+  assert.equal(json.data.revision, 9, 'revision 供写回 expectedRevision（防并发覆盖）');
+  assert.equal(json.data.writable, true);
+});
+
+test('allowedModels.get：settings 缺席 → profile yml 兜底 source=profile；都没有 → source=none', async () => {
+  const dir = tmpDir();
+  const profileYmlPath = path.join(dir, 'cordis.patch.yml');
+  nodeFs.writeFileSync(profileYmlPath, [
+    '- id: subagent-model-selection-settings',
+    '  config:',
+    '    - provider: zai-coding-cn',
+    '      model: glm-5',
+  ].join('\n'), 'utf8');
+  const { handler } = makeHandler({ statePath: path.join(dir, 'pools.json'), profileYmlPath });
+  const fromYml = await call(handler, { method: 'allowedModels.get', params: {} });
+  assert.equal(fromYml.json.data.source, 'profile');
+  assert.deepEqual(fromYml.json.data.allowedModels, [{ provider: 'zai-coding-cn', model: 'glm-5' }]);
+  const noneYml = path.join(dir, 'empty.yml');
+  nodeFs.writeFileSync(noneYml, '', 'utf8');
+  const noneHandler = makeHandler({ statePath: path.join(dir, 'pools.json'), profileYmlPath: noneYml });
+  const none = await call(noneHandler.handler, { method: 'allowedModels.get', params: {} });
+  assert.equal(none.status, 200, 'settings 缺席 + profile 无段 → source=none（不抛错）');
+  assert.equal(none.json.data.source, 'none');
+  assert.deepEqual(none.json.data.allowedModels, []);
+});
+
+test('allowedModels.set：settings 可用 → settings.update 被调（enabled+allowedModels+revision）→ written:true', async () => {
+  let updated = null;
+  let updatedWith = null;
+  const settings = {
+    writable: true,
+    describe: () => [{
+      ns: SUBAGENT_MODEL_SELECTION_NS,
+      revision: 10,
+      value: { enabled: true, allowedModels: [{ provider: 'zai-coding-cn', model: 'glm-5' }] },
+    }],
+    async update(ns, patch, expectedRevision) { updated = ns; updatedWith = { patch, expectedRevision }; },
+  };
+  const { handler } = makeHandler({
+    statePath: path.join(tmpDir(), 'pools.json'),
+    getService: (n) => (n === 'settings' ? settings : undefined),
+  });
+  const { status, json } = await call(handler, {
+    method: 'allowedModels.set',
+    params: { allowedModels: [{ provider: 'zai-coding-cn', model: 'glm-5' }, { provider: 'deepseek', model: 'deepseek-chat' }], enabled: true, revision: 9 },
+  });
+  assert.equal(status, 200);
+  assert.equal(json.data.written, true);
+  assert.equal(updated, SUBAGENT_MODEL_SELECTION_NS, '写回 subagent-model-selection-settings 命名空间');
+  assert.deepEqual(updatedWith.patch.allowedModels, [{ provider: 'zai-coding-cn', model: 'glm-5' }, { provider: 'deepseek', model: 'deepseek-chat' }]);
+  assert.equal(updatedWith.patch.enabled, true, '写回带 enabled，宿主 current() 才消费');
+  assert.equal(updatedWith.expectedRevision, 9, '回传宿主 revision（expectedRevision）');
+  assert.equal(json.data.revision, 10, '写后 describe 读新 revision');
+});
+
+test('allowedModels.set：settings 缺席 → 如实降级 written:false（200，不静默假同步）', async () => {
+  const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json') });
+  const { status, json } = await call(handler, {
+    method: 'allowedModels.set',
+    params: { allowedModels: [{ provider: 'a', model: 'm' }] },
+  });
+  assert.equal(status, 200, '业务降级不是请求非法，200 携带降级语义');
+  assert.equal(json.data.written, false);
+  assert.equal(json.data.reason, 'settings-service-unavailable');
+  assert.match(json.data.message, /仅本插件存储|手动同步/);
+});
+
+test('allowedModels.set：settings.update 拒绝（抛错）→ written:false 带 code；非法列表 → 400', async () => {
+  const settings = {
+    describe: () => [],
+    async update() { const e = new Error('stale editor'); e.code = 'SETTINGS_CONFLICT'; throw e; },
+  };
+  const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: (n) => (n === 'settings' ? settings : undefined) });
+  const rejected = await call(handler, { method: 'allowedModels.set', params: { allowedModels: [{ provider: 'a', model: 'm' }] } });
+  assert.equal(rejected.status, 200);
+  assert.equal(rejected.json.data.written, false);
+  assert.equal(rejected.json.data.reason, 'settings-write-rejected');
+  assert.equal(rejected.json.data.code, 'SETTINGS_CONFLICT');
+  const badShape = await call(handler, { method: 'allowedModels.set', params: { allowedModels: 'nope' } });
+  assert.equal(badShape.status, 400);
+  const badRow = await call(handler, { method: 'allowedModels.set', params: { allowedModels: [{ provider: 'a' }] } });
+  assert.equal(badRow.status, 400);
+  const dup = await call(handler, { method: 'allowedModels.set', params: { allowedModels: [{ provider: 'a', model: 'm' }, { provider: 'a', model: 'm' }] } });
+  assert.equal(dup.status, 400);
+});
+
+test('杀开关覆盖新法：modelPool.get/set、allowedModels.get/set 全 403 零副作用', async () => {
+  const dir = tmpDir();
+  const modelPoolStatePath = path.join(dir, 'model-pool.json');
+  const { handler } = makeHandler({ env: { API_MASTER_DISABLE: '1' }, statePath: path.join(dir, 'pools.json'), modelPoolStatePath });
+  for (const method of ['modelPool.get', 'modelPool.set', 'allowedModels.get', 'allowedModels.set']) {
+    const params = method === 'modelPool.set' ? modelPoolPayload() : method === 'allowedModels.set' ? { allowedModels: [{ provider: 'a', model: 'm' }] } : {};
+    const { status, json } = await call(handler, { method, params });
+    assert.equal(status, 403, `${method} 应 403`);
+    assert.match(json.error, /disabled/);
+  }
+  assert.equal(nodeFs.existsSync(modelPoolStatePath), false, '零副作用：无写盘');
+});
+
+test('normalizeConfig：modelPoolStatePath 默认与自定义归一；DEFAULT_MODEL_POOL_PATH 导出', () => {
+  const config = normalizeConfig({});
+  assert.equal(config.modelPoolStatePath, DEFAULT_MODEL_POOL_PATH);
+  assert.match(config.profileYmlPath, /cordis\.patch\.yml$/, 'profileYmlPath 默认解析到 cordis.patch.yml');
+  const custom = normalizeConfig({ modelPoolStatePath: '  C:/x/mp.json  ', profileYmlPath: 'C:/y/cordis.patch.yml' });
+  assert.equal(custom.modelPoolStatePath, path.resolve('C:/x/mp.json'));
+  assert.equal(custom.profileYmlPath, path.resolve('C:/y/cordis.patch.yml'));
+  assert.equal(DEFAULT_MODEL_POOL_PATH, path.join(os.homedir(), '.dsh_rule_api_master_model_pools.json'));
 });

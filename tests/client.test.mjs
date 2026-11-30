@@ -146,14 +146,17 @@ test('factory 产出 apply 与可复用的导出面；inject=["slots"]（super-m
   assert.equal(typeof api.callApi, 'function');
   assert.equal(typeof api.ApiPoolButton, 'function');
   assert.equal(typeof api.ApiPoolDialog, 'function');
+  assert.equal(typeof api.ModelPoolButton, 'function');
+  assert.equal(typeof api.ModelPoolDialog, 'function');
   assert.equal(typeof api.initEditState, 'function');
+  assert.equal(typeof api.initModelPoolState, 'function');
   assert.equal(api.API_PATH, '/api/api-master/api');
-  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear']);
+  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'modelPool.get', 'modelPool.set', 'allowedModels.get', 'allowedModels.set']);
 });
 
-/* ---------- ② 两槽注册＋激活标记 ---------- */
+/* ---------- ② 三槽注册＋激活标记 ---------- */
 
-test('apply 注册两槽：input.right（入口）＋ input.overlay（面板），组件是第二实参', () => {
+test('apply 注册四槽：input.right（入口）＋ input.overlay（面板）＋ sidebar.footer.action×2（模型池按钮＋面板挂载点）', () => {
   const injected = [];
   const registered = [];
   const ctx = {
@@ -163,17 +166,29 @@ test('apply 注册两槽：input.right（入口）＋ input.overlay（面板）�
     }
   };
   api.apply(ctx);
-  assert.deepEqual(injected.sort(), ['conversation.input.overlay', 'conversation.input.right']);
-  assert.equal(registered.length, 2);
+  assert.deepEqual(injected.sort(), ['conversation.input.overlay', 'conversation.input.right', 'sidebar.footer.action', 'sidebar.footer.action']);
+  assert.equal(registered.length, 4);
   const entry = registered.find((r) => r.options.id === 'api-pool-entry');
   const dialog = registered.find((r) => r.options.id === 'api-pool-dialog');
+  const setting = registered.find((r) => r.options.id === 'model-pool-entry');
+  const settingDialog = registered.find((r) => r.options.id === 'model-pool-dialog');
   assert.ok(entry, '入口注册缺失');
   assert.ok(dialog, '面板注册缺失');
+  assert.ok(setting, '模型池入口注册缺失');
+  assert.ok(settingDialog, '模型池面板挂载点缺失（否则点按钮无面板可渲染）');
   assert.equal(entry.options.name, 'conversation.input.right');
   assert.equal(dialog.options.name, 'conversation.input.overlay');
   assert.equal(typeof entry.options.order, 'number');
+  assert.equal(setting.options.name, 'sidebar.footer.action');
+  assert.equal(setting.options.order, 20, '模型池按钮排在 cordis-panel 之后（order 20）');
+  assert.equal(settingDialog.options.order, 21, '面板挂载点紧随按钮');
+
+  const labelText = typeof setting.options.label === 'function' ? setting.options.label() : String(setting.options.label);
+  assert.match(labelText, /模型池设置/);
   assert.equal(dialog.component, api.ApiPoolDialog);
   assert.equal(entry.component, api.ApiPoolButton);
+  assert.equal(setting.component, api.ModelPoolButton);
+  assert.equal(settingDialog.component, api.ModelPoolDialog);
 });
 
 test('apply 写激活标记 dataset.dshApiMaster="active"（照 super-manager 口径）', () => {
@@ -513,4 +528,255 @@ test('重置为默认：调 pool.clear，成功后编辑态回默认且徽标熄
   const body = findNode(after, (n) => n.p?.['data-dsh-api-master'] === 'body');
   assert.equal(body.p.style.opacity, '0.45', '重置后下方重新灰显');
   assert.equal(surface.badge, false, '徽标熄灭');
+});
+
+/* ---------- ⑨ 模型池设置：纯函数（data 面） ---------- */
+
+test('模型池：initModelPoolState——无存储无 allowed → 空默认；存储保留 apiSwitches/池；allowed 真源覆盖普通池', () => {
+  const empty = api.initModelPoolState(null, null, []);
+  assert.deepEqual(empty.apiSwitches, []);
+  assert.deepEqual(empty.pools, { logic: [], normal: [], multimodal: [] });
+  assert.equal(empty.allowedSource, 'none');
+
+  const stored = {
+    apiSwitches: [{ provider: 'p1', enabled: false, window: '09:00-18:00' }],
+    pools: { logic: [{ provider: 'p1', model: 'm1' }], normal: [{ provider: 'p2', model: 'm2' }], multimodal: [] },
+    updatedAt: 1,
+  };
+  // allowed source='settings'（真源优先）→ 普通池被 allowedModels 覆盖
+  const settings = api.initModelPoolState(stored, { source: 'settings', enabled: true, allowedModels: [{ provider: 'pA', model: 'mA' }], revision: 7 }, [{ id: 'p1', name: 'P One' }]);
+  assert.deepEqual(settings.pools.logic, [{ provider: 'p1', model: 'm1' }]);
+  assert.deepEqual(settings.pools.normal, [{ provider: 'pA', model: 'mA' }], '普通池以宿主 allowedModels 为真源');
+  assert.equal(settings.allowedRevision, 7);
+  assert.match(settings.syncHint, /已与宿主/);
+  assert.equal(settings.apiSwitches[0].stale, false, 'p1 在 providers 清单 → 非 stale');
+  // allowed source='none'（宿主未登记）→ 用本地普通池
+  const none = api.initModelPoolState(stored, { source: 'none', enabled: false, allowedModels: [] }, []);
+  assert.deepEqual(none.pools.normal, [{ provider: 'p2', model: 'm2' }]);
+  // provider 清单外 → 标 stale（已配即保留）
+  const stale = api.initModelPoolState(stored, null, [{ id: 'other', name: 'Other' }]);
+  assert.equal(stale.apiSwitches[0].stale, true);
+});
+
+test('模型池：buildModelPoolPayload 归一时段窗/null 与只保留 provider/model；apiSwitches 过滤空 provider', () => {
+  const payload = api.buildModelPoolPayload({
+    apiSwitches: [
+      { provider: 'p1', enabled: false, window: '09:00-18:00', stale: true },
+      { provider: 'p2', enabled: true, window: null, stale: false },
+      { provider: '', enabled: true, window: null },
+    ],
+    pools: {
+      logic: [{ provider: 'p1', model: 'm1' }, { provider: '', model: 'x' }],
+      normal: [],
+      multimodal: [{ provider: 'p3', model: 'm3' }],
+    },
+  });
+  assert.deepEqual(payload.apiSwitches, [
+    { provider: 'p1', enabled: false, window: '09:00-18:00' },
+    { provider: 'p2', enabled: true, window: null },
+  ], 'stale 字段剥离、空 provider 过滤');
+  assert.deepEqual(payload.pools.logic, [{ provider: 'p1', model: 'm1' }], '空 provider 行剥离');
+  assert.deepEqual(payload.pools.multimodal, [{ provider: 'p3', model: 'm3' }]);
+  assert.deepEqual(payload.pools.normal, []);
+});
+
+test('模型池：toggleApiSwitch/setApiWindow/addApiSwitch——勾选翻转、留空＝全天、provider 去重', () => {
+  let rows = [{ provider: 'p1', enabled: true, window: null }, { provider: 'p2', enabled: false, window: '08:00-20:00' }];
+  rows = api.toggleApiSwitch(rows, 'p1', false);
+  assert.equal(rows[0].enabled, false, '勾选翻转生效');
+  rows = api.setApiWindow(rows, 'p2', '09:00', '18:00');
+  assert.equal(rows[1].window, '09:00-18:00', '时段窗拼接');
+  rows = api.setApiWindow(rows, 'p2', '', '18:00');
+  assert.equal(rows[1].window, null, '任一留空（time input 为空）＝全天');
+  const added = api.addApiSwitch(rows, 'p1');
+  assert.equal(added.length, 2, '已存在 provider 去重（唯一权威）');
+  const added2 = api.addApiSwitch(rows, 'p3');
+  assert.equal(added2.length, 3);
+  assert.deepEqual(added2[2], { provider: 'p3', enabled: true, window: null }, '新增默认启用');
+});
+
+test('模型池：addPoolEntry/movePoolEntry/removePoolEntry——追加末尾、上下移顺序、删除', () => {
+  const base = { logic: [{ provider: 'a', model: 'm-a' }, { provider: 'b', model: 'm-b' }], normal: [], multimodal: [] };
+  const added = api.addPoolEntry(base, 'logic', { provider: 'c', model: 'm-c' });
+  assert.deepEqual(added.logic, [
+    { provider: 'a', model: 'm-a' },
+    { provider: 'b', model: 'm-b' },
+    { provider: 'c', model: 'm-c' },
+  ], '追加到列表末尾');
+  assert.equal(api.addPoolEntry(base, 'logic', { provider: 'a', model: 'm-a' }), base, '复合键重复拒绝（宿主 assertAllowedModelRoutes 同口径）');
+  const moved = api.movePoolEntry(added, 'logic', 2, -1);
+  assert.deepEqual(moved.logic, [
+    { provider: 'a', model: 'm-a' },
+    { provider: 'c', model: 'm-c' },
+    { provider: 'b', model: 'm-b' },
+  ], '上移后顺序（c 提到 b 前）');
+  assert.equal(api.movePoolEntry(moved, 'logic', 0, -1), moved, '越界上移不变');
+  const removed = api.removePoolEntry(moved, 'logic', 1);
+  assert.deepEqual(removed.logic, [
+    { provider: 'a', model: 'm-a' },
+    { provider: 'b', model: 'm-b' },
+  ]);
+});
+
+test('模型池：exportAllowedModelsFromPool 导出普通池为 allowedModels（顺序保持、复合 provider/model）', () => {
+  const exported = api.exportAllowedModelsFromPool([
+    { provider: 'zai-coding-cn', model: 'glm-5' },
+    { provider: 'deepseek-official', model: 'deepseek-chat' },
+    { provider: '', model: 'x' },
+    null,
+  ]);
+  assert.deepEqual(exported, [
+    { provider: 'zai-coding-cn', model: 'glm-5' },
+    { provider: 'deepseek-official', model: 'deepseek-chat' },
+  ], '无效行剥离、顺序保持、provider+model 复合');
+  assert.deepEqual(api.exportAllowedModelsFromPool([]), []);
+});
+
+test('模型池：apiSwitchState 只读徽标四态（on/off/window/unmanaged）', () => {
+  const rows = [
+    { provider: 'on', enabled: true, window: null },
+    { provider: 'off', enabled: false, window: null },
+    { provider: 'win', enabled: true, window: '00:00-23:59' },
+  ];
+  const now = new Date(2026, 10, 30, 12, 0); // 12:00 落在 00:00-23:59 内
+  assert.equal(api.apiSwitchState(rows, 'on', now), 'on');
+  assert.equal(api.apiSwitchState(rows, 'off', now), 'off');
+  assert.equal(api.apiSwitchState(rows, 'win', now), 'on');
+  assert.equal(api.apiSwitchState([...rows, { provider: 'win2', enabled: true, window: '18:00-20:00' }], 'win2', now), 'window', '时段外显示“非时段”');
+  assert.equal(api.apiSwitchState(rows, 'nope', now), 'unmanaged', '未被总开关登记→“未纳管”');
+});
+
+/** 模型池面板 hook cells 索引（ModelPoolDialog hook 顺序；useLife 先 useState@0 再 useEffect@1，
+ *  故 open 在 index 2，与一阶段 ApiPoolDialog 的 dialogCells 同理）。 */
+function modelDialogCells() {
+  return {
+    life: 0, open: 2, loading: 3, error: 4, toast: 5, apiSwitches: 6, pools: 7,
+    allowedSource: 8, allowedRevision: 9, syncHint: 10, busy: 11,
+    addKind: 12, addProvider: 13, addModel: 14, switchProvider: 15, providers: 16,
+  };
+}
+function renderModelDialog(harness, { open = true } = {}) {
+  if (open === true) harness.cells[2] = { value: true };
+  current = harness;
+  harness.beginRender();
+  return api.ModelPoolDialog();
+}
+
+test('模型池面板渲染：portal 独立浮层（mask＋dialog）；标题「模型池设置」；三类任务池节与总开关表齐备', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.apiSwitches] = { value: [
+    { provider: 'p1', enabled: true, window: null },
+    { provider: 'p2', enabled: false, window: null },
+  ] };
+  harness.cells[index.pools] = { value: {
+    logic: [{ provider: 'p1', model: 'm1' }],
+    normal: [{ provider: 'p2', model: 'm2' }],
+    multimodal: [],
+  } };
+  harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One' }, { id: 'p2', name: 'P Two' }] };
+  const tree = renderModelDialog(harness);
+  assert.equal(typeName(tree.t), 'Portal', '必须经 createPortal 渲染为独立浮层');
+  const mask = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'mask');
+  const dialog = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'dialog');
+  assert.ok(mask, '找不到遮罩');
+  assert.equal(mask.p.style.position, 'fixed');
+  assert.ok(dialog, '找不到面板容器');
+  assert.match(dialog.p['aria-label'], /模型池设置/);
+  assert.equal(dialog.p.style.width, 'min(560px, 92vw)', '面板定宽与一阶段一致');
+  const allTexts = texts(tree).join(' ');
+  for (const label of ['API 总开关', '逻辑型任务', '普通任务', '多模态任务', '添加模型']) {
+    assert.match(allTexts, new RegExp(label), `面板应含 ${label}`);
+  }
+  const rows = types(tree).filter((t) => t === 'input');
+  assert.ok(rows.length >= 2, '总开关行带两个 time input');
+  // 普通池行尾应出现只读徽标（p2 关闭 → “已关闭”）
+  assert.match(allTexts, /已关闭/, '关闭的 provider 在池行显示“已关闭”徽标（只读展示）');
+});
+
+test('模型池面板：打开时并行拉 modelPool.get＋allowedModels.get＋providers.list 并初始化编辑态', async () => {
+  const harness = createHookHarness();
+  renderModelDialog(harness, { open: true }); // open 先置 true：拉取 effect 登记时捕获 open=true
+  const effects = activeEffects(harness);
+  assert.ok(effects.length >= 3, 'useLife＋订阅＋拉取 effect');
+  const fetchBox = makeFetch({
+    'modelPool.get': { apiSwitches: [{ provider: 'p1', enabled: true, window: null }], pools: { logic: [], normal: [], multimodal: [] } },
+    'allowedModels.get': { source: 'settings', enabled: true, allowedModels: [{ provider: 'pA', model: 'mA' }], revision: 3, writable: true },
+    'providers.list': [{ id: 'p1', name: 'P One' }, { id: 'pA', name: 'PA' }],
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetchBox.fetchImpl;
+  try {
+    effects.forEach((fn, i) => { if (i !== 0) { try { fn(); } catch {} } }); // 订阅后可执行拉取 effect
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const index = modelDialogCells();
+  assert.deepEqual(fetchBox.calls.map((c) => c.method), ['modelPool.get', 'allowedModels.get', 'providers.list'], '打开拉三法');
+  assert.deepEqual(harness.cells[index.pools].value.normal, [{ provider: 'pA', model: 'mA' }], 'allowedModels 覆盖普通池');
+  assert.equal(harness.cells[index.apiSwitches].value[0].enabled, true);
+  assert.equal(harness.cells[index.allowedRevision].value, 3, '保留宿主 revision 供写回 expectedRevision');
+  assert.equal(fetchBox.calls[0].init.body, '{"method":"modelPool.get","params":{}}');
+});
+
+test('模型池面板：保存 → 并行 modelPool.set（全量）＋ allowedModels.set（普通池导出写回）；写回降级时 toast 如实提示', async () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.open] = { value: true };
+  harness.cells[index.apiSwitches] = { value: [{ provider: 'p1', enabled: true, window: null }] };
+  harness.cells[index.pools] = { value: { logic: [], normal: [{ provider: 'pA', model: 'mA' }], multimodal: [] } };
+  harness.cells[index.allowedRevision] = { value: 3 };
+  const tree = renderModelDialog(harness);
+  const saveButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存');
+  assert.ok(saveButton, '缺少保存按钮');
+
+  // 写回失败（settings 不可用 → written:false）：toast 带降级提示，不静默
+  const degraded = makeFetch({
+    'modelPool.set': { saved: true, updatedAt: 123 },
+    'allowedModels.set': { written: false, reason: 'settings-service-unavailable', message: '宿主 settings 服务不可用（仅本插件存储）' },
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = degraded.fetchImpl;
+  try {
+    saveButton.p.onClick();
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(degraded.calls.map((c) => c.method).join(','), 'modelPool.set,allowedModels.set');
+  assert.deepEqual(degraded.calls[1].params.allowedModels, [{ provider: 'pA', model: 'mA' }], '普通池导出为 allowedModels 写回');
+  assert.equal(degraded.calls[1].params.revision, 3, '写回带宿主 revision（expectedRevision）');
+  assert.equal(degraded.calls[0].params.pools.normal[0].model, 'mA', 'modelPool.set 全量保存');
+  const after = renderModelDialog(harness);
+  const toast = findNode(after, (n) => n.p?.['data-dsh-model-pool'] === 'toast');
+  assert.ok(toast, '保存后 toast');
+  assert.match(texts(toast).join(' '), /仅本插件存储|需手动同步/, '写回降级如实提示');
+
+  // 写回成功：toast 显示已同步
+  const ok = makeFetch({
+    'modelPool.set': { saved: true, updatedAt: 456 },
+    'allowedModels.set': { written: true, revision: 4, allowedModels: [{ provider: 'pA', model: 'mA' }] },
+  });
+  const harness2 = createHookHarness();
+  const idx2 = modelDialogCells();
+  harness2.cells[idx2.open] = { value: true };
+  harness2.cells[idx2.apiSwitches] = { value: [] };
+  harness2.cells[idx2.pools] = { value: { logic: [], normal: [{ provider: 'pA', model: 'mA' }], multimodal: [] } };
+  harness2.cells[idx2.allowedRevision] = { value: 3 };
+  current = harness2;
+  harness2.beginRender();
+  const tree2 = api.ModelPoolDialog();
+  const save2 = findNode(tree2, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存');
+  globalThis.fetch = ok.fetchImpl;
+  try {
+    save2.p.onClick();
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const after2 = renderModelDialog(harness2);
+  const toast2 = findNode(after2, (n) => n.p?.['data-dsh-model-pool'] === 'toast');
+  assert.match(texts(toast2).join(' '), /已写回宿主|双向同步/, '写回成功提示');
+  await new Promise((resolve) => setTimeout(resolve, 7100)); // 等 toast 定时器，避免悬挂
 });

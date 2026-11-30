@@ -1,0 +1,295 @@
+/**
+ * tests/model-pool.test.mjs — 模型池设置存储层单测（node 直跑，不启宿主）
+ *
+ * 覆盖（任务书变更后）：apiSwitches 的 CRUD/时段校验/非法拒绝；三任务池结构校验
+ * （池内不再有 enabled/window，schema 拒绝多余结构或忽略并测试）；池 CRUD 与顺序保持；
+ * 关键防偷跑测试（关闭 apiSwitches 某 provider 后三个池候选都排除它）；普通池与
+ * allowedModels 的导出/导入映射；空池；自检（pre-llm 未安装 warn / 已安装 ok）。
+ * 全部用 os.tmpdir() 一次性目录，不触真实 ~。
+ */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import nodeFs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import {
+  createModelPoolStore,
+  validateModelPool,
+  validateTimeWindow,
+  normalizeModelPool,
+  isSwitchActive,
+  computeCandidates,
+  exportAllowedModels,
+  importAllowedModels,
+  readAllowedModelsFromProfileYml,
+  inspectPreSendPresence,
+  resolveProfileYml,
+  emptyModelPool,
+  DEFAULT_MODEL_POOL_PATH,
+  MODEL_POOL_VERSION,
+  POOL_KINDS,
+} from '../lib/model-pool.mjs';
+
+function tmpDir() {
+  return nodeFs.mkdtempSync(path.join(os.tmpdir(), 'api-master-model-pool-'));
+}
+
+/** 合法模型池样板。 */
+function samplePool(overrides = {}) {
+  return {
+    apiSwitches: [
+      { provider: 'zai-coding-cn', enabled: true, window: null },
+      { provider: 'deepseek-official', enabled: false, window: '09:00-18:00' },
+    ],
+    pools: {
+      logic: [{ provider: 'zai-coding-cn', model: 'glm-5' }],
+      normal: [{ provider: 'zai-coding-cn', model: 'glm-5' }, { provider: 'deepseek-official', model: 'deepseek-chat' }],
+      multimodal: [{ provider: 'deepseek-official', model: 'deepseek-vl' }],
+    },
+    ...overrides,
+  };
+}
+
+/* ---------- ① schema 校验 ---------- */
+
+test('validateModelPool 合法模型池通过（apiSwitches＋三类池）', () => {
+  const { ok, errors } = validateModelPool(samplePool());
+  assert.equal(ok, true, JSON.stringify(errors));
+  assert.deepEqual(emptyModelPool(), { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } });
+  assert.deepEqual(POOL_KINDS, ['logic', 'normal', 'multimodal']);
+});
+
+test('validateTimeWindow：合法格式通过并补零归一；空/null → null（留空＝全天）', () => {
+  assert.deepEqual(validateTimeWindow('09:00-18:00'), { ok: true, value: '09:00-18:00' });
+  assert.deepEqual(validateTimeWindow('9:5-18:00'), { ok: true, value: '09:05-18:00' }, '单/双位统一补零');
+  assert.deepEqual(validateTimeWindow('22:00-06:00'), { ok: true, value: '22:00-06:00' }, '跨午夜合法');
+  assert.deepEqual(validateTimeWindow(''), { ok: true, value: null });
+  assert.deepEqual(validateTimeWindow(null), { ok: true, value: null });
+  assert.deepEqual(validateTimeWindow(undefined), { ok: true, value: null });
+});
+
+test('validateTimeWindow：非法格式拒绝（越界/位数/非字符串）', () => {
+  for (const bad of ['25:00-18:00', '12:60-13:00', '12:00-24:00', '09-18', '9-18', 'abc', '09:00 18:00', '09:00-', 42, ['09:00-18:00']]) {
+    const { ok } = validateTimeWindow(bad);
+    assert.equal(ok, false, `应拒绝：${String(bad)}`);
+  }
+});
+
+test('validateModelPool：apiSwitches provider 重复拒、enabled 非布尔拒、window 非法拒', () => {
+  const dup = validateModelPool(samplePool({ apiSwitches: [
+    { provider: 'a', enabled: true, window: null },
+    { provider: 'a', enabled: true, window: null },
+  ] }));
+  assert.equal(dup.ok, false);
+  assert.match(dup.errors.join(';'), /apiSwitches\[1\]\.provider duplicated: a/);
+  const notBool = validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: 'yes', window: null }] }));
+  assert.equal(notBool.ok, false);
+  assert.match(notBool.errors.join(';'), /enabled must be a boolean/);
+  const badWindow = validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, window: '9-18' }] }));
+  assert.equal(badWindow.ok, false);
+  assert.match(badWindow.errors.join(';'), /invalid time window/);
+  const emptyProvider = validateModelPool(samplePool({ apiSwitches: [{ provider: '  ', enabled: true, window: null }] }));
+  assert.equal(emptyProvider.ok, false);
+});
+
+test('validateModelPool：pools 三类缺失/非数组拒；行 provider/model 空拒；复合键重复拒', () => {
+  assert.equal(validateModelPool({ apiSwitches: [], pools: {} }).ok, false, 'pools 缺 logic');
+  assert.equal(validateModelPool({ apiSwitches: [], pools: { logic: 'x', normal: [], multimodal: [] } }).ok, false, 'logic 非数组');
+  assert.equal(validateModelPool(samplePool({ pools: { logic: [{ provider: ' ', model: 'm' }], normal: [], multimodal: [] } })).ok, false, '空 provider');
+  assert.equal(validateModelPool(samplePool({ pools: { logic: [{ provider: 'a', model: '' }], normal: [], multimodal: [] } })).ok, false, '空 model');
+  const dupRoute = validateModelPool(samplePool({ pools: {
+    logic: [{ provider: 'a', model: 'm1' }, { provider: 'a', model: 'm1' }],
+    normal: [], multimodal: [],
+  } }));
+  assert.equal(dupRoute.ok, false);
+  assert.match(dupRoute.errors.join(';'), /duplicated route: a\/m1/, '与宿主 assertAllowedModelRoutes 同口径拒绝重复路由');
+  // 池行不再有 enabled/window 字段：忽略多余字段（向前兼容），不再拒绝
+  const extra = validateModelPool(samplePool({ pools: { logic: [{ provider: 'a', model: 'm', enabled: true, window: '09:00-18:00' }], normal: [], multimodal: [] } }));
+  assert.equal(extra.ok, true, '未知字段忽略（向前兼容），但整除结构已不再存储启用/时段');
+});
+
+test('validateModelPool：整体非对象/数组拒', () => {
+  for (const bad of [null, undefined, 'x', 42, []]) {
+    const { ok } = validateModelPool(bad);
+    assert.equal(ok, false);
+  }
+});
+
+/* ---------- ② 存储 CRUD：顺序保持 / 空池 / 原子写 ---------- */
+
+test('模型池 set/get：整配置回读一致且顺序保持（apiSwitches 与三类池顺序不动）', async () => {
+  const dir = tmpDir();
+  const store = createModelPoolStore({ statePath: path.join(dir, 'model-pool.json') });
+  const res = await store.set(samplePool());
+  assert.equal(res.ok, true, JSON.stringify(res?.errors));
+  assert.equal(res.data.apiSwitches.length, 2, 'apiSwitches 两条都回读');
+  assert.equal(res.data.pools.normal[0].model, 'glm-5');
+  assert.equal(res.data.pools.normal[1].model, 'deepseek-chat', '普通池顺序保持');
+  assert.ok(Number.isFinite(res.data.updatedAt));
+  assert.equal(store.get().apiSwitches[0].provider, 'zai-coding-cn');
+  // 落盘内容
+  const disk = JSON.parse(nodeFs.readFileSync(path.join(dir, 'model-pool.json'), 'utf8'));
+  assert.equal(disk.version, MODEL_POOL_VERSION);
+  assert.deepEqual(disk.modelPool.pools.logic, [{ provider: 'zai-coding-cn', model: 'glm-5' }]);
+});
+
+test('模型池：重叠写覆盖且顺序按提交体；set 非法 → ok=false 不落盘', async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, 'model-pool.json');
+  const store = createModelPoolStore({ statePath });
+  await store.set(samplePool());
+  const res = await store.set({ apiSwitches: [], pools: { logic: [{ provider: 'b', model: 'm2' }], normal: [], multimodal: [] } });
+  assert.equal(res.ok, true);
+  assert.deepEqual(store.get().pools.logic, [{ provider: 'b', model: 'm2' }], '整配置覆盖（幂等，不做字段级 merge）');
+  const bad = await store.set({ apiSwitches: [{ provider: 'a', enabled: true, window: 'nope' }], pools: { logic: [], normal: [], multimodal: [] } });
+  assert.equal(bad.ok, false);
+  assert.equal(store.get().pools.logic[0].provider, 'b', '校验失败不落盘，内存保持原值');
+});
+
+test('模型池空池：三类全空合法、get 回读、重启回载仍空', async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, 'model-pool.json');
+  const store = createModelPoolStore({ statePath });
+  const res = await store.set({ apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.data.pools, { logic: [], normal: [], multimodal: [] });
+  const reloaded = createModelPoolStore({ statePath });
+  assert.deepEqual(reloaded.get().pools, { logic: [], normal: [], multimodal: [] });
+});
+
+test('模型池原子写：模拟 rename 失败 → 旧文件原样、临时文件被清理', async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, 'model-pool.json');
+  nodeFs.writeFileSync(statePath, JSON.stringify({ version: 1, modelPool: samplePool() }), 'utf8');
+  const before = nodeFs.readFileSync(statePath, 'utf8');
+  const failingFs = {
+    ...nodeFs,
+    renameSync() { throw new Error('EPERM: rename blocked (simulated)'); },
+    unlinkSync(file) { nodeFs.unlinkSync(file); },
+  };
+  const store = createModelPoolStore({ statePath, fs: failingFs });
+  await assert.rejects(() => store.set({ apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } }), /rename blocked/);
+  assert.equal(nodeFs.readFileSync(statePath, 'utf8'), before, '旧文件逐字节原样');
+  const leftovers = nodeFs.readdirSync(dir).filter((f) => f.startsWith('model-pool.json.tmp-'));
+  assert.equal(leftovers.length, 0, '失败临时文件已清理');
+});
+
+test('DEFAULT_MODEL_POOL_PATH：默认路径为 ~/.dsh_rule_api_master_model_pools.json（与 per-session 池文件分离）', () => {
+  assert.equal(DEFAULT_MODEL_POOL_PATH, path.join(os.homedir(), '.dsh_rule_api_master_model_pools.json'));
+});
+
+/* ---------- ③ 候选计算（关键防偷跑） ---------- */
+
+test('computeCandidates：关闭 apiSwitches 某 provider 后，三个池的候选都排除它（防偷跑，用户裁决核心）', () => {
+  const mp = samplePool();
+  const result = computeCandidates(mp, { nowMinute: 12 * 60 + 0 });
+  // deepseek-official enabled=false → 三个池全部排除
+  assert.deepEqual(result.logic.rows, [{ provider: 'zai-coding-cn', model: 'glm-5' }]);
+  assert.deepEqual(result.logic.excluded, [], 'logic 池无 deepseek 行');
+  assert.deepEqual(result.normal.rows, [{ provider: 'zai-coding-cn', model: 'glm-5' }], '普通池排除 deepseek-official');
+  assert.deepEqual(result.normal.excluded, [{ provider: 'deepseek-official', reason: 'disabled' }]);
+  assert.deepEqual(result.multimodal.rows, [], '多模态池只剩 deepseek 行 → 全被排除');
+  assert.deepEqual(result.multimodal.excluded, [{ provider: 'deepseek-official', reason: 'disabled' }]);
+});
+
+test('computeCandidates：时段窗过滤——时段内保留、时段外排除；留空＝全天；未纳管 provider 放行', () => {
+  const mp = {
+    apiSwitches: [
+      { provider: 'a', enabled: true, window: '09:00-18:00' },
+      { provider: 'b', enabled: true, window: null },
+      { provider: 'c', enabled: true, window: '22:00-06:00' }, // 跨午夜
+    ],
+    pools: { logic: [{ provider: 'a', model: 'm1' }, { provider: 'b', model: 'm2' }, { provider: 'c', model: 'm3' }, { provider: 'free', model: 'm4' }], normal: [], multimodal: [] },
+  };
+  const noon = computeCandidates(mp, { nowMinute: 12 * 60 });
+  assert.deepEqual(noon.logic.rows, [{ provider: 'a', model: 'm1' }, { provider: 'b', model: 'm2' }, { provider: 'free', model: 'm4' }], '09-18 内保留、22-06 外排除、未纳管放行');
+  assert.deepEqual(noon.logic.excluded, [{ provider: 'c', reason: 'outside-window' }]);
+  const night = computeCandidates(mp, { nowMinute: 23 * 60 + 30 });
+  assert.deepEqual(night.logic.rows, [{ provider: 'b', model: 'm2' }, { provider: 'c', model: 'm3' }, { provider: 'free', model: 'm4' }], '跨午夜 22:00-06:00 在 23:30 命中');
+});
+
+test('isSwitchActive：enabled=false 恒不可用；window=null 恒可用；起止相等＝全天', () => {
+  assert.equal(isSwitchActive({ provider: 'a', enabled: false, window: null }, 600), false);
+  assert.equal(isSwitchActive({ provider: 'a', enabled: true, window: null }, 600), true);
+  assert.equal(isSwitchActive({ provider: 'a', enabled: true, window: '09:00-09:00' }, 600), true, '起止相等按全天放行');
+  assert.equal(isSwitchActive({ provider: 'a', enabled: true, window: '09:00-18:00' }, 12 * 60), true);
+  assert.equal(isSwitchActive({ provider: 'a', enabled: true, window: '09:00-18:00' }, 20 * 60), false);
+  assert.equal(isSwitchActive({ provider: 'a', enabled: true, window: '22:00-06:00' }, 1 * 60), true, '跨午夜凌晨命中');
+});
+
+/* ---------- ④ 普通池与 allowedModels 映射 ---------- */
+
+test('导出/导入映射：普通池 → allowedModels（provider+model 复合、顺序保持），反向一致', () => {
+  const normal = [
+    { provider: 'zai-coding-cn', model: 'glm-5' },
+    { provider: 'deepseek-official', model: 'deepseek-chat' },
+  ];
+  const exported = exportAllowedModels(normal);
+  assert.deepEqual(exported, normal);
+  assert.deepEqual(importAllowedModels(exported), normal, '导入导出互逆');
+  // 无效行剥离
+  assert.deepEqual(exportAllowedModels([{ provider: '', model: 'x' }, null, { provider: 'a', model: '' }]), []);
+  assert.deepEqual(importAllowedModels('nope'), []);
+  assert.deepEqual(importAllowedModels([{ provider: 'a' }]), [], '缺 model 拒绝');
+});
+
+/* ---------- ⑤ profile 解析与自检（追加约束：成对绑定） ---------- */
+
+function sampleProfileYml() {
+  return [
+    '- id: agent-default-model',
+    '  name: "@deepseek-ai/dsh-agent-default-model"',
+    '  config: { provider: test-y, model: test-model }',
+    '- id: llm-pre-send',
+    '  name: "@local/dsh-llm-pre-send"',
+    '  config:',
+    '    corePath: C:/x/hook-core.mjs',
+    '- id: subagent-model-selection-settings',
+    '  name: "@deepseek-ai/dsh-tool-subagent"',
+    '  config:',
+    '    - provider: zai-coding-cn',
+    '      model: glm-5',
+    '    - provider: deepseek-official',
+    '      model: deepseek-chat',
+    '',
+  ].join('\n');
+}
+
+test('readAllowedModelsFromProfileYml：解析 subagent-model-selection-settings 段的 provider/model 列表', () => {
+  const dir = tmpDir();
+  const yml = path.join(dir, 'cordis.patch.yml');
+  nodeFs.writeFileSync(yml, sampleProfileYml(), 'utf8');
+  const allowed = readAllowedModelsFromProfileYml(yml);
+  assert.deepEqual(allowed, [
+    { provider: 'zai-coding-cn', model: 'glm-5' },
+    { provider: 'deepseek-official', model: 'deepseek-chat' },
+  ]);
+  assert.deepEqual(readAllowedModelsFromProfileYml(path.join(dir, 'missing.yml')), [], '文件缺失 → 空');
+});
+
+test('inspectPreSendPresence：未安装 → warn（sup 出 appending 约束：单独在役＝池无人消费）＋ 已安装 → ok', () => {
+  const dir = tmpDir();
+  const yml = path.join(dir, 'cordis.patch.yml');
+  nodeFs.writeFileSync(yml, sampleProfileYml(), 'utf8');
+  const present = inspectPreSendPresence({ profilePath: yml });
+  assert.equal(present.present, true, '已装 dsh-llm-pre-send → ok');
+  assert.match(present.matched, /dsh-llm-pre-send/);
+  const absentYml = path.join(dir, 'absent.yml');
+  nodeFs.writeFileSync(absentYml, [
+    '- id: agent-default-model',
+    '  name: "@deepseek-ai/dsh-agent-default-model"',
+    '  config: { provider: test-y, model: test-model }',
+  ].join('\n'), 'utf8');
+  const absent = inspectPreSendPresence({ profilePath: absentYml });
+  assert.equal(absent.present, false, '未装 → warn 态（apply 时打一行 WARN）');
+  const missing = inspectPreSendPresence({ profilePath: path.join(dir, 'nope.yml') });
+  assert.equal(missing.present, false, 'profile 文件缺失 → warn 态');
+});
+
+test('resolveProfileYml：DSH_PROFILE/DSH_HOME 两级解析（testkit 隔离家园可读）', () => {
+  const p = resolveProfileYml({ DSH_HOME: 'C:/x/home', DSH_PROFILE: 'plugtest-x' });
+  assert.equal(p, path.join('C:/x/home', '.dsh', 'profiles', 'plugtest-x', 'cordis.patch.yml'));
+  const web = resolveProfileYml({});
+  assert.equal(web, path.join(os.homedir(), '.dsh', 'profiles', 'web', 'cordis.patch.yml'), '缺省 web profile');
+});
