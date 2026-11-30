@@ -362,15 +362,17 @@ test('继承列：席位不勾单独配置 → 对应列 Checkbox 灰显且镜�
   ] };
   const tree = renderDialogOnce(harness);
   // p1 团队席列：镜像 main=true、disabled（configureTeam=false）
-  const p1Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.label === 'p1 团队席');
-  const p1Task = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.label === 'p1 任务席');
+  const p1Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 团队席');
+  const p1Task = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 任务席');
   assert.ok(p1Team, '找不到 p1 团队席列');
+  assert.equal(p1Team.p.label, '', '表格勾选框内部 label 必须为空串（否则长文本撑破 72px 列）');
+  assert.equal(p1Team.p.title, 'p1 团队席', '语义放 title（悬停提示/可访问性兜底）');
   assert.equal(p1Team.p.checked, true, '镜像：main 勾 → 团队席显示勾');
   assert.equal(p1Team.p.disabled, true, '未单独配置 → 只读灰显');
   assert.equal(p1Task.p.checked, true);
   assert.equal(p1Task.p.disabled, true);
   // p2：main 不勾 → 镜像列也不勾
-  const p2Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.label === 'p2 团队席');
+  const p2Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p2 团队席');
   assert.equal(p2Team.p.checked, false, '镜像：main 不勾 → 团队席不勾');
   // 灰显容器已解除（解锁态容器无 style 或不含灰显样式）
   const body = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'body');
@@ -386,10 +388,10 @@ test('继承列：勾选「单独配置」后对应列可独立编辑（disabled
     { name: 'p1', label: 'P One', main: true, team: false, task: false, stale: false }
   ] };
   const tree = renderDialogOnce(harness);
-  const p1Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.label === 'p1 团队席');
+  const p1Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 团队席');
   assert.equal(p1Team.p.disabled, false, '勾选单独配置 → 可编辑');
   assert.equal(p1Team.p.checked, false, '独立值（team=false，不镜像 main=true）');
-  const p1Task = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.label === 'p1 任务席');
+  const p1Task = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 任务席');
   assert.equal(p1Task.p.disabled, true, '任务席仍未单独配置 → 灰显镜像');
 });
 
@@ -431,8 +433,9 @@ test('打开面板：surface.setOpen(true) → portal 浮层出现；拉取 effe
   assert.deepEqual(fetchBox.calls.map((c) => c.method), ['pool.get', 'providers.list'], '面板打开拉两法');
   assert.equal(fetchBox.calls[0].init.body, '{"method":"pool.get","params":{"sessionId":"session-abcd1234"}}');
   const loaded = renderDialogOnce(harness, 'session-abcd1234');
-  const p1Main = findNode(loaded, (n) => typeName(n.t) === 'Checkbox' && n.p.label === 'p1 主对话');
+  const p1Main = findNode(loaded, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 主对话');
   assert.ok(p1Main, 'providers 行已建');
+  assert.equal(p1Main.p.label, '', '表格勾选框内部 label 为空串（长文本不外溢）');
   assert.equal(p1Main.p.checked, true, '存储槽位勾选态已初始化（main=p1 非空）');
   const body = findNode(loaded, (n) => n.p?.['data-dsh-api-master'] === 'body');
   assert.ok(!body.p.style || body.p.style.opacity !== '0.45', '存储槽位 useSystem=false → 面板解锁');
