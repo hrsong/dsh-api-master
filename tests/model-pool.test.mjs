@@ -198,7 +198,9 @@ test('computeCandidates：关闭 apiSwitches 某 provider 后，三个池的候�
   assert.deepEqual(result.multimodal.excluded, [{ provider: 'deepseek-official', reason: 'disabled' }]);
 });
 
-test('computeCandidates：时段窗过滤——时段内保留、时段外排除；留空＝全天；未纳管 provider 放行', () => {
+test('computeCandidates：时段窗过滤——时段内保留、时段外排除；留空＝全天；未纳管 provider 不可用（reason=unmanaged）', () => {
+  // 2026-12-01 用户裁决「全局池决定的是顺序和可用」（lead 推定「没登记的 provider 不再默认放行」，用户未反对）：
+  // 旧断言「未纳管 provider 放行」作废，改为表外 provider 从候选剔除并记 reason='unmanaged'，与钩子侧 switchVerdictOf 同口径。
   const mp = {
     apiSwitches: [
       { provider: 'a', enabled: true, window: '09:00-18:00' },
@@ -208,10 +210,15 @@ test('computeCandidates：时段窗过滤——时段内保留、时段外排除
     pools: { logic: [{ provider: 'a', model: 'm1' }, { provider: 'b', model: 'm2' }, { provider: 'c', model: 'm3' }, { provider: 'free', model: 'm4' }], normal: [], multimodal: [] },
   };
   const noon = computeCandidates(mp, { nowMinute: 12 * 60 });
-  assert.deepEqual(noon.logic.rows, [{ provider: 'a', model: 'm1' }, { provider: 'b', model: 'm2' }, { provider: 'free', model: 'm4' }], '09-18 内保留、22-06 外排除、未纳管放行');
-  assert.deepEqual(noon.logic.excluded, [{ provider: 'c', reason: 'outside-window' }]);
+  assert.deepEqual(noon.logic.rows, [{ provider: 'a', model: 'm1' }, { provider: 'b', model: 'm2' }], '09-18 内保留、22-06 外排除、未纳管 free 不可用');
+  assert.deepEqual(noon.logic.excluded, [{ provider: 'c', reason: 'outside-window' }, { provider: 'free', reason: 'unmanaged' }], '窗外记 outside-window、表外记 unmanaged，按池顺序');
   const night = computeCandidates(mp, { nowMinute: 23 * 60 + 30 });
-  assert.deepEqual(night.logic.rows, [{ provider: 'b', model: 'm2' }, { provider: 'c', model: 'm3' }, { provider: 'free', model: 'm4' }], '跨午夜 22:00-06:00 在 23:30 命中');
+  assert.deepEqual(night.logic.rows, [{ provider: 'b', model: 'm2' }, { provider: 'c', model: 'm3' }], '跨午夜 22:00-06:00 在 23:30 命中；free 仍未纳管不落');
+  assert.deepEqual(night.logic.excluded, [{ provider: 'a', reason: 'outside-window' }, { provider: 'free', reason: 'unmanaged' }], '夜里 a 窗外记 outside-window、c 回窗内、free 仍未纳管');
+  // 连带效果：apiSwitches 从未登记任何 provider → 池内全部不可用（面板「可用性」展示与钩子同口径）
+  const noSwitch = computeCandidates({ apiSwitches: [], pools: { logic: [{ provider: 'a', model: 'm1' }], normal: [], multimodal: [] } }, { nowMinute: 12 * 60 });
+  assert.deepEqual(noSwitch.logic.rows, [], '空开关表＝全部未登记＝全不可用');
+  assert.deepEqual(noSwitch.logic.excluded, [{ provider: 'a', reason: 'unmanaged' }]);
 });
 
 test('isSwitchActive：enabled=false 恒不可用；window=null 恒可用；起止相等＝全天', () => {

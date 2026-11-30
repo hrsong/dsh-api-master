@@ -274,7 +274,10 @@ test('P14 集成·自动兜底候选被滤: 请求不在场时 model-current/leg
 });
 
 test('P15 集成·未知身份直调口径: allowlist 按 main 列回落过滤（槽键＝unknown 会话的链根）；mainAPI 链（豁免面）不滤', async () => {
+  // 2026-12-01 用户裁决「全局池决定可用与顺序」后：池内候选非空时允许清单不再入队，本例要观察的「unknown→main 列回落」
+  // 只在池空走兜底时可见，故显式写空模型池（原先依赖前序用例残留的池，旧口径下允许清单无条件入队所以不冲突）。
   await writePool({ 'unk-lead': slotOf() });
+  await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [], multimodal: [] } })); // 该类型池为空 → 子代理/直调走兜底
   h.writeState({ mainApi: { provider: 'delta', model: 'm4' } });
   h.saveRegistry([]);
   const rt = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [
@@ -283,11 +286,13 @@ test('P15 集成·未知身份直调口径: allowlist 按 main 列回落过滤�
   ] } : undefined) } };
   const plan = h.queuePlanOf({ identity: { kind: 'unknown', sessionId: 'unk1' }, isMainDialogue: false, rt });
   const allow = plan.items.filter((it) => it.source === 'allowlist').map((it) => it.api.provider);
-  assert.deepEqual(allow, ['alpha'], '未知身份回落 main 列：beta 不在 main 集被剔除');
+  assert.deepEqual(allow, ['alpha'], '未知身份回落 main 列：池空走兜底，beta 不在 main 集被剔除');
   assert.ok(plan.items.some((it) => it.api.provider === 'delta'), 'v4.15 mainAPI 链产物（legacy-state 标注）属豁免面不滤');
+  assert.deepEqual(plan.excludedByPool, [], '池空走兜底时不记 not-in-task-pool');
 });
 
-test('P16 集成·池 set 后下一次建队即生效（allowlist 剔除翻转；槽键＝leader 链根）', async () => {
+test('P16 集成·池 set 后下一次建队即生效（池内候选随会话池列翻转；槽键＝leader 链根）', async () => {
+  // 2026-12-01 用户裁决「全局池决定可用与顺序」后：池内候选非空时允许清单不入队，本例改为观察 model-pool 来源随 pool.set 翻转。
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   const rt = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [
@@ -296,18 +301,20 @@ test('P16 集成·池 set 后下一次建队即生效（allowlist 剔除翻转�
   ] } : undefined) } };
   const subCtx = () => ({ identity: { kind: 'subagent', sessionId: 'sub3' }, isMainDialogue: false,
     requestApi: { provider: 'zai-coding-cn', model: 'glm-5.3' }, rt });
+  await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [{ provider: 'alpha', model: 'm1' }, { provider: 'beta', model: 'm2' }], multimodal: [] } })); // 全局池 normal=[alpha,beta]
   await writePool({ lead3: slotOf({ configureTask: true, apis: [
     { name: 'alpha', main: 'alpha', team: '', task: 'alpha' },
     { name: 'beta', main: '', team: 'beta', task: '' },
   ] }) }); // task 集＝{alpha}
   let plan = h.queuePlanOf(subCtx());
-  assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist').map((it) => it.api.provider), ['alpha']);
+  assert.deepEqual(plan.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider), ['alpha'], '池内候选＝全局池 ∩ task 集 {alpha}');
+  assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist'), [], '池内非空：允许清单不入队');
   await writePool({ lead3: slotOf({ configureTask: true, apis: [
     { name: 'alpha', main: 'alpha', team: '', task: '' },
     { name: 'beta', main: '', team: 'beta', task: 'beta' },
   ] }) }); // pool.set 翻转：task 集改＝{beta}
   plan = h.queuePlanOf(subCtx());
-  assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist').map((it) => it.api.provider), ['beta'], '下一请求（重建队）即用新池值');
+  assert.deepEqual(plan.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider), ['beta'], '下一请求（重建队）即用新池值');
 });
 
 // ===== P23–P27 leader 手选优先＋池兜底（2026-11-30 用户原话）——集成换挡行为 =====
@@ -369,18 +376,26 @@ test('P25 集成·池含 provider Y 而手选 X 失败→换到 Y: 池 main 只�
   assert.equal(out[out.length - 1].reason.kind, 'stop', '换挡成功');
 });
 
-test('P26 useSystem:true 时不限制（走原有 leader 逻辑）: poolSet=null → 任务池候选不再受会话池约束但仍有候选；开关关闭则全空', async () => {
+test('P26 useSystem:true 时不限制（走原有 leader 逻辑）: poolSet=null → 池内候选不受会话池约束但仍有候选；总开关表为空则池内全不可用', async () => {
+  // 2026-12-01 用户裁决「全局池决定可用」（lead 推定表外 provider 不可用、用户未反对）：旧 fixture 用 apiSwitches:[] 模拟「无开关全放行」
+  // 已不成立（空表＝全部未登记＝全不可用），改为登记全开；「空表全不可用」单独断言在末尾。
   await writePool({ 's-p26': slotOf({ useSystem: true }) }); // useSystem=true → 不限制
-  await writeModelPool(modelPoolOf({ apiSwitches: [] }));    // 无开关（全放行）→ 任务池候选 = normal 全量
+  await writeModelPool(modelPoolOf());                         // 总开关 alpha/beta/gamma 全开 → 池内候选 = normal 全量
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   const rt = { ctx: { get: () => undefined } };
-  const plan = h.queuePlanOf({ identity: { kind: 'lead', sessionId: 's-p26' }, isMainDialogue: true,
+  const ctx = () => ({ identity: { kind: 'lead', sessionId: 's-p26' }, isMainDialogue: true,
     requestApi: { provider: 'hand-picked', model: 'hp1' }, rt });
+  const plan = h.queuePlanOf(ctx());
   assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand-picked', 'alpha', 'beta'], 'useSystem：会话池不限制，任务池 normal 全量作兜底（按任务池顺序）');
   assert.ok(!plan.items.some((it) => it.source === 'pool-fallback'), '旧来源 pool-fallback 不再生成');
   const q = h.maintainQueue({ identity: { kind: 'lead', sessionId: 's-p26' }, isMainDialogue: true, requestApi: { provider: 'hand-picked', model: 'hp1' }, rt });
   assert.deepEqual(q.filter((e) => e.available).map((e) => h.keyOf(e)), ['hand-picked::hp1', 'alpha::m1', 'beta::m2'], '队列可用项按任务池顺序');
+  // 空开关表（面板从未登记任何 provider）→ 池内 alpha/beta 均 unmanaged → 主对话只剩手选
+  await writeModelPool(modelPoolOf({ apiSwitches: [] }));
+  const empty = h.queuePlanOf(ctx());
+  assert.deepEqual(empty.items.map((it) => it.api.provider), ['hand-picked'], '空开关表：池内全不可用，主对话只有手选');
+  assert.deepEqual(empty.excludedBySwitch.map((e) => `${e.provider}:${e.reason}`), ['alpha:unmanaged', 'beta:unmanaged'], '按池顺序记 unmanaged');
 });
 
 test('P27 池空不崩溃: apis 为空数组 / main 列全不勾（显式全禁）→ 空 Set，leader 建队不抛、无兜底候选', async () => {
@@ -501,7 +516,9 @@ test('M3 taskKindOf: 请求含 image → multimodal（请求级优先于 preset 
   assert.equal(api.taskKindOf({ agentPreset: 'x', presetTaskMap: { x: 'bogus' } }), 'normal', '非法映射值按未命中');
 });
 
-test('M4 switchVerdictOf/switchAllowsCandidate: 表内关闭 → disabled；时段窗外 → outside-window；表外 → unmanaged 放行；手选来源恒放行', () => {
+test('M4 switchVerdictOf/switchAllowsCandidate: 表内关闭 → disabled；时段窗外 → outside-window；表外 → unmanaged 不可用（2026-12-01 改）；无表放行；手选来源恒放行', () => {
+  // 2026-12-01 用户裁决「全局池决定的是顺序和可用」（lead 推定「没登记的 provider 不再默认放行」、用户未反对）：
+  // 旧断言「表外 unmanaged 放行」作废，改为不可用；「无表（switchTable 为 null，开关面缺席）放行」的 fail-open 口径不动（M15）。
   const table = api.switchTableOf({ apiSwitches: [
     { provider: 'off', enabled: false, window: null },
     { provider: 'night', enabled: true, window: '22:00-08:00' },
@@ -512,18 +529,20 @@ test('M4 switchVerdictOf/switchAllowsCandidate: 表内关闭 → disabled；时�
   assert.deepEqual(api.switchVerdictOf(table, 'night', 23 * 60), { allowed: true, reason: 'on' }, '跨零点时段 23:00 在窗内');
   assert.deepEqual(api.switchVerdictOf(table, 'night', 3 * 60), { allowed: true, reason: 'on' }, '跨零点时段 03:00 在窗内');
   assert.deepEqual(api.switchVerdictOf(table, 'always', 12 * 60), { allowed: true, reason: 'on' });
-  assert.deepEqual(api.switchVerdictOf(table, 'unmanaged', 12 * 60), { allowed: true, reason: 'unmanaged' }, '未纳管放行');
-  assert.deepEqual(api.switchVerdictOf(null, 'off', 12 * 60), { allowed: true, reason: 'unmanaged' }, '无表放行');
+  assert.deepEqual(api.switchVerdictOf(table, 'unmanaged', 12 * 60), { allowed: false, reason: 'unmanaged' }, '表外未登记 → 不可用（新口径）');
+  assert.deepEqual(api.switchVerdictOf(api.switchTableOf({ apiSwitches: [] }), 'alpha', 12 * 60), { allowed: false, reason: 'unmanaged' }, '空表＝全部未登记 → 不可用');
+  assert.deepEqual(api.switchVerdictOf(null, 'off', 12 * 60), { allowed: true, reason: 'unmanaged' }, '无表（开关面缺席）放行，fail-open 不动');
   // 手选来源恒放行（裁决 3）
   assert.equal(api.switchAllowsCandidate(table, { provider: 'off' }, 'leader-slot', 12 * 60), true, 'leader-slot 豁免开关');
   assert.equal(api.switchAllowsCandidate(table, { provider: 'off' }, 'request-payload', 12 * 60), true, 'request-payload 豁免开关');
   assert.equal(api.switchAllowsCandidate(table, { provider: 'off' }, 'allowlist', 12 * 60), false, '自动候选受开关约束');
   assert.equal(api.switchAllowsCandidate(table, { provider: 'off' }, 'model-pool', 12 * 60), false, '任务池候选受开关约束');
+  assert.equal(api.switchAllowsCandidate(api.switchTableOf({ apiSwitches: [] }), { provider: 'who' }, 'allowlist', 12 * 60), false, '未登记的自动候选不可用');
   assert.equal(api.isManualSource('leader-slot'), true);
   assert.equal(api.isManualSource('allowlist'), false);
 });
 
-test('M5 taskPoolCandidates: 按任务池顺序输出、过 apiSwitches；关闭/窗外进 excluded 并带 reason；非法行跳过', () => {
+test('M5 taskPoolCandidates: 按任务池顺序输出、过 apiSwitches；关闭/窗外/未登记进 excluded 并带 reason；非法行跳过', () => {
   const mp = modelPoolOf({ apiSwitches: [
     { provider: 'alpha', enabled: true, window: null },
     { provider: 'beta', enabled: false, window: null },
@@ -537,7 +556,10 @@ test('M5 taskPoolCandidates: 按任务池顺序输出、过 apiSwitches；关闭
   assert.deepEqual(night.rows.map((e) => e.provider), ['gamma', 'alpha'], '顺序＝任务池顺序（gamma 在前）');
   assert.deepEqual(api.taskPoolCandidates(null, 'normal', noon), { rows: [], excluded: [] }, '无模型池 → 空');
   assert.deepEqual(api.taskPoolCandidates(mp, 'logic', noon).rows, [], 'logic 池为空');
-  assert.deepEqual(api.taskPoolCandidates({ pools: { normal: [null, { provider: '', model: 'x' }, { provider: 'alpha' }] } }, 'normal', noon).rows, [{ provider: 'alpha', model: '' }], '非法行跳过、缺 model 补空串');
+  // 2026-12-01 新口径：无 apiSwitches 的模型池＝空表＝全部未登记 → alpha 不可用（旧断言「非法行跳过后 alpha 放行」作废）
+  const unmanaged = api.taskPoolCandidates({ pools: { normal: [null, { provider: '', model: 'x' }, { provider: 'alpha' }] } }, 'normal', noon);
+  assert.deepEqual(unmanaged.rows, [], '非法行跳过；alpha 未登记不可用');
+  assert.deepEqual(unmanaged.excluded, [{ provider: 'alpha', model: '', source: 'model-pool', reason: 'unmanaged' }], '缺 model 补空串，记 unmanaged');
 });
 
 test('M6 三交集与顺序（leader）: 任务池顺序决定优先级 ∩ 会话池 main 列 ∩ 开关；池外与关闭项剔除', async () => {
@@ -561,7 +583,7 @@ test('M6 三交集与顺序（leader）: 任务池顺序决定优先级 ∩ 会�
   assert.deepEqual(poolItems.map((it) => it.api.model), ['m2', 'm1'], 'model 取任务池条目');
 });
 
-test('M7 会话池收窄（subagent）: 任务池候选须同时在会话池 task 列；镜像语义照旧', async () => {
+test('M7 会话池收窄（subagent）: 池内候选须同时在会话池 task 列；池内非空时允许清单不入队（2026-12-01 新口径）', async () => {
   // 会话池 configureTask=true，task 列只勾 alpha
   await writePool({ 'm7-lead': slotOf({ configureTask: true, apis: [
     { name: 'alpha', main: 'alpha', team: '', task: 'alpha' },
@@ -576,10 +598,10 @@ test('M7 会话池收窄（subagent）: 任务池候选须同时在会话池 tas
   ] } : undefined) } };
   const plan = h.queuePlanOf({ identity: { kind: 'subagent', sessionId: 'm7-sub' }, isMainDialogue: false, requestApi: { provider: 'zai-coding-cn', model: 'glm-5.3' }, rt });
   const poolItems = plan.items.filter((it) => it.source === 'model-pool');
-  assert.ok(!poolItems.some((it) => it.api.provider === 'beta'), 'beta 不在会话池 task 列被收窄掉');
-  // alpha 同时在 allowlist（fixture）与任务池：add 按 key 去重保留首来源 allowlist，故 model-pool 项为空是正确行为
-  assert.deepEqual(poolItems, [], '任务池候选与 allowlist 同键时去重（首来源 allowlist 保留）');
-  assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist').map((it) => it.api.provider), ['alpha'], 'allowlist 同样收窄');
+  // 2026-12-01 用户裁决「全局池决定可用与顺序，其他首选兜底」：alpha 以 model-pool 来源入队（旧断言「allowlist 首来源保留、model-pool 为空」作废）
+  assert.deepEqual(poolItems.map((it) => `${it.api.provider}::${it.api.model}`), ['alpha::m1'], 'beta 不在会话池 task 列被收窄掉；alpha 以池内候选身份入队');
+  assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist'), [], '池内候选非空 → 允许清单不入队');
+  assert.deepEqual(plan.excludedByPool, [], 'alpha::m1 本在全局池内（同键由 model-pool 承载），不算被全局池排除；beta 不在允许清单');
   assert.ok(plan.items.some((it) => it.source === 'request-payload'), '本请求 payload 豁免保留');
 });
 
@@ -649,7 +671,9 @@ test('M10 preset 映射命中 → 任务类型池切换: agentPreset=reviewer �
 });
 
 test('M11 含 image 的请求优先走多模态池（覆盖 preset 映射）: preset=reviewer(logic) 但 payload 含 image → multimodal 池', async () => {
-  await writeModelPool(modelPoolOf({ pools: { logic: [{ provider: 'gamma', model: 'g1' }], normal: [{ provider: 'alpha', model: 'm1' }], multimodal: [{ provider: 'vision-pro', model: 'v1' }] } }));
+  // 2026-12-01 表外 provider 不可用：vision-pro 须在总开关登记并开启才能从多模态池出候选（旧 fixture 未登记，旧口径放行）
+  await writeModelPool(modelPoolOf({ apiSwitches: [...modelPoolOf().apiSwitches, { provider: 'vision-pro', enabled: true, window: null }],
+    pools: { logic: [{ provider: 'gamma', model: 'g1' }], normal: [{ provider: 'alpha', model: 'm1' }], multimodal: [{ provider: 'vision-pro', model: 'v1' }] } }));
   assert.equal((await presetTaskMapStore.set({ reviewer: 'logic' })).ok, true);
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
@@ -686,7 +710,7 @@ test('M13 台账 sources 含 model-pool 新枚举: maintainQueue 挂的 sources 
   assert.ok(!Object.values(sources).includes('pool-fallback'), '旧枚举不出现');
 });
 
-test('M14 请求级缓存: 同一 reqCtx 多次 queuePlanOf 复用 poolSet/taskPool/switchTable（pool.set 后需新 reqCtx 才生效）', async () => {
+test('M14 请求级缓存: 同一 reqCtx 多次 queuePlanOf 复用 poolSet/modelPool/switchTable（pool.set 后需新 reqCtx 才生效）', async () => {
   await writePool({ 'm14': slotOf() });
   await writeModelPool(modelPoolOf());
   h.writeState({ mainApis: {} });
@@ -735,10 +759,10 @@ test('M16 旧 env API_MASTER_POOLS_FILE 兼容: 设置后核心不读该文件�
   }
 });
 
-// ===== 阶段 2 第一项：总开关接入候选计算 + excludedBySwitch 可观测性（用户裁决 2026-11-30） =====
-// 口径：总开关只约束自动候选（allowlist/model-current/legacy-state/model-pool）与任务池兜底候选；
-// 手选来源（leader-slot/request-payload）豁免；未纳管 provider 放行（lib/model-pool.mjs:237-238 computeCandidates 同口径）。
-// 旧来源 pool-fallback 已被 model-pool（任务池兜底候选）替代（hook-core.mjs queuePlanOf 头注），S6 按 model-pool 测。
+// ===== 阶段 2 第一项：总开关接入候选计算 + excludedBySwitch 可观测性（用户裁决 2026-11-30；2026-12-01 修订表外不可用） =====
+// 口径：总开关约束自动候选（allowlist/model-current/legacy-state/model-pool）与池内候选；
+// 手选来源（leader-slot/request-payload）豁免；**未登记 provider 不可用 reason=unmanaged**（lib/model-pool.mjs computeCandidates 同口径）。
+// 旧来源 pool-fallback 已被 model-pool（全局池候选）替代（hook-core.mjs queuePlanOf 头注），S6 按 model-pool 测。
 
 const rtOfSessions = (sessions) => ({ ctx: { get: (n) => (n === 'sessions' ? { list: () => sessions.map((id) => ({ id, header: { id, isSeeded: false } })) } : undefined) } });
 const subCtxOf = (sid, leader, requestApi = { provider: 'zai-coding-cn', model: 'glm-5.3' }) => ({
@@ -761,8 +785,9 @@ test('S1 总开关关闭的 provider 从自动候选剔除并进 excludedBySwitc
 });
 
 test('S2 同一 provider 作手选来源时保留（手选优先）: alpha 关闭，但 leader 手选 alpha 与子代理本请求 payload=alpha 都豁免，且不进 excludedBySwitch', async () => {
+  // 2026-12-01 表外 provider 不可用：beta 须登记开启，否则 beta 的 unmanaged 记录会混进本例只关心 alpha 的断言
   await writePool({ 's2-lead': slotOf({ useSystem: true }) });
-  await writeModelPool(modelPoolOf({ apiSwitches: [{ provider: 'alpha', enabled: false, window: null }], pools: { logic: [], normal: [], multimodal: [] } }));
+  await writeModelPool(modelPoolOf({ apiSwitches: [{ provider: 'alpha', enabled: false, window: null }, { provider: 'beta', enabled: true, window: null }], pools: { logic: [], normal: [], multimodal: [] } }));
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   // leader：手选 alpha（request-payload）仍在首位
@@ -787,15 +812,16 @@ test('S2 同一 provider 作手选来源时保留（手选优先）: alpha 关�
 });
 
 test('S3 窗外剔除（reason=outside-window）: alpha 时段 09:00-17:00，now=12:00 在窗内落；now=18:00 窗外剔除并记 outside-window', async () => {
+  // 2026-12-01 表外 provider 不可用：beta 登记（旧口径「beta 未纳管放行」作废）
   await writePool({ 's3-lead': slotOf({ useSystem: true }) });
-  await writeModelPool(modelPoolOf({ apiSwitches: [{ provider: 'alpha', enabled: true, window: '09:00-17:00' }], pools: { logic: [], normal: [], multimodal: [] } }));
+  await writeModelPool(modelPoolOf({ apiSwitches: [{ provider: 'alpha', enabled: true, window: '09:00-17:00' }, { provider: 'beta', enabled: true, window: null }], pools: { logic: [], normal: [], multimodal: [] } }));
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   const ctx = () => subCtxOf('s3-sub', 's3-lead');
   try {
     fixedMinute = 12 * 60;
     let plan = h.queuePlanOf(ctx());
-    assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist').map((it) => it.api.provider), ['alpha', 'beta'], '12:00 窗内：alpha 落（beta 未纳管放行）');
+    assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist').map((it) => it.api.provider), ['alpha', 'beta'], '12:00 窗内：alpha 落（beta 已登记开启，照常落）');
     assert.deepEqual(plan.excludedBySwitch, [], '窗内无剔除记录');
     fixedMinute = 18 * 60;
     plan = h.queuePlanOf(ctx());
@@ -805,8 +831,9 @@ test('S3 窗外剔除（reason=outside-window）: alpha 时段 09:00-17:00，now
 });
 
 test('S4 跨零点时段（固定 now）: alpha 22:00-08:00，23:30 与 03:00 在窗内落；12:00 窗外剔除；边界 22:00 落、08:00 不落', async () => {
+  // 2026-12-01 表外 provider 不可用：beta 登记（旧口径「beta 未纳管放行」作废）
   await writePool({ 's4-lead': slotOf({ useSystem: true }) });
-  await writeModelPool(modelPoolOf({ apiSwitches: [{ provider: 'alpha', enabled: true, window: '22:00-08:00' }], pools: { logic: [], normal: [], multimodal: [] } }));
+  await writeModelPool(modelPoolOf({ apiSwitches: [{ provider: 'alpha', enabled: true, window: '22:00-08:00' }, { provider: 'beta', enabled: true, window: null }], pools: { logic: [], normal: [], multimodal: [] } }));
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   const ctx = () => subCtxOf('s4-sub', 's4-lead');
@@ -821,19 +848,23 @@ test('S4 跨零点时段（固定 now）: alpha 22:00-08:00，23:30 与 03:00 �
   } finally { fixedMinute = null; }
 });
 
-test('S5 未纳管 provider 放行（computeCandidates 同口径）: 开关表无 delta，delta 作 allowlist 与任务池候选均落且不进 excludedBySwitch', async () => {
-  // 口径出处 lib/model-pool.mjs:237-238：sw !== undefined && !isSwitchActive 才剔除——表外 provider 不受约束
+test('S5 未纳管 provider 不可用（computeCandidates 同口径，2026-12-01 改）: 开关表无 delta，delta 作任务池候选与 allowlist 均剔除并记 reason=unmanaged', async () => {
+  // 2026-12-01 用户裁决「全局池决定的是顺序和可用」（lead 推定「没登记的 provider 不再默认放行」、用户未反对）：
+  // 旧断言「未纳管 delta 照常作兜底、不进 excludedBySwitch」作废（旧口径出处 lib/model-pool.mjs computeCandidates）。
   await writePool({ 's5-lead': slotOf({ useSystem: true }) });
   await writeModelPool({ apiSwitches: [{ provider: 'alpha', enabled: false, window: null }], pools: { logic: [], normal: [{ provider: 'delta', model: 'd1' }, { provider: 'alpha', model: 'm1' }], multimodal: [] } });
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   const plan = h.queuePlanOf({ identity: { kind: 'lead', sessionId: 's5-lead' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: rtOfSessions(['s5-lead']) });
-  assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand', 'delta'], '未纳管 delta 照常作兜底；表内关闭的 alpha 剔除');
-  assert.deepEqual(plan.excludedBySwitch, [{ provider: 'alpha', model: 'm1', source: 'model-pool', reason: 'disabled' }], '只有表内 alpha 被记；delta 不进表');
-  // allowlist 侧同口径：fixture 的 alpha/beta 中 beta 未纳管
+  assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand'], '未纳管 delta 与表内关闭的 alpha 都不作兜底；主对话只剩手选');
+  assert.deepEqual(plan.excludedBySwitch, [
+    { provider: 'delta', model: 'd1', source: 'model-pool', reason: 'unmanaged' },
+    { provider: 'alpha', model: 'm1', source: 'model-pool', reason: 'disabled' },
+  ], '表外 delta 记 unmanaged、表内 alpha 记 disabled，按池顺序');
+  // allowlist 侧同口径：fixture 的 alpha/beta 中 beta 未纳管；池内候选为空 → 走兜底 → 仍被总开关剔除
   const subPlan = h.queuePlanOf(subCtxOf('s5-sub', 's5-lead'));
-  assert.deepEqual(subPlan.items.filter((it) => it.source === 'allowlist').map((it) => it.api.provider), ['beta'], 'beta 未纳管 → allowlist 放行');
-  assert.ok(!subPlan.excludedBySwitch.some((e) => e.provider === 'beta'), '未纳管 provider 不进 excludedBySwitch');
+  assert.deepEqual(subPlan.items.filter((it) => it.source === 'allowlist'), [], 'alpha 关闭、beta 未纳管 → 允许清单兜底全剔除');
+  assert.deepEqual(subPlan.excludedBySwitch.filter((e) => e.source === 'allowlist').map((e) => `${e.provider}:${e.reason}`), ['alpha:disabled', 'beta:unmanaged'], 'beta 未纳管 → 记 unmanaged');
 });
 
 test('S6 任务池兜底候选（model-pool，替代旧 pool-fallback）同样被总开关过滤: 任务池 normal=[gamma,beta,alpha]，gamma 窗外、beta 关闭 → 只剩 alpha；剔除项以 source=model-pool 入表', async () => {
@@ -913,6 +944,266 @@ test('S9 excludedBySwitch 始终为数组（三个 scope 分支都带该字段�
   // maintainQueue 消费 plan 不受新字段影响（可用项照旧）
   const q = h.maintainQueue({ identity: { kind: 'lead', sessionId: 's9-lead' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: rtOfSessions(['s9-lead']) });
   assert.deepEqual(q.filter((e) => e.available).map((e) => h.keyOf(e)), ['hand::hp', 'alpha::m1', 'beta::m2'], '新字段不破坏建队');
+});
+
+// ===== 2026-12-01 用户裁决：「全局池决定的是顺序和可用，对话池决定的是可用，主对话手选优先，其他首选兜底」 =====
+// "其他首选兜底"＝首选池，池全不可用才兜底。全局池（modelPool.pools[taskKind]）决定可用与顺序；对话池在全局池范围内进一步剔除；
+// 主对话＝手选＋池内候选；团队席/任务席＝leader-slot＋池内候选＋（仅池内为空时）允许清单/本请求 payload/model-current/旧状态兜底。
+// 总开关表外（未登记）provider 不可用（reason unmanaged）。纯函数 planCandidates 直测＋queuePlanOf 集成。
+// 全局池 fixture 顺序故意与允许清单 fixture（[alpha,beta]）不同，以区分「全局池顺序」与「允许清单顺序」。
+
+const POOL_ORDER_MP = () => modelPoolOf({ pools: { logic: [], normal: [{ provider: 'gamma', model: 'g1' }, { provider: 'alpha', model: 'm1' }, { provider: 'beta', model: 'm2' }], multimodal: [] } });
+const keysOf = (items) => items.map((it) => `${it.api.provider}::${it.api.model}`);
+const slotMainOf = (names) => ({ useSystem: false, configureTeam: false, configureTask: false, apis: names.map((n) => ({ name: n, main: n, team: '', task: '' })) });
+const leaderCtxOf = (sid, requestApi = { provider: 'hand', model: 'hp' }) => ({ identity: { kind: 'lead', sessionId: sid }, isMainDialogue: true, requestApi, rt: rtOfSessions([sid]) });
+const resetState = () => { h.writeState({ mainApis: {} }); h.saveRegistry([]); };
+
+test('N1 池内候选顺序＝全局池顺序（非允许清单顺序）: 全局池 normal=[gamma,alpha,beta]，允许清单=[alpha,beta] → 队列按 gamma,alpha,beta', async () => {
+  await writePool({ 'n1-lead': slotOf({ useSystem: true }) });
+  await writeModelPool(POOL_ORDER_MP());
+  resetState();
+  const plan = h.queuePlanOf(subCtxOf('n1-sub', 'n1-lead'));
+  assert.deepEqual(keysOf(plan.items.filter((it) => it.source === 'model-pool')), ['gamma::g1', 'alpha::m1', 'beta::m2'], '按全局池顺序，不按允许清单顺序');
+  assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist'), [], '池内非空：允许清单不入队');
+  assert.deepEqual(plan.items.map((it) => it.source), ['model-pool', 'model-pool', 'model-pool', 'request-payload'], '队列为池内候选 ＋ 本请求 payload（无分槽时无 leader-slot）');
+});
+
+test('N2 允许清单里有、全局池里没有的 API，池内非空时不出现在队列: allowlist=[alpha,beta]，全局池 normal=[alpha,delta] → beta 不入队并记 excludedByPool', async () => {
+  await writePool({ 'n2-lead': slotOf({ useSystem: true }) });
+  await writeModelPool(modelPoolOf({ apiSwitches: [...modelPoolOf().apiSwitches, { provider: 'delta', enabled: true, window: null }],
+    pools: { logic: [], normal: [{ provider: 'alpha', model: 'm1' }, { provider: 'delta', model: 'd1' }], multimodal: [] } }));
+  resetState();
+  const plan = h.queuePlanOf(subCtxOf('n2-sub', 'n2-lead'));
+  assert.ok(!plan.items.some((it) => it.api.provider === 'beta'), 'beta 在允许清单但不在全局池 → 不入队');
+  assert.ok(!plan.items.some((it) => it.source === 'allowlist'), 'alpha::m1 虽同在允许清单，但以 model-pool 来源承载，allowlist 来源为空');
+  assert.deepEqual(keysOf(plan.items.filter((it) => it.source === 'model-pool')), ['alpha::m1', 'delta::d1'], '池内候选含不在允许清单的 delta（全局池决定可用）');
+  assert.deepEqual(plan.excludedByPool, [{ provider: 'beta', model: 'm2', source: 'allowlist', reason: 'not-in-task-pool' }], '被全局池排除的允许清单项记 not-in-task-pool');
+});
+
+test('N3 同一个 API 在池内为空时作为兜底出现: 全局池 normal=[] → 允许清单 alpha/beta 以 allowlist 来源入队', async () => {
+  await writePool({ 'n3-lead': slotOf({ useSystem: true }) });
+  await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [], multimodal: [] } }));
+  resetState();
+  const plan = h.queuePlanOf(subCtxOf('n3-sub', 'n3-lead'));
+  assert.deepEqual(keysOf(plan.items.filter((it) => it.source === 'allowlist')), ['alpha::m1', 'beta::m2'], '池空 → 兜底不受全局池约束，允许清单入队');
+  assert.deepEqual(plan.excludedByPool, [], '池空走兜底不记 not-in-task-pool');
+  // 对照：同一个 alpha 在 N2（池非空且 alpha 在池内）以 model-pool 承载；此处以 allowlist 兜底承载
+  assert.equal(plan.items.find((it) => it.api.provider === 'alpha')?.source, 'allowlist');
+});
+
+test('N4 池内候选非空时 fallbackItems 为空（纯函数直测）: planCandidates 返回 poolItems 非空 → fallbackItems=[]，与传入多少兜底素材无关', () => {
+  const mp = POOL_ORDER_MP();
+  const fallbackRequests = [{ api: { provider: 'alpha', model: 'm1' }, source: 'allowlist' }, { api: { provider: 'beta', model: 'm2' }, source: 'allowlist' }, { api: { provider: 'cur', model: 'c1' }, source: 'model-current' }];
+  const r = api.planCandidates({ taskKind: 'normal', modelPool: mp, poolSet: null, switchTable: api.switchTableOf(mp), nowMinute: 12 * 60, fallbackRequests });
+  assert.deepEqual(r.poolItems, [{ provider: 'gamma', model: 'g1' }, { provider: 'alpha', model: 'm1' }, { provider: 'beta', model: 'm2' }], 'poolItems 保全局池顺序');
+  assert.deepEqual(r.fallbackItems, [], '池内非空 → fallbackItems 恒为空数组');
+  assert.deepEqual(r.excludedByPool, [{ provider: 'cur', model: 'c1', source: 'model-current', reason: 'not-in-task-pool' }], 'alpha/beta 在全局池内不记；cur 不在池内记 not-in-task-pool');
+  // 池空 → 同一份兜底素材进入 fallbackItems（cur 须登记开关：表外 provider 不可用，否则会被 unmanaged 剔除）
+  const emptyMp = { apiSwitches: [...modelPoolOf().apiSwitches, { provider: 'cur', enabled: true, window: null }], pools: { logic: [], normal: [], multimodal: [] } };
+  const empty = api.planCandidates({ taskKind: 'normal', modelPool: emptyMp, poolSet: null, switchTable: api.switchTableOf(emptyMp), nowMinute: 12 * 60, fallbackRequests });
+  assert.deepEqual(empty.poolItems, []);
+  assert.deepEqual(empty.fallbackItems.map((it) => `${it.source}:${it.api.provider}`), ['allowlist:alpha', 'allowlist:beta', 'model-current:cur'], '池空 → 兜底按素材顺序入队，带来源');
+  assert.deepEqual(empty.excludedByPool, []);
+});
+
+test('N5 对话池从池内候选里剔除某 provider: 会话池 task 列只勾 alpha → 池内候选只剩 alpha（gamma/beta 被对话池剔除）', async () => {
+  await writePool({ 'n5-lead': slotOf({ configureTask: true, apis: [
+    { name: 'alpha', main: 'alpha', team: '', task: 'alpha' },
+    { name: 'beta', main: '', team: 'beta', task: '' },
+    { name: 'gamma', main: '', team: '', task: '' },
+  ] }) });
+  await writeModelPool(POOL_ORDER_MP());
+  resetState();
+  const plan = h.queuePlanOf(subCtxOf('n5-sub', 'n5-lead'));
+  assert.deepEqual(keysOf(plan.items.filter((it) => it.source === 'model-pool')), ['alpha::m1'], '对话池在全局池范围内进一步剔除：只剩 alpha');
+  // 纯函数层：被对话池剔除的行进 excludedBySessionPool（仅供排障日志）
+  const r = api.planCandidates({ taskKind: 'normal', modelPool: POOL_ORDER_MP(), poolSet: new Set(['alpha']), switchTable: api.switchTableOf(POOL_ORDER_MP()), nowMinute: 12 * 60, fallbackRequests: [] });
+  assert.deepEqual(r.excludedBySessionPool.map((e) => e.provider), ['gamma', 'beta'], '按池顺序记录被对话池剔除的行');
+});
+
+test('N6 leader-slot 仍排第一且不受全局池约束: 分槽 not-in-pool::x 不在全局池，子代理队列首位仍是它', async () => {
+  await writePool({ 'n6-lead': slotOf({ useSystem: true }) });
+  await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [{ provider: 'gamma', model: 'g1' }], multimodal: [] } }));
+  h.writeState({ mainApis: { 'n6-lead': { provider: 'not-in-pool', model: 'x', source: 'test', updatedAt: 1, writerSessionId: 'n6-lead' } } });
+  h.saveRegistry([]);
+  const plan = h.queuePlanOf(subCtxOf('n6-sub', 'n6-lead'));
+  assert.equal(plan.items[0]?.source, 'leader-slot');
+  assert.equal(plan.items[0]?.api.provider, 'not-in-pool', '承载主对话手选结果的分槽排第一，不受全局池约束（用户已确认手选传导给子代理）');
+  assert.deepEqual(keysOf(plan.items.filter((it) => it.source === 'model-pool')), ['gamma::g1'], '池内候选紧随其后');
+  assert.ok(!plan.excludedByPool.some((e) => e.source === 'leader-slot'), 'leader-slot 不进 excludedByPool');
+});
+
+test('N7 主对话手选不在全局池里仍排第一: 手选 hand::hp，全局池 normal=[alpha] → [hand, alpha]', async () => {
+  await writePool({ 'n7': slotOf({ useSystem: true }) });
+  await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [{ provider: 'alpha', model: 'm1' }], multimodal: [] } }));
+  resetState();
+  const plan = h.queuePlanOf(leaderCtxOf('n7'));
+  assert.deepEqual(keysOf(plan.items), ['hand::hp', 'alpha::m1'], '手选首位（不在全局池亦然）＋池内候选');
+  assert.equal(plan.items[0].source, 'request-payload');
+  assert.ok(!plan.excludedBySwitch.some((e) => e.source === 'request-payload') && !plan.excludedByPool.some((e) => e.source === 'request-payload'), '手选不进任何剔除表');
+});
+
+test('N8 主对话兜底只有池内候选: 允许清单 [alpha,beta] 与旧 state 均不入 leader 队列', async () => {
+  await writePool({ 'n8': slotOf({ useSystem: true }) });
+  await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [{ provider: 'alpha', model: 'm1' }], multimodal: [] } }));
+  h.writeState({ mainApis: {}, mainApi: { provider: 'legacy-p', model: 'old' } }); // 旧单键 state：对主对话不是兜底来源
+  h.saveRegistry([]);
+  const plan = h.queuePlanOf(leaderCtxOf('n8'));
+  assert.deepEqual(keysOf(plan.items), ['hand::hp', 'alpha::m1'], '主对话＝手选＋池内候选，仅此');
+  assert.deepEqual(plan.items.map((it) => it.source), ['request-payload', 'model-pool'], '无 allowlist/legacy-state 来源');
+  assert.equal(plan.includeAllowlist, false);
+});
+
+test('N9 总开关未登记的 provider 从自动候选与池内候选被剔除，reason=unmanaged（纯函数层）', () => {
+  const mp = { apiSwitches: [{ provider: 'alpha', enabled: true, window: null }], pools: { logic: [], normal: [{ provider: 'alpha', model: 'm1' }, { provider: 'ghost', model: 'g9' }], multimodal: [] } };
+  const table = api.switchTableOf(mp);
+  const r = api.planCandidates({ taskKind: 'normal', modelPool: mp, poolSet: null, switchTable: table, nowMinute: 12 * 60, fallbackRequests: [] });
+  assert.deepEqual(r.poolItems, [{ provider: 'alpha', model: 'm1' }], '未登记 ghost 不出池内候选');
+  assert.deepEqual(r.excludedBySwitch, [{ provider: 'ghost', model: 'g9', source: 'model-pool', reason: 'unmanaged' }], '记 unmanaged');
+  // 自动候选侧：池空走兜底时，未登记的允许清单项亦剔除
+  const empty = { apiSwitches: [{ provider: 'alpha', enabled: true, window: null }], pools: { logic: [], normal: [], multimodal: [] } };
+  const r2 = api.planCandidates({ taskKind: 'normal', modelPool: empty, poolSet: null, switchTable: api.switchTableOf(empty), nowMinute: 12 * 60,
+    fallbackRequests: [{ api: { provider: 'alpha', model: 'm1' }, source: 'allowlist' }, { api: { provider: 'ghost', model: 'g9' }, source: 'model-current' }] });
+  assert.deepEqual(r2.fallbackItems.map((it) => it.api.provider), ['alpha'], 'ghost 未登记 → 自动兜底剔除');
+  assert.deepEqual(r2.excludedBySwitch, [{ provider: 'ghost', model: 'g9', source: 'model-current', reason: 'unmanaged' }], '带原来源记 unmanaged');
+});
+
+test('N10 总开关未登记但作为手选来源时保留: 手选 leader 的 request-payload 与子代理的 leader-slot/request-payload 均不入剔除表', async () => {
+  await writePool({ 'n10-lead': slotOf({ useSystem: true }) });
+  await writeModelPool(modelPoolOf({ apiSwitches: [{ provider: 'alpha', enabled: true, window: null }], pools: { logic: [], normal: [{ provider: 'alpha', model: 'm1' }], multimodal: [] } }));
+  // leader 手选未登记的 ghost → 首位（并写分槽）
+  const lead = h.queuePlanOf(leaderCtxOf('n10-lead', { provider: 'ghost', model: 'g9' }));
+  assert.equal(lead.items[0]?.api.provider, 'ghost', '主对话手选未登记 provider 仍排第一');
+  assert.ok(!lead.excludedBySwitch.some((e) => e.source === 'request-payload'), '手选不进 excludedBySwitch');
+  // 子代理：leader-slot（ghost，上面 leader 建队已写槽）与本请求 payload（另一未登记 provider mystery）都豁免
+  const sub = h.queuePlanOf(subCtxOf('n10-sub', 'n10-lead', { provider: 'mystery', model: 'm0' }));
+  assert.equal(sub.items[0]?.source, 'leader-slot');
+  assert.equal(sub.items[0]?.api.provider, 'ghost', 'leader-slot 未登记仍排第一');
+  assert.ok(sub.items.some((it) => it.source === 'request-payload' && it.api.provider === 'mystery'), '本请求 payload 未登记仍入队（手选豁免面）');
+  assert.ok(!sub.excludedBySwitch.some((e) => e.source === 'leader-slot' || e.source === 'request-payload'), '手选来源永不进 excludedBySwitch');
+  assert.deepEqual(keysOf(sub.items.filter((it) => it.source === 'model-pool')), ['alpha::m1'], '池内候选照常');
+});
+
+test('N11 该任务类型池为空时：子代理队列只有 leader-slot 与兜底，主对话队列只有手选', async () => {
+  await writePool({ 'n11-lead': slotOf({ useSystem: true }) });
+  // cur-p/legacy-p 须登记开关（表外 provider 不可用，否则下文「请求不在场」段的兜底会被 unmanaged 剔除）
+  await writeModelPool(modelPoolOf({ apiSwitches: [...modelPoolOf().apiSwitches, { provider: 'cur-p', enabled: true, window: null }, { provider: 'legacy-p', enabled: true, window: null }],
+    pools: { logic: [{ provider: 'gamma', model: 'g1' }], normal: [], multimodal: [] } })); // normal 池空
+  h.writeState({ mainApis: { 'n11-lead': { provider: 'lead-pick', model: 'lp', source: 'test', updatedAt: 1, writerSessionId: 'n11-lead' } } });
+  h.saveRegistry([]);
+  const sub = h.queuePlanOf(subCtxOf('n11-sub', 'n11-lead'));
+  assert.deepEqual(sub.items.map((it) => it.source), ['leader-slot', 'allowlist', 'allowlist', 'request-payload'], '子代理＝leader-slot＋允许清单兜底＋本请求 payload；无 model-pool');
+  assert.deepEqual(keysOf(sub.items.filter((it) => it.source === 'allowlist')), ['alpha::m1', 'beta::m2'], '兜底不受全局池约束（normal 池空时允许清单照常）');
+  assert.deepEqual(sub.excludedByPool, []);
+  h.writeState({ mainApis: {} });
+  const lead = h.queuePlanOf(leaderCtxOf('n11-lead'));
+  assert.deepEqual(keysOf(lead.items), ['hand::hp'], '主对话池空 → 只有手选');
+  // 请求不在场（维护时机）：model-current/legacy-state 也作兜底
+  const rtNoReq = { ctx: { get: (n) => {
+    if (n === 'sessions') return { list: () => [
+      { id: 'n11-lead', header: { id: 'n11-lead', isSeeded: false } },
+      { id: 'n11-sub2', header: { id: 'n11-sub2', origin: 'subagent', delegationDepth: 1, parentSession: 'n11-lead' } },
+    ] };
+    if (n === 'agents') return { get: () => ({ model: { current: () => ({ provider: 'cur-p', model: 'c1' }) } }) };
+    return undefined;
+  } } };
+  h.writeState({ mainApis: {}, mainApi: { provider: 'legacy-p', model: 'old' } }); // 清分槽（上面 leader 建队可能已写槽），只留旧单键
+  const noReq = h.queuePlanOf({ identity: { kind: 'subagent', sessionId: 'n11-sub2' }, isMainDialogue: false, rt: rtNoReq });
+  assert.deepEqual(noReq.items.map((it) => `${it.source}:${it.api.provider}`), ['allowlist:alpha', 'allowlist:beta', 'model-current:cur-p', 'legacy-state:legacy-p'], '请求不在场：model-current 与旧 state 作兜底入队（池空）');
+});
+
+test('N12 三分支的 excludedByPool 恒为数组: leader / subagent / direct 均返回该字段；无排除时为空数组', async () => {
+  await writePool({ 'n12-lead': slotOf({ useSystem: true }) });
+  await writeModelPool(POOL_ORDER_MP());
+  resetState();
+  const lead = h.queuePlanOf(leaderCtxOf('n12-lead'));
+  const sub = h.queuePlanOf(subCtxOf('n12-sub', 'n12-lead'));
+  const direct = h.queuePlanOf({ identity: { kind: 'unknown', sessionId: 'n12-unk' }, isMainDialogue: false, rt: rtOfSessions(['n12-unk']) });
+  assert.equal(lead.scope, 'leader'); assert.equal(sub.scope, 'subagent'); assert.equal(direct.scope, 'direct');
+  for (const [name, plan] of [['leader', lead], ['subagent', sub], ['direct', direct]]) {
+    assert.ok(Array.isArray(plan.excludedByPool), `${name} 分支 excludedByPool 为数组`);
+    assert.ok(Array.isArray(plan.excludedBySwitch), `${name} 分支 excludedBySwitch 仍为数组`);
+  }
+  // alpha/beta 都在全局池内 → 无 not-in-task-pool
+  assert.deepEqual(sub.excludedByPool, []);
+  assert.deepEqual(direct.excludedByPool, []);
+});
+
+test('N13 去重（provider::model 键）: 池内同键两条只留一条；兜底素材同键两条只留一条；excludedByPool 同键同来源只记一次', () => {
+  const dup = { apiSwitches: [{ provider: 'alpha', enabled: true, window: null }], pools: { logic: [], normal: [{ provider: 'alpha', model: 'm1' }, { provider: 'alpha', model: 'm1' }], multimodal: [] } };
+  const r = api.planCandidates({ taskKind: 'normal', modelPool: dup, poolSet: null, switchTable: api.switchTableOf(dup), nowMinute: 12 * 60, fallbackRequests: [] });
+  assert.deepEqual(r.poolItems, [{ provider: 'alpha', model: 'm1' }], '池内同键去重');
+  const empty = { apiSwitches: [{ provider: 'alpha', enabled: true, window: null }], pools: { logic: [], normal: [], multimodal: [] } };
+  const r2 = api.planCandidates({ taskKind: 'normal', modelPool: empty, poolSet: null, switchTable: api.switchTableOf(empty), nowMinute: 12 * 60,
+    fallbackRequests: [{ api: { provider: 'alpha', model: 'm1' }, source: 'allowlist' }, { api: { provider: 'alpha', model: 'm1' }, source: 'model-current' }] });
+  assert.deepEqual(r2.fallbackItems.map((it) => it.source), ['allowlist'], '兜底同键去重，保留首个来源');
+  const r3 = api.planCandidates({ taskKind: 'normal', modelPool: dup, poolSet: null, switchTable: api.switchTableOf(dup), nowMinute: 12 * 60,
+    fallbackRequests: [{ api: { provider: 'beta', model: 'm2' }, source: 'allowlist' }, { api: { provider: 'beta', model: 'm2' }, source: 'allowlist' }] });
+  assert.deepEqual(r3.excludedByPool, [{ provider: 'beta', model: 'm2', source: 'allowlist', reason: 'not-in-task-pool' }], '同键同来源只记一次');
+});
+
+test('N14 池内候选全被对话池剔除时视为「池内为空」走兜底: 全局池 normal=[gamma]，会话池 task 列只勾 alpha → 允许清单 alpha 兜底入队', async () => {
+  await writePool({ 'n14-lead': slotOf({ configureTask: true, apis: [
+    { name: 'alpha', main: 'alpha', team: '', task: 'alpha' },
+    { name: 'gamma', main: '', team: '', task: '' },
+  ] }) });
+  await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [{ provider: 'gamma', model: 'g1' }], multimodal: [] } }));
+  resetState();
+  const plan = h.queuePlanOf(subCtxOf('n14-sub', 'n14-lead'));
+  assert.deepEqual(plan.items.filter((it) => it.source === 'model-pool'), [], 'gamma 被对话池剔除 → 池内候选为空');
+  assert.deepEqual(keysOf(plan.items.filter((it) => it.source === 'allowlist')), ['alpha::m1'], '池内为空 → 允许清单兜底（过对话池 task 列：只剩 alpha）');
+  assert.deepEqual(plan.excludedByPool, [], '池内为空不记 not-in-task-pool');
+});
+
+test('N15 direct 口径与 subagent 同构（unknown 身份，池列回落 main）: 池内非空 → mainAPI 链产物＋池内候选，允许清单不入队', async () => {
+  await writePool({ 'n15-lead': slotMainOf(['alpha']) }); // main 列＝{alpha}
+  await writeModelPool(POOL_ORDER_MP());
+  h.writeState({ mainApi: { provider: 'legacy-p', model: 'old' } });
+  h.saveRegistry([]);
+  const rt = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [
+    { id: 'n15-lead', header: { id: 'n15-lead', isSeeded: false } },
+    { id: 'n15-unk', header: { id: 'n15-unk', parentSession: 'n15-lead' } },
+  ] } : undefined) } };
+  const plan = h.queuePlanOf({ identity: { kind: 'unknown', sessionId: 'n15-unk' }, isMainDialogue: false, rt });
+  assert.deepEqual(plan.items.map((it) => `${it.source}:${it.api.provider}`), ['legacy-state:legacy-p', 'model-pool:alpha'], 'mainAPI 链产物（豁免面）＋ 池内候选（unknown→main 列只剩 alpha）');
+  assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist'), [], '池内非空：允许清单不入队');
+  assert.deepEqual(plan.excludedByPool, [], 'alpha/beta 都在全局池内（beta 只是不在 main 列，由对话池剔除）→ 不记 not-in-task-pool；只有不在全局池的才记');
+});
+
+test('N16 teammate 口径同构: configureTeam=true、team 列只勾 alpha，全局池 normal=[alpha,gamma] → 池内候选 [alpha]，允许清单不入队', async () => {
+  await writePool({ 'n16-lead': slotOf({ configureTeam: true, apis: [
+    { name: 'alpha', main: '', team: 'alpha', task: '' },
+    { name: 'beta', main: '', team: '', task: 'beta' },
+  ] }) });
+  await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [{ provider: 'alpha', model: 'm1' }, { provider: 'gamma', model: 'g1' }], multimodal: [] } }));
+  resetState();
+  const rt = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [
+    { id: 'n16-lead', header: { id: 'n16-lead', isSeeded: false } },
+    { id: 'n16-team', header: { id: 'n16-team', parentSession: 'n16-lead' } },
+  ] } : undefined) } };
+  const plan = h.queuePlanOf({ identity: { kind: 'teammate', sessionId: 'n16-team' }, isMainDialogue: false, requestApi: { provider: 'zai-coding-cn', model: 'glm-5.3' }, rt });
+  assert.deepEqual(keysOf(plan.items.filter((it) => it.source === 'model-pool')), ['alpha::m1'], 'gamma 不在 team 列被对话池剔除');
+  assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist'), [], '池内非空：允许清单不入队');
+});
+
+test('N17 本请求自带 API（request-payload）恒入队且位于池内候选之后: 池 normal=[alpha]，请求 zzz::z1 → [model-pool alpha, request-payload zzz]', async () => {
+  await writePool({ 'n17-lead': slotOf({ useSystem: true }) });
+  await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [{ provider: 'alpha', model: 'm1' }], multimodal: [] } }));
+  resetState();
+  const plan = h.queuePlanOf(subCtxOf('n17-sub', 'n17-lead', { provider: 'zzz', model: 'z1' }));
+  assert.deepEqual(plan.items.map((it) => it.source), ['model-pool', 'request-payload'], '池内候选在前，本请求 payload 紧随（保证可发可打断，手选豁免面）');
+  assert.equal(plan.items[1].api.provider, 'zzz');
+  assert.ok(!plan.excludedByPool.some((e) => e.source === 'request-payload'), 'request-payload 不进 excludedByPool');
+});
+
+test('N18 行为级·maintainQueue 队列顺序反映全局池顺序: 全局池 normal=[beta,alpha]，手选 hand → 可用项 [hand, beta::m2, alpha::m1]', async () => {
+  await writePool({ 'n18': slotOf({ useSystem: true }) });
+  await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [{ provider: 'beta', model: 'm2' }, { provider: 'alpha', model: 'm1' }], multimodal: [] } }));
+  resetState();
+  const q = h.maintainQueue(leaderCtxOf('n18'));
+  assert.deepEqual(q.filter((e) => e.available).map((e) => h.keyOf(e)), ['hand::hp', 'beta::m2', 'alpha::m1'], '队列可用项顺序＝手选＋全局池顺序（beta 在 alpha 前）');
+  const sources = h.queueSourcesOf(q);
+  assert.equal(sources['beta::m2'], 'model-pool'); assert.equal(sources['alpha::m1'], 'model-pool');
 });
 
 test('清理: 删除临时目录', () => {
