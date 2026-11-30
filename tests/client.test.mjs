@@ -150,8 +150,10 @@ test('factory 产出 apply 与可复用的导出面；inject=["slots"]（super-m
   assert.equal(typeof api.ModelPoolDialog, 'function');
   assert.equal(typeof api.initEditState, 'function');
   assert.equal(typeof api.initModelPoolState, 'function');
+  assert.equal(typeof api.addPresetMapping, 'function', 'Preset 映射纯函数导出');
+  assert.equal(typeof api.buildPresetTaskMapPayload, 'function');
   assert.equal(api.API_PATH, '/api/api-master/api');
-  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'modelPool.get', 'modelPool.set', 'allowedModels.get', 'allowedModels.set']);
+  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'modelPool.get', 'modelPool.set', 'allowedModels.get', 'allowedModels.set', 'presetTaskMap.get', 'presetTaskMap.set', 'presets.list']);
 });
 
 /* ---------- ② 三槽注册＋激活标记 ---------- */
@@ -711,12 +713,15 @@ test('模型池：apiSwitchState 只读徽标四态（on/off/window/unmanaged）
 });
 
 /** 模型池面板 hook cells 索引（ModelPoolDialog hook 顺序；useLife 先 useState@0 再 useEffect@1，
- *  故 open 在 index 2，与一阶段 ApiPoolDialog 的 dialogCells 同理）。 */
+ *  故 open 在 index 2，与一阶段 ApiPoolDialog 的 dialogCells 同理）。
+ *  Preset 映射节新增 hook 追加在 dragOver(18) 之后：19-25（源文件同序，勿插队）。 */
 function modelDialogCells() {
   return {
     life: 0, open: 2, loading: 3, error: 4, toast: 5, apiSwitches: 6, pools: 7,
     allowedSource: 8, allowedRevision: 9, syncHint: 10, busy: 11,
     addKind: 12, addProvider: 13, addModel: 14, switchProvider: 15, providers: 16,
+    dragFrom: 17, dragOver: 18,
+    presetMap: 19, presetLoaded: 20, presetDirty: 21, presetAddName: 22, presetAddKind: 23, presetNotice: 24, presetCandidates: 25,
   };
 }
 function renderModelDialog(harness, { open = true } = {}) {
@@ -758,7 +763,7 @@ test('模型池面板渲染：portal 独立浮层（mask＋dialog）；标题「
   assert.match(allTexts, /已关闭/, '关闭的 provider 在池行显示“已关闭”徽标（只读展示）');
 });
 
-test('模型池面板：打开时并行拉 modelPool.get＋allowedModels.get＋providers.list 并初始化编辑态', async () => {
+test('模型池面板：打开时并行拉 modelPool.get＋allowedModels.get＋providers.list＋presetTaskMap.get＋presets.list 并初始化编辑态', async () => {
   const harness = createHookHarness();
   renderModelDialog(harness, { open: true }); // open 先置 true：拉取 effect 登记时捕获 open=true
   const effects = activeEffects(harness);
@@ -767,6 +772,8 @@ test('模型池面板：打开时并行拉 modelPool.get＋allowedModels.get＋p
     'modelPool.get': { apiSwitches: [{ provider: 'p1', enabled: true, window: null }], pools: { logic: [], normal: [], multimodal: [] } },
     'allowedModels.get': { source: 'settings', enabled: true, allowedModels: [{ provider: 'pA', model: 'mA' }], revision: 3, writable: true },
     'providers.list': [{ id: 'p1', name: 'P One' }, { id: 'pA', name: 'PA' }],
+    'presetTaskMap.get': { map: {}, taskKinds: ['logic', 'normal', 'multimodal'] },
+    'presets.list': { source: 'unavailable', presets: [] },
   });
   const originalFetch = globalThis.fetch;
   globalThis.fetch = fetchBox.fetchImpl;
@@ -777,10 +784,12 @@ test('模型池面板：打开时并行拉 modelPool.get＋allowedModels.get＋p
     globalThis.fetch = originalFetch;
   }
   const index = modelDialogCells();
-  assert.deepEqual(fetchBox.calls.map((c) => c.method), ['modelPool.get', 'allowedModels.get', 'providers.list'], '打开拉三法');
+  assert.deepEqual(fetchBox.calls.map((c) => c.method), ['modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list'], '打开拉五法（Preset 映射两法并行）');
+  assert.deepEqual(fetchBox.calls[3].params, {}, 'presetTaskMap.get 无参数');
   assert.deepEqual(harness.cells[index.pools].value.normal, [{ provider: 'pA', model: 'mA' }], 'allowedModels 覆盖普通池');
   assert.equal(harness.cells[index.apiSwitches].value[0].enabled, true);
   assert.equal(harness.cells[index.allowedRevision].value, 3, '保留宿主 revision 供写回 expectedRevision');
+  assert.equal(harness.cells[index.presetLoaded].value, true, 'presetTaskMap.get 成功 → presetLoaded');
   assert.equal(fetchBox.calls[0].init.body, '{"method":"modelPool.get","params":{}}');
 });
 
@@ -843,4 +852,324 @@ test('模型池面板：保存 → 并行 modelPool.set（全量）＋ allowedMo
   const toast2 = findNode(after2, (n) => n.p?.['data-dsh-model-pool'] === 'toast');
   assert.match(texts(toast2).join(' '), /已写回宿主|双向同步/, '写回成功提示');
   await new Promise((resolve) => setTimeout(resolve, 7100)); // 等 toast 定时器，避免悬挂
+});
+
+/* ---------- ⑩ 模型池面板：Preset 任务类型映射节（第四节） ---------- */
+
+/** 可控应答 fetch 替身：responses[method] = { ok, data?, error? }；未登记方法 → { ok:false, error:'unknown method' }。
+ *  与 makeFetch 的区别：能模拟服务端 400（ok:false 带错误文案），用于「失败不静默」用例。 */
+function makeFetchRaw(responses) {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ url, init, method: body.method, params: body.params });
+    const r = responses[body.method];
+    const payload = r ? { ok: r.ok === true, data: r.data, error: r.error } : { ok: false, error: 'unknown method' };
+    return { json: async () => payload };
+  };
+  return { calls, fetchImpl };
+}
+/** 收集全部命中节点（深度优先、文档序）。 */
+function findAll(node, predicate, acc = []) {
+  if (!node || typeof node !== 'object') return acc;
+  if (predicate(node)) acc.push(node);
+  for (const child of subTrees(node)) findAll(child, predicate, acc);
+  return acc;
+}
+/** 执行 harness 里除 useLife 清理外的全部 effect（订阅＋拉取），用给定 fetch 替身并 flush。 */
+async function runEffects(harness, box) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = box.fetchImpl;
+  try {
+    activeEffects(harness).forEach((fn, i) => { if (i !== 0) { try { fn(); } catch {} } });
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+/** 点树里文案为 label 的 primitives.Button（同步调用 onClick）。 */
+function clickButton(tree, label) {
+  const button = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === label);
+  assert.ok(button, `缺少按钮「${label}」`);
+  button.p.onClick();
+}
+/** 异步点「保存」并 flush，结束后恢复 fetch。 */
+async function clickSave(tree, box) {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = box.fetchImpl;
+  try {
+    clickButton(tree, '保存');
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+test('Preset 映射节：渲染为弹层第四节（总开关→任务池→添加模型之后）；标题＋语义说明小字；空态；添加行三件齐备', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.presetLoaded] = { value: true };
+  const tree = renderModelDialog(harness);
+  const cards = findAll(tree, (n) => typeof n.p?.['data-dsh-model-pool'] === 'string' && ['switches', 'pools', 'add', 'preset-map'].includes(n.p['data-dsh-model-pool']));
+  assert.deepEqual(cards.map((n) => n.p['data-dsh-model-pool']), ['switches', 'pools', 'add', 'preset-map'], '第四节顺序：位于现有三节之后');
+  const section = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map');
+  assert.equal(section.p.style.border, '1px solid rgba(127,127,127,0.28)', '沿用 S.card 内联样式');
+  const heading = findNode(section, (n) => typeName(n.t) === 'h3');
+  assert.equal(texts(heading).join(''), 'Preset 任务类型映射', '节标题原文');
+  const hint = findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-hint');
+  assert.ok(hint, '节标题下缺说明文字');
+  assert.equal(texts(hint).join(''), '请求含图片时一律走多模态池；未映射的 preset 按普通任务处理', '语义提示原文');
+  assert.equal(hint.p.style.fontSize, '12px', '小字说明');
+  assert.ok(findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-empty'), '加载成功且无行 → 空态');
+  assert.equal(findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-unloaded'), undefined, '已加载不显示未加载提示');
+  const input = findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-name-input');
+  assert.ok(input, '缺 preset 名输入框');
+  assert.equal(input.p.type, 'text');
+  assert.equal(input.p['aria-label'], 'agentPreset 名');
+  assert.equal(input.p.list, undefined, 'presets.list 不可用时纯文本输入（不挂 datalist）');
+  const kindSelect = findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-add-kind');
+  assert.ok(kindSelect, '缺默认类型下拉');
+  assert.equal(kindSelect.p.value, 'logic', '默认类型＝逻辑型');
+  assert.deepEqual(kindSelect.c.map((o) => o.p.value), ['logic', 'normal', 'multimodal']);
+  assert.deepEqual(kindSelect.c.map((o) => texts(o).join('')), ['逻辑型', '普通', '多模态'], '三选一文案');
+  const addButton = findNode(section, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '添加映射');
+  assert.ok(addButton, '缺「添加映射」按钮');
+  assert.equal(addButton.p.disabled, false, '空名不靠禁用拦截，由点击后就地提示拒绝');
+});
+
+test('Preset 映射节：打开弹层拉 presetTaskMap.get＋presets.list 回填各行；三选一 aria-checked 反映类型；候选挂 datalist 只列未映射者', async () => {
+  const harness = createHookHarness();
+  renderModelDialog(harness, { open: true });
+  const box = makeFetchRaw({
+    'modelPool.get': { ok: true, data: { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } } },
+    'allowedModels.get': { ok: true, data: { source: 'none', enabled: false, allowedModels: [] } },
+    'providers.list': { ok: true, data: [] },
+    'presetTaskMap.get': { ok: true, data: { map: { reviewer: 'logic', ' writer ': 'multimodal', broken: 'nope', '': 'logic' }, taskKinds: ['logic', 'normal', 'multimodal'] } },
+    'presets.list': { ok: true, data: { source: 'host', presets: ['reviewer', 'builder', 'builder', ' '] } },
+  });
+  await runEffects(harness, box);
+  assert.deepEqual(box.calls.map((c) => c.method), ['modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list'], '打开拉五法');
+  const index = modelDialogCells();
+  assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic', writer: 'multimodal' }, '回填并归一（键 trim；非法值/空键剔除）');
+  assert.equal(harness.cells[index.presetLoaded].value, true);
+  assert.deepEqual(harness.cells[index.presetCandidates].value, { source: 'host', list: ['reviewer', 'builder'] }, '候选 trim/去空/去重');
+  const tree = renderModelDialog(harness);
+  const rows = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-row');
+  assert.deepEqual(rows.map((r) => r.p['data-preset']), ['reviewer', 'writer'], '一行一条映射');
+  assert.equal(texts(rows[0].c[0]).join(''), 'reviewer', '左边显示 agentPreset 名');
+  const group = findNode(rows[0], (n) => n.p?.role === 'radiogroup');
+  assert.equal(group.p['aria-label'], 'reviewer 任务类型');
+  assert.deepEqual(group.c.map((b) => ({ label: texts(b).join(''), checked: b.p['aria-checked'], role: b.p.role })), [
+    { label: '逻辑型', checked: true, role: 'radio' },
+    { label: '普通', checked: false, role: 'radio' },
+    { label: '多模态', checked: false, role: 'radio' },
+  ], 'reviewer＝逻辑型：三个带 aria 的按钮，选中者 aria-checked');
+  const group2 = findNode(rows[1], (n) => n.p?.role === 'radiogroup');
+  assert.deepEqual(group2.c.map((b) => b.p['aria-checked']), [false, false, true], 'writer＝多模态');
+  assert.ok(findNode(rows[0], (n) => typeName(n.t) === 'button' && n.p?.['aria-label'] === '删除 reviewer 的映射'), '每行带删除按钮（aria-label）');
+  const input = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-name-input');
+  assert.equal(input.p.list, 'dsh-model-pool-preset-candidates', 'source=host → 输入框挂 datalist（可选可手输）');
+  const datalist = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-candidates');
+  assert.deepEqual(datalist.c.map((o) => o.p.value), ['builder'], '候选只列尚未映射的 preset');
+  assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-empty'), undefined, '有行时不显示空态');
+});
+
+test('Preset 映射节：添加——空名与重复名被拒并就地 role=alert 提示（map 不变、不算改动）；合法名 trim 后入表、提示与输入清空', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.presetLoaded] = { value: true };
+  harness.cells[index.presetMap] = { value: { reviewer: 'logic' } };
+  harness.cells[index.presetAddName] = { value: '   ' };
+  let tree = renderModelDialog(harness);
+  clickButton(tree, '添加映射');
+  tree = renderModelDialog(harness);
+  let notice = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-notice');
+  assert.ok(notice, '空名 → 就地提示');
+  assert.equal(notice.p.role, 'alert');
+  assert.match(texts(notice).join(''), /不能为空/);
+  assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic' }, '空名拒绝：map 不变');
+  // 重复名（带首尾空白也应识别为重复）
+  harness.cells[index.presetAddName] = { value: '  reviewer  ' };
+  tree = renderModelDialog(harness);
+  clickButton(tree, '添加映射');
+  tree = renderModelDialog(harness);
+  notice = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-notice');
+  assert.match(texts(notice).join(''), /「reviewer」已在映射中/, '重复名提示');
+  assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic' }, '重复拒绝：map 不变');
+  assert.equal(harness.cells[index.presetDirty].value, false, '被拒的添加不算改动');
+  // 合法名：trim 后入表，类型取默认下拉
+  harness.cells[index.presetAddName] = { value: ' builder ' };
+  harness.cells[index.presetAddKind] = { value: 'normal' };
+  tree = renderModelDialog(harness);
+  clickButton(tree, '添加映射');
+  assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic', builder: 'normal' }, 'trim 后入表');
+  assert.equal(harness.cells[index.presetDirty].value, true, '添加算改动');
+  assert.equal(harness.cells[index.presetAddName].value, '', '输入框清空');
+  tree = renderModelDialog(harness);
+  assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-notice'), undefined, '提示清空');
+  assert.deepEqual(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-row').map((r) => r.p['data-preset']), ['reviewer', 'builder'], '新行追加在末尾');
+});
+
+test('Preset 映射节：三选一变更后保存 → 并行调用 presetTaskMap.set 且参数形状 { map } 正确；未加载且未改动时保存不发 set（防空表覆盖）', async () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.presetLoaded] = { value: true };
+  harness.cells[index.presetMap] = { value: { reviewer: 'logic', writer: 'normal' } };
+  let tree = renderModelDialog(harness);
+  const rows = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-row');
+  const multimodalRadio = findNode(rows[0], (n) => n.p?.role === 'radio' && n.p['data-kind'] === 'multimodal');
+  multimodalRadio.p.onClick();
+  assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'multimodal', writer: 'normal' }, '点选即变');
+  assert.equal(harness.cells[index.presetDirty].value, true);
+  tree = renderModelDialog(harness);
+  const group = findNode(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-row')[0], (n) => n.p?.role === 'radiogroup');
+  assert.deepEqual(group.c.map((b) => b.p['aria-checked']), [false, false, true], '重渲染后 aria-checked 跟随');
+  const box = makeFetchRaw({
+    'modelPool.set': { ok: true, data: { saved: true, updatedAt: 123 } },
+    'allowedModels.set': { ok: true, data: { written: false, message: '宿主 settings 服务不可用（仅本插件存储）' } },
+    'presetTaskMap.set': { ok: true, data: { saved: true, map: { reviewer: 'multimodal', writer: 'normal' } } },
+  });
+  await clickSave(tree, box);
+  assert.deepEqual(box.calls.map((c) => c.method), ['modelPool.set', 'allowedModels.set', 'presetTaskMap.set'], '保存三法并行');
+  assert.deepEqual(box.calls[2].params, { map: { reviewer: 'multimodal', writer: 'normal' } }, 'set 参数形状 { map: { <preset>: kind } }');
+  assert.equal(box.calls[2].init.body, '{"method":"presetTaskMap.set","params":{"map":{"reviewer":"multimodal","writer":"normal"}}}', '线上字节形态');
+  assert.equal(box.calls[2].url, '/api/api-master/api');
+  tree = renderModelDialog(harness);
+  const toast = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'toast');
+  assert.match(texts(toast).join(' '), /Preset 任务类型映射已保存/, 'toast 带映射已保存');
+  assert.equal(harness.cells[index.presetDirty].value, false, '保存成功后 dirty 复位');
+  // 对照：未加载且未改动 → 不发 presetTaskMap.set（避免用空表覆盖服务端映射）
+  const harness2 = createHookHarness();
+  const index2 = modelDialogCells();
+  harness2.cells[index2.open] = { value: true };
+  current = harness2;
+  harness2.beginRender();
+  const tree2 = api.ModelPoolDialog();
+  const box2 = makeFetchRaw({
+    'modelPool.set': { ok: true, data: { saved: true, updatedAt: 1 } },
+    'allowedModels.set': { ok: true, data: { written: true } },
+    'presetTaskMap.set': { ok: true, data: { saved: true, map: {} } },
+  });
+  await clickSave(tree2, box2);
+  assert.equal(box2.calls.map((c) => c.method).join(','), 'modelPool.set,allowedModels.set', '未加载且未改动 → 不发 set');
+  assert.equal(findNode(renderModelDialog(harness2), (n) => n.p?.['data-dsh-model-pool'] === 'toast') !== undefined, true, '模型池保存照常 toast');
+  await new Promise((resolve) => setTimeout(resolve, 7100)); // 等 toast 定时器，避免悬挂
+});
+
+test('Preset 映射节：删除一行后保存，presetTaskMap.set 的 map 不含该键且其余键保留', async () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.presetLoaded] = { value: true };
+  harness.cells[index.presetMap] = { value: { a: 'logic', b: 'normal', c: 'multimodal' } };
+  let tree = renderModelDialog(harness);
+  const rows = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-row');
+  const deleteB = findNode(rows[1], (n) => typeName(n.t) === 'button' && n.p?.['aria-label'] === '删除 b 的映射');
+  assert.ok(deleteB, '第二行（b）的删除按钮');
+  deleteB.p.onClick();
+  assert.deepEqual(harness.cells[index.presetMap].value, { a: 'logic', c: 'multimodal' }, '仅移除 b');
+  assert.equal(harness.cells[index.presetDirty].value, true);
+  tree = renderModelDialog(harness);
+  assert.deepEqual(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-row').map((r) => r.p['data-preset']), ['a', 'c'], '行消失、顺序保持');
+  const box = makeFetchRaw({
+    'modelPool.set': { ok: true, data: { saved: true, updatedAt: 1 } },
+    'allowedModels.set': { ok: true, data: { written: true } },
+    'presetTaskMap.set': { ok: true, data: { saved: true, map: { a: 'logic', c: 'multimodal' } } },
+  });
+  await clickSave(tree, box);
+  const setCall = box.calls.find((c) => c.method === 'presetTaskMap.set');
+  assert.ok(setCall, '保存调用了 presetTaskMap.set');
+  assert.deepEqual(setCall.params, { map: { a: 'logic', c: 'multimodal' } }, '整表写回：不含已删键 b');
+  assert.equal(Object.prototype.hasOwnProperty.call(setCall.params.map, 'b'), false, 'map 不含 b');
+  await new Promise((resolve) => setTimeout(resolve, 7100)); // 等 toast 定时器，避免悬挂
+});
+
+test('Preset 映射节：服务端 presetTaskMap.set 返回 400 → 弹层 role=alert 显示错误（不静默），不报「已保存」', async () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.presetLoaded] = { value: true };
+  harness.cells[index.presetMap] = { value: { reviewer: 'logic' } };
+  const tree = renderModelDialog(harness);
+  const box = makeFetchRaw({
+    'modelPool.set': { ok: true, data: { saved: true, updatedAt: 1 } },
+    'allowedModels.set': { ok: true, data: { written: true } },
+    'presetTaskMap.set': { ok: false, error: 'invalid preset task map: presetTaskMap[reviewer] must be one of logic/normal/multimodal' },
+  });
+  await clickSave(tree, box);
+  assert.equal(box.calls.filter((c) => c.method === 'presetTaskMap.set').length, 1, '确实发了 set');
+  const after = renderModelDialog(harness);
+  const alert = findNode(after, (n) => n.p?.role === 'alert');
+  assert.ok(alert, '弹层内必须有 role=alert 错误提示');
+  const alertText = texts(alert).join(' ');
+  assert.match(alertText, /Preset 任务类型映射未保存/, '点明是映射未保存');
+  assert.match(alertText, /invalid preset task map/, '带服务端错误原文');
+  assert.equal(findNode(after, (n) => n.p?.['data-dsh-model-pool'] === 'toast'), undefined, '不得静默报已保存');
+  assert.equal(harness.cells[index.busy].value, false, 'busy 复位');
+});
+
+test('Preset 映射节：presetTaskMap.get 失败 → 弹层 alert 显示加载错误＋节内「未加载」提示，presetLoaded=false；此时未改动直接保存不发 set', async () => {
+  const harness = createHookHarness();
+  renderModelDialog(harness, { open: true });
+  const box = makeFetchRaw({
+    'modelPool.get': { ok: true, data: { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } } },
+    'allowedModels.get': { ok: true, data: { source: 'none', enabled: false, allowedModels: [] } },
+    'providers.list': { ok: true, data: [] },
+    'presetTaskMap.get': { ok: false, error: 'preset task map store unavailable' },
+    'presets.list': { ok: true, data: { source: 'unavailable', presets: [] } },
+  });
+  await runEffects(harness, box);
+  const index = modelDialogCells();
+  assert.equal(harness.cells[index.presetLoaded].value, false, '加载失败 → presetLoaded=false');
+  assert.deepEqual(harness.cells[index.presetMap].value, {}, '编辑态为空表');
+  let tree = renderModelDialog(harness);
+  const alert = findNode(tree, (n) => n.p?.role === 'alert');
+  assert.match(texts(alert).join(' '), /Preset 任务类型映射加载失败：preset task map store unavailable/, '加载错误不静默');
+  assert.ok(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-unloaded'), '节内「未加载」提示');
+  assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-empty'), undefined, '未加载不冒充空态');
+  const save = makeFetchRaw({
+    'modelPool.set': { ok: true, data: { saved: true, updatedAt: 1 } },
+    'allowedModels.set': { ok: true, data: { written: true } },
+    'presetTaskMap.set': { ok: true, data: { saved: true, map: {} } },
+  });
+  await clickSave(tree, save);
+  assert.equal(save.calls.some((c) => c.method === 'presetTaskMap.set'), false, '加载失败且未改动 → 不发 set（不用空表覆盖服务端）');
+  // 加载失败但用户添加了一行 → 用户意图优先，发 set 且只含用户添加的键
+  harness.cells[index.presetAddName] = { value: 'builder' };
+  tree = renderModelDialog(harness);
+  clickButton(tree, '添加映射');
+  const save2 = makeFetchRaw({
+    'modelPool.set': { ok: true, data: { saved: true, updatedAt: 2 } },
+    'allowedModels.set': { ok: true, data: { written: true } },
+    'presetTaskMap.set': { ok: true, data: { saved: true, map: { builder: 'logic' } } },
+  });
+  await clickSave(renderModelDialog(harness), save2);
+  const setCall = save2.calls.find((c) => c.method === 'presetTaskMap.set');
+  assert.ok(setCall, '改过本节 → 发 set');
+  assert.deepEqual(setCall.params, { map: { builder: 'logic' } });
+  assert.equal(harness.cells[index.presetLoaded].value, true, 'set 成功后视为已加载');
+  await new Promise((resolve) => setTimeout(resolve, 7100)); // 等 toast 定时器，避免悬挂
+});
+
+test('Preset 映射纯函数：addPresetMapping/setPresetMappingKind/removePresetMapping/buildPresetTaskMapPayload/initPresetCandidates 边界', () => {
+  assert.deepEqual(api.PRESET_KIND_LABELS, { logic: '逻辑型', normal: '普通', multimodal: '多模态' });
+  assert.deepEqual(api.addPresetMapping({}, 'x', 'logic'), { ok: true, map: { x: 'logic' } });
+  assert.equal(api.addPresetMapping({}, '', 'logic').ok, false);
+  assert.equal(api.addPresetMapping({}, '   ', 'logic').ok, false, '全空白＝空名');
+  assert.equal(api.addPresetMapping({ x: 'logic' }, ' x ', 'normal').ok, false, 'trim 后重复');
+  assert.equal(api.addPresetMapping({}, 'x', 'bogus').ok, false, '非法类型拒绝');
+  assert.equal(api.addPresetMapping(null, 'x', 'logic').map.x, 'logic', 'null map 视作空表');
+  const base = { a: 'logic', b: 'normal' };
+  assert.equal(api.setPresetMappingKind(base, 'a', 'logic'), base, '值未变原引用');
+  assert.equal(api.setPresetMappingKind(base, 'zzz', 'logic'), base, '不存在的键原引用');
+  assert.equal(api.setPresetMappingKind(base, 'a', 'bogus'), base, '非法类型原引用');
+  assert.deepEqual(api.setPresetMappingKind(base, 'a', 'multimodal'), { a: 'multimodal', b: 'normal' });
+  assert.equal(api.removePresetMapping(base, 'zzz'), base, '删不存在的键原引用');
+  assert.deepEqual(api.removePresetMapping(base, 'a'), { b: 'normal' });
+  assert.deepEqual(api.buildPresetTaskMapPayload({ ' p ': 'logic', '': 'normal', q: 'nope', r: 'multimodal' }), { map: { p: 'logic', r: 'multimodal' } }, 'payload 只含合法键值、键 trim');
+  assert.deepEqual(api.buildPresetTaskMapPayload(null), { map: {} });
+  assert.deepEqual(api.initPresetTaskMap(null), {});
+  assert.deepEqual(api.initPresetTaskMap({ map: { a: 'logic', b: 'x' } }), { a: 'logic' });
+  assert.deepEqual(api.initPresetCandidates({ source: 'host', presets: ['a', ' a ', '', 'b'] }), { source: 'host', list: ['a', 'b'] });
+  assert.deepEqual(api.initPresetCandidates({ source: 'unavailable', presets: [] }), { source: 'unavailable', list: [] });
+  assert.deepEqual(api.initPresetCandidates(null), { source: 'unavailable', list: [] });
+  assert.deepEqual(api.initPresetCandidates({ source: 'host', presets: 'not-array' }), { source: 'unavailable', list: [] }, 'presets 非数组 → 不可用');
 });
