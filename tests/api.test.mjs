@@ -536,3 +536,32 @@ test('normalizeConfig：modelPoolStatePath 默认与自定义归一；DEFAULT_MO
   assert.equal(custom.profileYmlPath, path.resolve('C:/y/cordis.patch.yml'));
   assert.equal(DEFAULT_MODEL_POOL_PATH, path.join(os.homedir(), '.dsh_rule_api_master_model_pools.json'));
 });
+
+/* ---------- ⑨ presets.list（UI 候选下拉数据源；apply 注入的 presetsSource 为 async，见 lib/index.js:575） ---------- */
+
+test('presets.list：presetsSource 为 async（apply 注入形态）→ await 后 source=host，清单 trim/去空/去重；对象行取 id 或 name', async () => {
+  // makeHandler 不透传 presetsSource，这里直接造 handler 以注入 async 源（createApiHandler 参数，apply 侧同形态）
+  const store = createPoolStore({ statePath: path.join(tmpDir(), 'pools2.json') });
+  const gate = createKillswitch({ env: {}, markerPath: path.join(tmpDir(), 'none.marker') });
+  const h = createApiHandler({ store, gate, getService: () => null, presetsSource: async () => [' reviewer ', '', 'builder', { id: 'ptc' }, { name: 'standard' }, 'builder'] });
+  const { status, json } = await call(h, { method: 'presets.list', params: {} });
+  assert.equal(status, 200);
+  assert.equal(json.ok, true, '未 await 时 async 源会拿到 Promise → 恒 unavailable；本断言守住 await');
+  assert.deepEqual(json.data, { source: 'host', presets: ['reviewer', 'builder', 'ptc', 'standard'] }, 'trim、去空、去重；对象行取 id ?? name');
+});
+
+test('presets.list：服务缺席（presetsSource 返回 undefined）或抛错 → source=unavailable，不 500', async () => {
+  const store = createPoolStore({ statePath: path.join(tmpDir(), 'pools3.json') });
+  const gate = createKillswitch({ env: {}, markerPath: path.join(tmpDir(), 'none.marker') });
+  const absent = createApiHandler({ store, gate, getService: () => null, presetsSource: async () => undefined });
+  const r1 = await call(absent, { method: 'presets.list', params: {} });
+  assert.equal(r1.status, 200);
+  assert.deepEqual(r1.json.data, { source: 'unavailable', presets: [] }, '服务缺席 → 前端回落文本输入');
+  const throws = createApiHandler({ store, gate, getService: () => null, presetsSource: async () => { throw new Error('boom'); } });
+  const r2 = await call(throws, { method: 'presets.list', params: {} });
+  assert.equal(r2.status, 200);
+  assert.deepEqual(r2.json.data, { source: 'unavailable', presets: [] }, '源抛错 → 吞成 unavailable，不 500');
+  const none = createApiHandler({ store, gate, getService: () => null });
+  const r3 = await call(none, { method: 'presets.list', params: {} });
+  assert.deepEqual(r3.json.data, { source: 'unavailable', presets: [] }, '未注入源 → unavailable');
+});
