@@ -532,7 +532,7 @@ test('M5 taskPoolCandidates: 按任务池顺序输出、过 apiSwitches；关闭
   const noon = 12 * 60;
   const r = api.taskPoolCandidates(mp, 'normal', noon);
   assert.deepEqual(r.rows, [{ provider: 'alpha', model: 'm1' }], 'gamma 窗外、beta 关闭，只剩 alpha');
-  assert.deepEqual(r.excluded, [{ provider: 'gamma', reason: 'outside-window' }, { provider: 'beta', reason: 'disabled' }], 'excluded 带原因');
+  assert.deepEqual(r.excluded, [{ provider: 'gamma', model: 'g1', source: 'model-pool', reason: 'outside-window' }, { provider: 'beta', model: 'm2', source: 'model-pool', reason: 'disabled' }], 'excluded 带原因（阶段 2：附 model 与 source=model-pool，可直接并入 plan.excludedBySwitch）');
   const night = api.taskPoolCandidates(mp, 'normal', 23 * 60);
   assert.deepEqual(night.rows.map((e) => e.provider), ['gamma', 'alpha'], '顺序＝任务池顺序（gamma 在前）');
   assert.deepEqual(api.taskPoolCandidates(null, 'normal', noon), { rows: [], excluded: [] }, '无模型池 → 空');
@@ -733,6 +733,186 @@ test('M16 旧 env API_MASTER_POOLS_FILE 兼容: 设置后核心不读该文件�
     if (prev === undefined) delete process.env.API_MASTER_POOLS_FILE; else process.env.API_MASTER_POOLS_FILE = prev;
     fs.unlinkSync(legacyFile);
   }
+});
+
+// ===== 阶段 2 第一项：总开关接入候选计算 + excludedBySwitch 可观测性（用户裁决 2026-11-30） =====
+// 口径：总开关只约束自动候选（allowlist/model-current/legacy-state/model-pool）与任务池兜底候选；
+// 手选来源（leader-slot/request-payload）豁免；未纳管 provider 放行（lib/model-pool.mjs:237-238 computeCandidates 同口径）。
+// 旧来源 pool-fallback 已被 model-pool（任务池兜底候选）替代（hook-core.mjs queuePlanOf 头注），S6 按 model-pool 测。
+
+const rtOfSessions = (sessions) => ({ ctx: { get: (n) => (n === 'sessions' ? { list: () => sessions.map((id) => ({ id, header: { id, isSeeded: false } })) } : undefined) } });
+const subCtxOf = (sid, leader, requestApi = { provider: 'zai-coding-cn', model: 'glm-5.3' }) => ({
+  identity: { kind: 'subagent', sessionId: sid }, isMainDialogue: false, requestApi,
+  rt: { ctx: { get: (n) => (n === 'sessions' ? { list: () => [
+    { id: leader, header: { id: leader, isSeeded: false } },
+    { id: sid, header: { id: sid, origin: 'subagent', delegationDepth: 1, parentSession: leader } },
+  ] } : undefined) } },
+});
+
+test('S1 总开关关闭的 provider 从自动候选剔除并进 excludedBySwitch: alpha 关闭 → allowlist 的 alpha 剔除，表内记 {provider:alpha, source:allowlist, reason:disabled}', async () => {
+  await writePool({ 's1-lead': { useSystem: true, configureTeam: false, configureTask: false, apis: [] } }); // useSystem → 会话池不限制，只看开关
+  await writeModelPool(modelPoolOf({ apiSwitches: [{ provider: 'alpha', enabled: false, window: null }, { provider: 'beta', enabled: true, window: null }], pools: { logic: [], normal: [], multimodal: [] } }));
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const plan = h.queuePlanOf(subCtxOf('s1-sub', 's1-lead'));
+  assert.ok(!plan.items.some((it) => it.source === 'allowlist' && it.api.provider === 'alpha'), 'alpha 关闭：自动候选不落');
+  assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist').map((it) => it.api.provider), ['beta'], 'beta 开着照常保留');
+  assert.deepEqual(plan.excludedBySwitch, [{ provider: 'alpha', model: 'm1', source: 'allowlist', reason: 'disabled' }], '被剔除项逐条入表（provider/model/source/reason）');
+});
+
+test('S2 同一 provider 作手选来源时保留（手选优先）: alpha 关闭，但 leader 手选 alpha 与子代理本请求 payload=alpha 都豁免，且不进 excludedBySwitch', async () => {
+  await writePool({ 's2-lead': slotOf({ useSystem: true }) });
+  await writeModelPool(modelPoolOf({ apiSwitches: [{ provider: 'alpha', enabled: false, window: null }], pools: { logic: [], normal: [], multimodal: [] } }));
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  // leader：手选 alpha（request-payload）仍在首位
+  const leadPlan = h.queuePlanOf({ identity: { kind: 'lead', sessionId: 's2-lead' }, isMainDialogue: true, requestApi: { provider: 'alpha', model: 'm1' }, rt: rtOfSessions(['s2-lead']) });
+  assert.equal(leadPlan.items[0]?.api.provider, 'alpha', 'leader 手选 alpha 保留在首位');
+  assert.equal(leadPlan.items[0]?.source, 'request-payload');
+  assert.ok(!leadPlan.excludedBySwitch.some((e) => e.source === 'request-payload'), '手选来源不进 excludedBySwitch');
+  // 子代理：本请求 payload=alpha（request-payload）豁免；allowlist 的 alpha 被剔除并记录。
+  // 注意：上面 leader 建队已把 alpha 写入分槽 mainApis['s2-lead']（writeLeaderMainApi 副作用），子代理会以 leader-slot
+  // 先承接同键 alpha::m1（add 去重按 key），故此处先清槽，单独验证 request-payload 豁免面。
+  h.writeState({ mainApis: {} });
+  const subPlan = h.queuePlanOf(subCtxOf('s2-sub', 's2-lead', { provider: 'alpha', model: 'm1' }));
+  const rp = subPlan.items.filter((it) => it.source === 'request-payload');
+  assert.deepEqual(rp.map((it) => it.api.provider), ['alpha'], '子代理本请求 payload=alpha 豁免保留');
+  assert.deepEqual(subPlan.excludedBySwitch, [{ provider: 'alpha', model: 'm1', source: 'allowlist', reason: 'disabled' }], '同 provider 仅自动来源被记');
+  // 子代理：leader 分槽 alpha（leader-slot）豁免
+  h.writeState({ mainApis: { 's2-lead': { provider: 'alpha', model: 'm1', source: 'test', updatedAt: 1, writerSessionId: 's2-lead' } } });
+  const slotPlan = h.queuePlanOf(subCtxOf('s2-sub', 's2-lead'));
+  assert.equal(slotPlan.items[0]?.source, 'leader-slot');
+  assert.equal(slotPlan.items[0]?.api.provider, 'alpha', 'leader 分槽 alpha（leader-slot）豁免开关');
+  assert.ok(!slotPlan.excludedBySwitch.some((e) => e.source === 'leader-slot'), 'leader-slot 不进 excludedBySwitch');
+});
+
+test('S3 窗外剔除（reason=outside-window）: alpha 时段 09:00-17:00，now=12:00 在窗内落；now=18:00 窗外剔除并记 outside-window', async () => {
+  await writePool({ 's3-lead': slotOf({ useSystem: true }) });
+  await writeModelPool(modelPoolOf({ apiSwitches: [{ provider: 'alpha', enabled: true, window: '09:00-17:00' }], pools: { logic: [], normal: [], multimodal: [] } }));
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const ctx = () => subCtxOf('s3-sub', 's3-lead');
+  try {
+    fixedMinute = 12 * 60;
+    let plan = h.queuePlanOf(ctx());
+    assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist').map((it) => it.api.provider), ['alpha', 'beta'], '12:00 窗内：alpha 落（beta 未纳管放行）');
+    assert.deepEqual(plan.excludedBySwitch, [], '窗内无剔除记录');
+    fixedMinute = 18 * 60;
+    plan = h.queuePlanOf(ctx());
+    assert.ok(!plan.items.some((it) => it.source === 'allowlist' && it.api.provider === 'alpha'), '18:00 窗外：alpha 剔除');
+    assert.deepEqual(plan.excludedBySwitch, [{ provider: 'alpha', model: 'm1', source: 'allowlist', reason: 'outside-window' }], 'reason=outside-window');
+  } finally { fixedMinute = null; }
+});
+
+test('S4 跨零点时段（固定 now）: alpha 22:00-08:00，23:30 与 03:00 在窗内落；12:00 窗外剔除；边界 22:00 落、08:00 不落', async () => {
+  await writePool({ 's4-lead': slotOf({ useSystem: true }) });
+  await writeModelPool(modelPoolOf({ apiSwitches: [{ provider: 'alpha', enabled: true, window: '22:00-08:00' }], pools: { logic: [], normal: [], multimodal: [] } }));
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const ctx = () => subCtxOf('s4-sub', 's4-lead');
+  const alphaIn = (plan) => plan.items.some((it) => it.source === 'allowlist' && it.api.provider === 'alpha');
+  try {
+    for (const [minute, expectIn, label] of [[23 * 60 + 30, true, '23:30 次日前段'], [3 * 60, true, '03:00 次日段'], [22 * 60, true, '22:00 起点含'], [8 * 60, false, '08:00 终点不含'], [12 * 60, false, '12:00 窗外']]) {
+      fixedMinute = minute;
+      const plan = h.queuePlanOf(ctx());
+      assert.equal(alphaIn(plan), expectIn, `${label}（now=${minute}）`);
+      if (!expectIn) assert.deepEqual(plan.excludedBySwitch, [{ provider: 'alpha', model: 'm1', source: 'allowlist', reason: 'outside-window' }], `${label}：记录 outside-window`);
+    }
+  } finally { fixedMinute = null; }
+});
+
+test('S5 未纳管 provider 放行（computeCandidates 同口径）: 开关表无 delta，delta 作 allowlist 与任务池候选均落且不进 excludedBySwitch', async () => {
+  // 口径出处 lib/model-pool.mjs:237-238：sw !== undefined && !isSwitchActive 才剔除——表外 provider 不受约束
+  await writePool({ 's5-lead': slotOf({ useSystem: true }) });
+  await writeModelPool({ apiSwitches: [{ provider: 'alpha', enabled: false, window: null }], pools: { logic: [], normal: [{ provider: 'delta', model: 'd1' }, { provider: 'alpha', model: 'm1' }], multimodal: [] } });
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const plan = h.queuePlanOf({ identity: { kind: 'lead', sessionId: 's5-lead' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: rtOfSessions(['s5-lead']) });
+  assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand', 'delta'], '未纳管 delta 照常作兜底；表内关闭的 alpha 剔除');
+  assert.deepEqual(plan.excludedBySwitch, [{ provider: 'alpha', model: 'm1', source: 'model-pool', reason: 'disabled' }], '只有表内 alpha 被记；delta 不进表');
+  // allowlist 侧同口径：fixture 的 alpha/beta 中 beta 未纳管
+  const subPlan = h.queuePlanOf(subCtxOf('s5-sub', 's5-lead'));
+  assert.deepEqual(subPlan.items.filter((it) => it.source === 'allowlist').map((it) => it.api.provider), ['beta'], 'beta 未纳管 → allowlist 放行');
+  assert.ok(!subPlan.excludedBySwitch.some((e) => e.provider === 'beta'), '未纳管 provider 不进 excludedBySwitch');
+});
+
+test('S6 任务池兜底候选（model-pool，替代旧 pool-fallback）同样被总开关过滤: 任务池 normal=[gamma,beta,alpha]，gamma 窗外、beta 关闭 → 只剩 alpha；剔除项以 source=model-pool 入表', async () => {
+  await writePool({ 's6-lead': slotOf({ useSystem: true }) });
+  await writeModelPool(modelPoolOf({ apiSwitches: [
+    { provider: 'alpha', enabled: true, window: null },
+    { provider: 'beta', enabled: false, window: null },
+    { provider: 'gamma', enabled: true, window: '22:00-08:00' },
+  ], pools: { logic: [], normal: [{ provider: 'gamma', model: 'g1' }, { provider: 'beta', model: 'm2' }, { provider: 'alpha', model: 'm1' }], multimodal: [] } }));
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  try {
+    fixedMinute = 12 * 60;
+    const plan = h.queuePlanOf({ identity: { kind: 'lead', sessionId: 's6-lead' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: rtOfSessions(['s6-lead']) });
+    assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand', 'alpha'], 'gamma 窗外、beta 关闭 → 兜底只剩 alpha');
+    assert.deepEqual(plan.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider), ['alpha']);
+    assert.deepEqual(plan.excludedBySwitch, [
+      { provider: 'gamma', model: 'g1', source: 'model-pool', reason: 'outside-window' },
+      { provider: 'beta', model: 'm2', source: 'model-pool', reason: 'disabled' },
+    ], '任务池内被开关剔除的项按池顺序入表，带 model');
+    // 行为级：队列可用项只剩手选与 alpha
+    const q = h.maintainQueue({ identity: { kind: 'lead', sessionId: 's6-lead' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: rtOfSessions(['s6-lead']) });
+    assert.deepEqual(q.filter((e) => e.available).map((e) => h.keyOf(e)), ['hand::hp', 'alpha::m1'], '队列可用项与计划一致');
+    // 23:00 时 gamma 回到窗内 → 入列
+    fixedMinute = 23 * 60;
+    const night = h.queuePlanOf({ identity: { kind: 'lead', sessionId: 's6-lead' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: rtOfSessions(['s6-lead']) });
+    assert.deepEqual(night.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider), ['gamma', 'alpha'], '23:00 gamma 回窗内');
+    assert.deepEqual(night.excludedBySwitch, [{ provider: 'beta', model: 'm2', source: 'model-pool', reason: 'disabled' }], '只剩 beta 被记');
+  } finally { fixedMinute = null; }
+});
+
+test('S7 非法时段串 → reason=invalid-window（不可用，不放行）: 开关 enabled 但 window="25:00-99:00" 的 epsilon 自动候选剔除并记 invalid-window', async () => {
+  await writePool({ 's7-lead': slotOf({ useSystem: true }) });
+  // 绕过 store 校验直接经 reader 注入非法时段（存储层 set 会拒绝，故用注入通道模拟「校验被绕过」形态）
+  const prev = api.getPoolReader();
+  api.setPoolReader({ ...prev, modelPool: () => ({ apiSwitches: [{ provider: 'alpha', enabled: true, window: '25:00-99:00' }], pools: { logic: [], normal: [{ provider: 'alpha', model: 'm1' }], multimodal: [] } }) });
+  try {
+    h.writeState({ mainApis: {} });
+    h.saveRegistry([]);
+    const plan = h.queuePlanOf(subCtxOf('s7-sub', 's7-lead'));
+    assert.ok(!plan.items.some((it) => it.source === 'allowlist' && it.api.provider === 'alpha'), '非法时段：alpha 自动候选剔除');
+    assert.ok(!plan.items.some((it) => it.source === 'model-pool'), '非法时段：任务池 alpha 亦剔除');
+    assert.deepEqual(plan.excludedBySwitch.filter((e) => e.reason === 'invalid-window').map((e) => e.source), ['model-pool', 'allowlist'], '两路自动候选均记 invalid-window');
+    assert.equal(api.switchVerdictOf(api.switchTableOf({ apiSwitches: [{ provider: 'alpha', enabled: true, window: '25:00-99:00' }] }), 'alpha', 12 * 60).reason, 'invalid-window', 'switchVerdictOf 直接判 invalid-window');
+  } finally { api.setPoolReader(prev); }
+});
+
+test('S8 excludedBySwitch 同键去重与来源不串: 同一 alpha/m1 同时在任务池与 allowlist 被关闭 → 两来源各记一条（来源不同），同来源不重复；手选项不入表', async () => {
+  await writePool({ 's8-lead': slotOf({ useSystem: true }) });
+  await writeModelPool({ apiSwitches: [{ provider: 'alpha', enabled: false, window: null }], pools: { logic: [], normal: [{ provider: 'alpha', model: 'm1' }], multimodal: [] } });
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const plan = h.queuePlanOf(subCtxOf('s8-sub', 's8-lead'));
+  const alphaEntries = plan.excludedBySwitch.filter((e) => e.provider === 'alpha');
+  assert.deepEqual(alphaEntries.map((e) => e.source).sort(), ['allowlist', 'model-pool'], '任务池与 allowlist 两来源各一条');
+  assert.equal(alphaEntries.length, 2, '同 provider+model+source 不重复');
+  assert.ok(!plan.items.some((it) => it.api.provider === 'alpha'), 'alpha 自动候选全剔除');
+  // 手选 leader 分槽 alpha 不入表（已在 S2 覆盖，此处只断言表内无手选来源）
+  assert.ok(plan.excludedBySwitch.every((e) => e.source !== 'request-payload' && e.source !== 'leader-slot'), 'excludedBySwitch 不含手选来源');
+});
+
+test('S9 excludedBySwitch 始终为数组（三个 scope 分支都带该字段）: leader / subagent / direct 口径返回均含数组，无剔除时为空', async () => {
+  await writePool({ 's9-lead': slotOf({ useSystem: true }) });
+  await writeModelPool(modelPoolOf()); // 全开、无时段
+  h.writeState({ mainApis: {} });
+  h.saveRegistry([]);
+  const lead = h.queuePlanOf({ identity: { kind: 'lead', sessionId: 's9-lead' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: rtOfSessions(['s9-lead']) });
+  const sub = h.queuePlanOf(subCtxOf('s9-sub', 's9-lead'));
+  const direct = h.queuePlanOf({ identity: { kind: 'unknown', sessionId: 's9-unk' }, isMainDialogue: false, rt: rtOfSessions(['s9-unk']) });
+  assert.equal(lead.scope, 'leader');
+  assert.equal(sub.scope, 'subagent');
+  assert.equal(direct.scope, 'direct');
+  for (const [name, plan] of [['leader', lead], ['subagent', sub], ['direct', direct]]) {
+    assert.ok(Array.isArray(plan.excludedBySwitch), `${name} 分支 excludedBySwitch 为数组`);
+    assert.deepEqual(plan.excludedBySwitch, [], `${name}：全开无剔除 → 空数组`);
+  }
+  // maintainQueue 消费 plan 不受新字段影响（可用项照旧）
+  const q = h.maintainQueue({ identity: { kind: 'lead', sessionId: 's9-lead' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: rtOfSessions(['s9-lead']) });
+  assert.deepEqual(q.filter((e) => e.available).map((e) => h.keyOf(e)), ['hand::hp', 'alpha::m1', 'beta::m2'], '新字段不破坏建队');
 });
 
 test('清理: 删除临时目录', () => {
