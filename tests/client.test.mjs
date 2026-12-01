@@ -1173,7 +1173,8 @@ test('Preset 映射节：presetTaskMap.get 失败 → 弹层 alert 显示加载�
   });
   await clickSave(tree, save);
   assert.equal(save.calls.some((c) => c.method === 'presetTaskMap.set'), false, '加载失败且未改动 → 不发 set（不用空表覆盖服务端）');
-  // 加载失败但用户添加了一行 → 用户意图优先，发 set 且只含用户添加的键
+  // 加载失败但用户添加了一行 → 拒存映射并明示原因（2026-12-02 语义审查 C#4：此时保存会以「空表＋新增」
+  // 覆盖服务端全量映射），但模型池与普通池照常保存，错误提示讲清出路（重开面板待加载成功后再改映射）。
   harness.cells[index.presetAddName] = { value: 'builder' };
   tree = renderModelDialog(harness);
   clickButton(tree, '添加映射');
@@ -1184,9 +1185,11 @@ test('Preset 映射节：presetTaskMap.get 失败 → 弹层 alert 显示加载�
   });
   await clickSave(renderModelDialog(harness), save2);
   const setCall = save2.calls.find((c) => c.method === 'presetTaskMap.set');
-  assert.ok(setCall, '改过本节 → 发 set');
-  assert.deepEqual(setCall.params, { map: { builder: 'logic' } });
-  assert.equal(harness.cells[index.presetLoaded].value, true, 'set 成功后视为已加载');
+  assert.equal(setCall, undefined, 'get 失败＋用户改过 → 不发 set（拒存映射防覆盖）');
+  assert.ok(save2.calls.some((c) => c.method === 'modelPool.set'), '模型池照常保存');
+  const errNode = findNode(renderModelDialog(harness), (n) => n.p?.role === 'alert' && /覆盖服务端全量映射/.test(texts(n).join('')));
+  assert.ok(errNode, '拒存时有 alert 提示');
+  assert.match(texts(errNode).join(''), /覆盖服务端全量映射/, '提示讲清为什么拒存');
   await new Promise((resolve) => setTimeout(resolve, 7100)); // 等 toast 定时器，避免悬挂
 });
 
