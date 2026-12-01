@@ -179,6 +179,28 @@ test('P9 poolAllowsCandidate: null 集恒放行；leader-slot/request-payload �
   assert.equal(api.isPoolAutoSource('allowlist'), true);
 });
 
+test('P9b 继承链路由级（QA 实测 SG-2 修复，用户裁决 2026-12-02）：任务席未单独配置 → 取团队席有效列，不再直接跳 main', () => {
+  // 判别性池：configureTeam=true（团队席独立且≠主对话）、configureTask=false
+  const pool = { useSystem: false, configureTeam: true, configureTask: false, apis: [
+    { name: 'zai', main: 'zai', team: '', task: '' },
+    { name: 'ustc', main: 'ustc', team: '', task: '' },
+    { name: 'ustc-ping', main: '', team: 'ustc-ping', task: '' },
+  ] };
+  const main = api.sessionAllowSetOf(pool, 'lead');
+  const team = api.sessionAllowSetOf(pool, 'teammate');
+  const task = api.sessionAllowSetOf(pool, 'subagent');
+  assert.deepEqual([...main].sort(), ['ustc', 'zai'], '主对话列＝main');
+  assert.deepEqual([...team].sort(), ['ustc-ping'], '团队席独立＝team 列');
+  assert.deepEqual([...task].sort(), ['ustc-ping'], '任务席未单独配置 → 继承团队席有效列（修复前为跳到 main 得 [ustc,zai]）');
+  // 与 lib/pool.mjs resolveEffectiveApis 同口径
+  assert.deepEqual([...task].sort(), ['ustc-ping']);
+  // 团队席也未单独配置 → 任务席继承到 main
+  const allInherit = { ...pool, configureTeam: false };
+  assert.deepEqual([...api.sessionAllowSetOf(allInherit, 'subagent')].sort(), ['ustc', 'zai'], '团队席也未配置 → 任务席一路继承到 main');
+  // useSystem=true → null（不限制，由全局池兜底＝继承全局普通池）
+  assert.equal(api.sessionAllowSetOf({ ...pool, useSystem: true }, 'subagent'), null, 'useSystem=true → null（继承全局普通池，不限制）');
+});
+
 test('P10 store set 后下一请求生效（原 mtime 缓存失效用例改写为 store 断言）：pool.set 改写 → 下次 resolvePoolAllowSet 读到新值', async () => {
   await writePool({ s1: slotOf({ configureTask: true }) }); // task 列＝beta
   assert.deepEqual([...api.resolvePoolAllowSet('s1', 'subagent')], ['beta']);
