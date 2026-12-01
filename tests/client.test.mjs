@@ -752,7 +752,7 @@ function modelDialogCells() {
     dragFrom: 17, dragOver: 18,
     presetMap: 19, presetLoaded: 20, presetDirty: 21, presetAddName: 22, presetAddKind: 23, presetNotice: 24, presetCandidates: 25,
     activeTab: 26, dirty: 27,
-    // 焦点管理（B 席审查高危 #1/#2 修复）：useRef dialogRef(28)、useRef returnFocus(29)、useEffect 焦点陷阱(30)
+    // 焦点管理（B 席审查高危 #1/#2 修复）：useRef dialogRef(28)、useRef returnFocus(29)；keydown 监听依赖 [open, dirty] 每次重注册
     dialogRef: 28, returnFocus: 29,
   };
 }
@@ -1269,6 +1269,7 @@ test('易用性：改动后底部出现未保存提示；有脏改动时取消�
   harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One' }] };
   harness.cells[index.addProvider] = { value: 'p1' };
   harness.cells[index.addModel] = { value: 'm1' };
+  harness.cells[index.dirty] = { value: false };
   harness.cells[index.dirty] = { value: false };
   let tree = renderModelDialog(harness);
   assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'dirty-hint').p.children, '', '无改动时底部不显示提示');
