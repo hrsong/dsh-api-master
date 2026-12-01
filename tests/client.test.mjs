@@ -153,7 +153,7 @@ test('factory 产出 apply 与可复用的导出面；inject=["slots"]（super-m
   assert.equal(typeof api.addPresetMapping, 'function', 'Preset 映射纯函数导出');
   assert.equal(typeof api.buildPresetTaskMapPayload, 'function');
   assert.equal(api.API_PATH, '/api/api-master/api');
-  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'modelPool.get', 'modelPool.set', 'allowedModels.get', 'allowedModels.set', 'presetTaskMap.get', 'presetTaskMap.set', 'presets.list']);
+  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'pool.list', 'modelPool.get', 'modelPool.set', 'allowedModels.get', 'allowedModels.set', 'presetTaskMap.get', 'presetTaskMap.set', 'presets.list']);
 });
 
 /* ---------- ② 三槽注册＋激活标记 ---------- */
@@ -821,7 +821,7 @@ test('模型池面板：打开时并行拉 modelPool.get＋allowedModels.get＋p
     globalThis.fetch = originalFetch;
   }
   const index = modelDialogCells();
-  assert.deepEqual(fetchBox.calls.map((c) => c.method), ['modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list'], '打开拉五法（Preset 映射两法并行）');
+  assert.deepEqual(fetchBox.calls.map((c) => c.method), ['modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list', 'pool.list'], '打开拉六法（含生效预览用的 pool.list）');
   assert.deepEqual(fetchBox.calls[3].params, {}, 'presetTaskMap.get 无参数');
   assert.deepEqual(harness.cells[index.pools].value.normal, [{ provider: 'pA', model: 'mA' }], 'allowedModels 覆盖普通池');
   assert.equal(harness.cells[index.apiSwitches].value[0].enabled, true);
@@ -987,9 +987,10 @@ test('Preset 映射节：打开弹层拉 presetTaskMap.get＋presets.list 回填
     'providers.list': { ok: true, data: [] },
     'presetTaskMap.get': { ok: true, data: { map: { reviewer: 'logic', ' writer ': 'logic', broken: 'nope', '': 'logic' }, taskKinds: ['logic', 'normal', 'multimodal'] } },
     'presets.list': { ok: true, data: { source: 'host', presets: ['reviewer', 'builder', 'builder', ' '] } },
+    'pool.list': { ok: true, data: [] },
   });
   await runEffects(harness, box);
-  assert.deepEqual(box.calls.map((c) => c.method), ['modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list'], '打开拉五法');
+  assert.deepEqual(box.calls.map((c) => c.method), ['modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list', 'pool.list'], '打开拉六法');
   const index = modelDialogCells();
   assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic', writer: 'logic' }, '回填并归一（键 trim；非法值/空键剔除）');
   assert.equal(harness.cells[index.presetLoaded].value, true);
