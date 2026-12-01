@@ -577,8 +577,8 @@ test('模型池：buildModelPoolPayload 归一时段窗/null 与只保留 provid
     { provider: 'p1', enabled: false, window: '09:00-18:00' },
     { provider: 'p2', enabled: true, window: null },
   ], 'stale 字段剥离、空 provider 过滤');
-  assert.deepEqual(payload.pools.logic, [{ provider: 'p1', model: 'm1' }], '空 provider 行剥离');
-  assert.deepEqual(payload.pools.multimodal, [{ provider: 'p3', model: 'm3' }]);
+  assert.deepEqual(payload.pools.logic, [{ provider: 'p1', model: 'm1', enabled: true }], '空 provider 行剥离；新条目带 enabled 默认 true');
+  assert.deepEqual(payload.pools.multimodal, [{ provider: 'p3', model: 'm3', enabled: true }]);
   assert.deepEqual(payload.pools.normal, []);
 });
 
@@ -603,13 +603,13 @@ test('模型池：addPoolEntry/movePoolEntry/removePoolEntry——追加末尾�
   assert.deepEqual(added.logic, [
     { provider: 'a', model: 'm-a' },
     { provider: 'b', model: 'm-b' },
-    { provider: 'c', model: 'm-c' },
-  ], '追加到列表末尾');
+    { provider: 'c', model: 'm-c', enabled: true },
+  ], '追加到列表末尾（新行默认勾选）');
   assert.equal(api.addPoolEntry(base, 'logic', { provider: 'a', model: 'm-a' }), base, '复合键重复拒绝（宿主 assertAllowedModelRoutes 同口径）');
   const moved = api.movePoolEntry(added, 'logic', 2, -1);
   assert.deepEqual(moved.logic, [
     { provider: 'a', model: 'm-a' },
-    { provider: 'c', model: 'm-c' },
+    { provider: 'c', model: 'm-c', enabled: true },
     { provider: 'b', model: 'm-b' },
   ], '上移后顺序（c 提到 b 前）');
   assert.equal(api.movePoolEntry(moved, 'logic', 0, -1), moved, '越界上移不变');
@@ -618,6 +618,22 @@ test('模型池：addPoolEntry/movePoolEntry/removePoolEntry——追加末尾�
     { provider: 'a', model: 'm-a' },
     { provider: 'b', model: 'm-b' },
   ]);
+});
+
+test('模型池：togglePoolEntry——池页勾选翻转只改该行 enabled，顺序与其余行不动', () => {
+  const base = { logic: [{ provider: 'a', model: 'm-a' }, { provider: 'b', model: 'm-b' }], normal: [], multimodal: [] };
+  const off = api.togglePoolEntry(base, 'logic', 0, false);
+  assert.deepEqual(off.logic, [
+    { provider: 'a', model: 'm-a', enabled: false },
+    { provider: 'b', model: 'm-b' },
+  ], '取消勾选：该行 enabled=false、顺序不变');
+  const back = api.togglePoolEntry(off, 'logic', 0, true);
+  assert.deepEqual(back.logic, [
+    { provider: 'a', model: 'm-a', enabled: true },
+    { provider: 'b', model: 'm-b' },
+  ], '重新勾选：enabled=true');
+  assert.equal(api.togglePoolEntry(base, 'logic', 9, false), base, '越界索引原引用');
+  assert.equal(api.togglePoolEntry(base, 'normal', 0, false), base, '空池原引用');
 });
 
 test('模型池拖动：arrayMove——后移（from<to）元素按目标位插入', () => {
