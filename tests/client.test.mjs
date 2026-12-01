@@ -710,6 +710,11 @@ test('模型池：apiSwitchState 只读徽标四态（on/off/window/unmanaged）
   assert.equal(api.apiSwitchState(rows, 'win', now), 'on');
   assert.equal(api.apiSwitchState([...rows, { provider: 'win2', enabled: true, window: '18:00-20:00' }], 'win2', now), 'window', '时段外显示“非时段”');
   assert.equal(api.apiSwitchState(rows, 'nope', now), 'unmanaged', '未被总开关登记→“未纳管”');
+  // 空表＝全放行（与服务端 computeCandidates 同口径）：一个开关都没登记时所有 provider 视为可用。
+  // 若不这样，预览页会显示「该类任务当前无可用 API」，而真实路由是全放行，两个结论相反。
+  assert.equal(api.apiSwitchState([], 'anything', now), 'on', '空开关表→全部可用');
+  assert.equal(api.apiSwitchState(null, 'anything', now), 'on', '开关表缺席→全部可用');
+  assert.equal(api.apiSwitchState(undefined, 'anything', now), 'on', '开关表 undefined→全部可用');
 });
 
 /** 模型池面板 hook cells 索引（ModelPoolDialog hook 顺序；useLife 先 useState@0 再 useEffect@1，
@@ -1191,4 +1196,38 @@ test('Preset 映射纯函数：addPresetMapping/setPresetMappingKind/removePrese
   assert.deepEqual(api.initPresetCandidates({ source: 'unavailable', presets: [] }), { source: 'unavailable', list: [] });
   assert.deepEqual(api.initPresetCandidates(null), { source: 'unavailable', list: [] });
   assert.deepEqual(api.initPresetCandidates({ source: 'host', presets: 'not-array' }), { source: 'unavailable', list: [] }, 'presets 非数组 → 不可用');
+});
+
+test('生效预览：空开关表→全部可用（与服务端 computeCandidates 同口径）；关闭项与未登记项从预览消失；空池出告警', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.activeTab] = { value: 'preview' };
+  harness.cells[index.pools] = { value: {
+    logic: [{ provider: 'p1', model: 'm1' }, { provider: 'p2', model: 'm2' }],
+    normal: [],
+    multimodal: [{ provider: 'p3', model: 'm3' }],
+  } };
+  // 甲态：空开关表＝全放行（用户一个开关都没登记时，预览必须说可用，不能与真实路由相反）
+  harness.cells[index.apiSwitches] = { value: [] };
+  let tree = renderModelDialog(harness);
+  let cards = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preview-card');
+  assert.deepEqual(cards.map((c) => c.p['data-kind']), ['logic', 'normal', 'multimodal'], '三类各一块');
+  assert.equal(findAll(cards[0], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row').length, 2, '空表→逻辑型两条全可用');
+  const emptyAlert = findNode(cards[1], (n) => n.p?.['data-dsh-model-pool'] === 'preview-empty');
+  assert.ok(emptyAlert, '普通池为空→告警');
+  assert.equal(emptyAlert.p.role, 'alert');
+  assert.match(texts(emptyAlert).join(''), /无可用 API/);
+  assert.equal(findAll(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row').length, 1, '空表→多模态一条可用');
+  // 乙态：表非空且 p2 关闭、p3 未登记 → 逻辑型只剩 p1、多模态归零
+  harness.cells[index.apiSwitches] = { value: [
+    { provider: 'p1', enabled: true, window: null },
+    { provider: 'p2', enabled: false, window: null },
+  ] };
+  tree = renderModelDialog(harness);
+  cards = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preview-card');
+  const logicRows = findAll(cards[0], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row');
+  assert.equal(logicRows.length, 1, '关闭的 p2 从预览消失');
+  assert.match(texts(logicRows[0]).join(' '), /p1/, '保留的可用项是 p1');
+  assert.equal(findAll(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row').length, 0, '表非空时未登记的 p3 不可用');
+  assert.ok(findNode(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-empty'), '多模态归零→告警');
 });
