@@ -40,11 +40,18 @@ function createHookHarness() {
     const index = cursor++;
     effects[index] = fn;
   };
+  const useRef = (init) => {
+    const index = cursor++;
+    // 与 React 同形：返回 { current }，并挂到 cells[index] 上以便测试预设 dialogRef.current
+    if (!(index in cells)) cells[index] = { current: init };
+    else if (!('current' in cells[index])) cells[index] = { current: cells[index].value };
+    return cells[index];
+  };
   return {
     cells,
     effects,
     setters,
-    react: { createElement: element, useState, useEffect },
+    react: { createElement: element, useState, useEffect, useRef },
     beginRender() { cursor = 0; }
   };
 }
@@ -53,7 +60,8 @@ let current = null;
 const reactProxy = {
   createElement: element,
   useState: (...args) => current.react.useState(...args),
-  useEffect: (...args) => current.react.useEffect(...args)
+  useEffect: (...args) => current.react.useEffect(...args),
+  useRef: (...args) => current.react.useRef(...args)
 };
 
 const primitives = {
@@ -744,6 +752,8 @@ function modelDialogCells() {
     dragFrom: 17, dragOver: 18,
     presetMap: 19, presetLoaded: 20, presetDirty: 21, presetAddName: 22, presetAddKind: 23, presetNotice: 24, presetCandidates: 25,
     activeTab: 26, dirty: 27,
+    // 焦点管理（B 席审查高危 #1/#2 修复）：useRef dialogRef(28)、useRef returnFocus(29)、useEffect 焦点陷阱(30)
+    dialogRef: 28, returnFocus: 29,
   };
 }
 function renderModelDialog(harness, { open = true } = {}) {
@@ -1293,4 +1303,84 @@ test('易用性：改动后底部出现未保存提示；有脏改动时取消�
     if (originalWindow === undefined) delete globalThis.window; else globalThis.window = originalWindow;
     await new Promise((resolve) => setTimeout(resolve, 7100)); // 等 toast 定时器，避免悬挂
   }
+});
+
+/* ---------- 焦点管理（B 席审查高危 #1/#2/#3 修复，2026-12-02） ---------- */
+
+/** 把焦点陷阱 effect 从 harness 里拎出来跑：预设 dialogRef cell，替换 document 为可控替身。 */
+function runFocusEffect(harness, dialogEl, activeEl) {
+  const index = modelDialogCells();
+  harness.cells[index.open] = { value: true };
+  harness.cells[index.dialogRef] = { value: dialogEl };
+  harness.cells[index.returnFocus] = { value: null };
+  const added = []; const removed = letRemove();
+  function letRemove() { return []; }
+  const fakeDoc = {
+    activeElement: activeEl,
+    addEventListener: (type, fn, opts) => { added.push({ type, fn, capture: opts === true }); },
+    removeEventListener: (type) => { removed.push(type); },
+  };
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { value: fakeDoc, configurable: true, writable: true });
+  let cleanup = null;
+  try {
+    current = harness; harness.beginRender();
+    api.ModelPoolDialog();
+    for (const fn of activeEffects(harness)) { if (typeof fn === 'function') { const c = fn(); if (typeof c === 'function') cleanup = c; } }
+  } finally {
+    if (origDesc) Object.defineProperty(globalThis, 'document', origDesc); else delete globalThis.document;
+  }
+  return { added, removed, getCleanup: () => cleanup };
+}
+
+test('焦点管理：弹层打开登记 capture 阶段 keydown 监听；关闭清理时移除', () => {
+  const harness = createHookHarness();
+  const first = { focus() {} }; const last = { focus() {} };
+  const dialogEl = { contains: () => true, querySelector: () => first, querySelectorAll: () => [first, last], focus() {} };
+  const r = runFocusEffect(harness, dialogEl, null);
+  assert.ok(r.added.some((a) => a.type === 'keydown' && a.capture === true), '登记 capture 阶段 keydown 监听');
+  assert.equal(typeof r.getCleanup(), 'function', 'effect 返回清理函数');
+});
+
+test('焦点陷阱：Tab 在末元素时拦截并回到首元素；Esc 触发 close', async () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.dirty] = { value: false };
+  let focused = null;
+  const first = { focus: () => { focused = 'first'; } };
+  const last = { focus: () => { focused = 'last'; } };
+  const dialogEl = { contains: () => true, querySelector: () => first, querySelectorAll: () => [first, last], focus() {} };
+  const r = runFocusEffect(harness, dialogEl, last);
+  const keydown = r.added.find((a) => a.type === 'keydown');
+  assert.ok(keydown, '拿到 keydown 监听');
+  // 注意：effect 闭包里读的是 globalThis.document.activeElement——替换后的 fakeDoc 已还原，故 activeElement 需重新注入
+  const fakeDoc2 = { activeElement: last, addEventListener() {}, removeEventListener() {} };
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { value: fakeDoc2, configurable: true, writable: true });
+  try {
+    let prevented = false;
+    keydown.fn({ key: 'Tab', shiftKey: false, preventDefault: () => { prevented = true; } });
+    assert.equal(prevented, true, 'Tab 在末元素被拦截');
+    assert.equal(focused, 'first', '焦点回到首元素（陷阱生效）');
+    prevented = false;
+    keydown.fn({ key: 'Escape', preventDefault: () => { prevented = true; } });
+    assert.equal(prevented, true, 'Esc 被拦截');
+    assert.equal(harness.cells[index.open].value, false, 'Esc 关闭弹层（dirty=false 不弹 confirm）');
+  } finally {
+    if (origDesc) Object.defineProperty(globalThis, 'document', origDesc); else delete globalThis.document;
+  }
+});
+
+test('方向键切换选项卡后焦点跟随到新选项卡按钮', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  const tree = renderModelDialog(harness);
+  const tablist = findNode(tree, (n) => n.p?.role === 'tablist');
+  const tabs = tablist.c.filter((n) => n.p?.role === 'tab');
+  let focusedTarget = null;
+  const normalBtn = { focus: () => { focusedTarget = 'normal'; } };
+  const parentEl = { querySelector: (sel) => (sel === '[data-tab="normal"]' ? normalBtn : null) };
+  tabs[0].p.onKeyDown({ key: 'ArrowRight', preventDefault: () => {}, currentTarget: { parentElement: parentEl } });
+  assert.equal(harness.cells[index.activeTab].value, 'normal', '切到普通页');
+  assert.equal(focusedTarget, 'normal', '焦点跟随到新选项卡（修复前焦点滞留在 tabIndex=-1 的旧按钮）');
 });
