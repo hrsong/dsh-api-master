@@ -1485,6 +1485,31 @@ test('V3 观察流丢弃即关闭（③）: abort 弃置在观察的流时 iter.
   assert.equal(returns2, 1, 'aborted finish 弃置路径同样先关闭在观察流');
 });
 
+test('V3b OOM 修复：确定性失败（429）不再流内重发，立即返回交外层换 API；网络类仍内部重发', async () => {
+  // 2026-12-02 用户令：废除 streamRetries: Infinity——429 以 error finish 提交前到达时，原实现
+  // `retries < Infinity` 恒真→同一 API 无间隔热重发完整请求，宿主事件流每次尝试都追加内存事件（无上限）→OOM。
+  // 现在 confirmSend 内部只对网络类错误内部重发；确定性失败一次都不重发。
+  let sends1 = 0;
+  const rateLimited = async () => ({ [Symbol.asyncIterator]() { return { next: async () => {
+    sends1 += 1;
+    return { done: false, value: { type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT', status: 429, message: 'rate limited' } } } };
+  } }; } });
+  const r1 = await h.confirmSend({ provider: 'oom1', model: 'm' }, rateLimited, 5000, { streamRetries: 5 });
+  assert.equal(r1.ok, false, '确定性失败返回失败');
+  assert.equal(r1.err.code, 'RATE_LIMIT');
+  assert.equal(sends1, 1, `429 不流内重发（实际发送 ${sends1} 次，修复前会无限重发）`);
+  // 对照：网络类错误仍内部重发，≤streamRetries 次
+  let sends2 = 0;
+  const networkFail = async () => ({ [Symbol.asyncIterator]() { return { next: async () => {
+    sends2 += 1;
+    return { done: false, value: { type: 'finish', reason: { kind: 'error', failure: { code: 'ECONNRESET', message: 'socket hang up' } } } };
+  } }; } });
+  const r2 = await h.confirmSend({ provider: 'oom2', model: 'm' }, networkFail, 5000, { streamRetries: 3 });
+  assert.equal(r2.ok, false);
+  assert.equal(r2.err.code, 'ECONNRESET');
+  assert.equal(sends2, 4, `网络类内部重发≤maxRetries：首投＋3 次重发（实际 ${sends2}）`);
+});
+
 test('V4 give-up 出口原语（④）: errorFinishStream 返回单分片原生形状 error finish 流，不 throw', async () => {
   const lastFailure = { code: 'RATE_LIMIT', status: 429, providerRetryAfterMs: 600000, message: 'rate limited' };
   const out1 = [];
