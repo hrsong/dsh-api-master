@@ -727,7 +727,7 @@ function modelDialogCells() {
     addKind: 12, addProvider: 13, addModel: 14, switchProvider: 15, providers: 16,
     dragFrom: 17, dragOver: 18,
     presetMap: 19, presetLoaded: 20, presetDirty: 21, presetAddName: 22, presetAddKind: 23, presetNotice: 24, presetCandidates: 25,
-    activeTab: 26,
+    activeTab: 26, dirty: 27,
   };
 }
 function renderModelDialog(harness, { open = true } = {}) {
@@ -1230,4 +1230,47 @@ test('生效预览：空开关表→全部可用（与服务端 computeCandidate
   assert.match(texts(logicRows[0]).join(' '), /p1/, '保留的可用项是 p1');
   assert.equal(findAll(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row').length, 0, '表非空时未登记的 p3 不可用');
   assert.ok(findNode(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-empty'), '多模态归零→告警');
+});
+
+test('易用性：改动后底部出现未保存提示；有脏改动时取消需确认；保存成功后 dirty 复位', async () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.presetLoaded] = { value: true };
+  harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One' }] };
+  harness.cells[index.addProvider] = { value: 'p1' };
+  harness.cells[index.addModel] = { value: 'm1' };
+  harness.cells[index.dirty] = { value: false };
+  let tree = renderModelDialog(harness);
+  assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'dirty-hint').p.children, '', '无改动时底部不显示提示');
+  const originalWindow = globalThis.window;
+  try {
+    clickButton(tree, '加入列表末尾');
+    assert.equal(harness.cells[index.dirty].value, true, '添加 API 后置脏');
+    tree = renderModelDialog(harness);
+    const hint = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'dirty-hint');
+    assert.equal(hint.p.children, '有未保存的改动', '底部提示可见');
+    assert.equal(hint.p.role, 'status', '提示为 role=status');
+    // 有脏改动时点取消 → 触发确认；用户取消 → 弹层不关
+    globalThis.window = { confirm: () => false };
+    clickButton(tree, '取消');
+    assert.equal(harness.cells[index.open].value, true, '确认被拒 → 不关闭');
+    // 用户确认 → 关闭
+    globalThis.window = { confirm: () => true };
+    clickButton(tree, '取消');
+    assert.equal(harness.cells[index.open].value, false, '确认后关闭');
+    // 保存成功后 dirty 复位
+    harness.cells[index.open] = { value: true };
+    harness.cells[index.dirty] = { value: true };
+    const box = makeFetchRaw({
+      'modelPool.set': { ok: true, data: { saved: true, updatedAt: 1 } },
+      'allowedModels.set': { ok: true, data: { written: true } },
+      'presetTaskMap.set': { ok: true, data: { saved: true, map: {} } },
+    });
+    tree = renderModelDialog(harness);
+    await clickSave(tree, box);
+    assert.equal(harness.cells[index.dirty].value, false, '保存成功后 dirty 复位');
+  } finally {
+    if (originalWindow === undefined) delete globalThis.window; else globalThis.window = originalWindow;
+    await new Promise((resolve) => setTimeout(resolve, 7100)); // 等 toast 定时器，避免悬挂
+  }
 });
