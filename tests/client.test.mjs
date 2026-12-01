@@ -336,8 +336,8 @@ test('面板渲染：portal 到 body 的独立浮层（mask＋dialog）；标题
   assert.equal(mask.p.style.position, 'fixed', '遮罩 fixed 铺满视口');
   assert.ok(dialog, '找不到面板容器');
   assert.match(dialog.p['aria-label'], /本对话 API 权限 …1234/, '标题＝标题＋尾部 4 位');
-  assert.equal(dialog.p.style.width, 'min(560px, 92vw)', '面板定宽（560px 上限）');
-  assert.equal(dialog.p.style.minWidth, '480px', '面板最小宽度 480px');
+  assert.equal(dialog.p.style.width, 'min(720px, 94vw)', '面板定宽（560px 上限）');
+  assert.equal(dialog.p.style.minWidth, '560px', '面板最小宽度 560px（选项卡布局加宽）');
   const closeButton = findNode(tree, (n) => typeName(n.t) === 'button' && n.p?.['aria-label'] === '关闭');
   assert.ok(closeButton, '缺少关闭按钮');
   assert.equal(typeof closeButton.p.onClick, 'function');
@@ -722,6 +722,7 @@ function modelDialogCells() {
     addKind: 12, addProvider: 13, addModel: 14, switchProvider: 15, providers: 16,
     dragFrom: 17, dragOver: 18,
     presetMap: 19, presetLoaded: 20, presetDirty: 21, presetAddName: 22, presetAddKind: 23, presetNotice: 24, presetCandidates: 25,
+    activeTab: 26,
   };
 }
 function renderModelDialog(harness, { open = true } = {}) {
@@ -731,7 +732,7 @@ function renderModelDialog(harness, { open = true } = {}) {
   return api.ModelPoolDialog();
 }
 
-test('模型池面板渲染：portal 独立浮层（mask＋dialog）；标题「模型池设置」；三类任务池节与总开关表齐备', () => {
+test('模型池面板渲染：portal 独立浮层（mask＋dialog）；五选项卡栏；默认逻辑型页含池与添加行；切到总开关页显示开关表与 time input', () => {
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.apiSwitches] = { value: [
@@ -752,15 +753,30 @@ test('模型池面板渲染：portal 独立浮层（mask＋dialog）；标题「
   assert.equal(mask.p.style.position, 'fixed');
   assert.ok(dialog, '找不到面板容器');
   assert.match(dialog.p['aria-label'], /模型池设置/);
-  assert.equal(dialog.p.style.width, 'min(560px, 92vw)', '面板定宽与一阶段一致');
-  const allTexts = texts(tree).join(' ');
-  for (const label of ['API 总开关', '逻辑型任务', '普通任务', '多模态任务', '添加模型']) {
-    assert.match(allTexts, new RegExp(label), `面板应含 ${label}`);
+  assert.equal(dialog.p.style.width, 'min(720px, 94vw)', '面板定宽');
+  const tabTexts = texts(findNode(tree, (n) => n.p?.role === 'tablist')).join(' ');
+  for (const label of ['逻辑型', '普通', '多模态', 'API 总开关', '生效预览']) {
+    assert.match(tabTexts, new RegExp(label), `选项卡栏应含 ${label}`);
   }
-  const rows = types(tree).filter((t) => t === 'input');
+  // 默认逻辑型页：池行（p1 可用）、添加 API 行；不含普通池的 p2
+  const logicTexts = texts(tree).join(' ');
+  assert.match(logicTexts, /逻辑型任务/, '默认页显示逻辑型池');
+  assert.match(logicTexts, /p1 · m1/, '逻辑型池行');
+  assert.match(logicTexts, /可用/, '可用徽标');
+  assert.match(logicTexts, /添加 API/, '添加行');
+  assert.equal(/p2 · m2/.test(logicTexts), false, '默认页不含普通池条目');
+  // 切到普通页：p2 关闭 → 行尾徽标「已关闭」
+  harness.cells[index.activeTab] = { value: 'normal' };
+  const normalTree = renderModelDialog(harness);
+  const normalTexts = texts(normalTree).join(' ');
+  assert.match(normalTexts, /p2 · m2/, '普通页显示 p2');
+  assert.match(normalTexts, /已关闭/, '关闭的 provider 在池行显示「已关闭」徽标（只读展示）');
+  // 切到总开关页：开关行带两个 time input
+  harness.cells[index.activeTab] = { value: 'switches' };
+  const switchTree = renderModelDialog(harness);
+  assert.match(texts(switchTree).join(' '), /API 总开关/);
+  const rows = types(switchTree).filter((t) => t === 'input');
   assert.ok(rows.length >= 2, '总开关行带两个 time input');
-  // 普通池行尾应出现只读徽标（p2 关闭 → “已关闭”）
-  assert.match(allTexts, /已关闭/, '关闭的 provider 在池行显示“已关闭”徽标（只读展示）');
 });
 
 test('模型池面板：打开时并行拉 modelPool.get＋allowedModels.get＋providers.list＋presetTaskMap.get＋presets.list 并初始化编辑态', async () => {
@@ -905,20 +921,28 @@ async function clickSave(tree, box) {
   }
 }
 
-test('Preset 映射节：渲染为弹层第四节（总开关→任务池→添加模型之后）；标题＋语义说明小字；空态；添加行三件齐备', () => {
+test('模型池弹层：五选项卡结构（tablist＋tabpanel）；默认逻辑型页含池/添加/映射三节，不含总开关；映射节标题随选项卡变化', () => {
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.presetLoaded] = { value: true };
   const tree = renderModelDialog(harness);
-  const cards = findAll(tree, (n) => typeof n.p?.['data-dsh-model-pool'] === 'string' && ['switches', 'pools', 'add', 'preset-map'].includes(n.p['data-dsh-model-pool']));
-  assert.deepEqual(cards.map((n) => n.p['data-dsh-model-pool']), ['switches', 'pools', 'add', 'preset-map'], '第四节顺序：位于现有三节之后');
+  const tablist = findNode(tree, (n) => n.p?.role === 'tablist');
+  assert.ok(tablist, '缺选项卡栏（role=tablist）');
+  const tabs = tablist.c.filter((n) => n.p?.role === 'tab');
+  assert.deepEqual(tabs.map((t) => texts(t).join('')), ['逻辑型', '普通', '多模态', 'API 总开关', '生效预览'], '五个选项卡顺序与文案');
+  assert.deepEqual(tabs.map((t) => t.p['aria-selected']), [true, false, false, false, false], '默认选中逻辑型');
+  assert.deepEqual(tabs.map((t) => t.p['data-tab']), ['logic', 'normal', 'multimodal', 'switches', 'preview'], '选项卡 id 顺序');
+  const panel = findNode(tree, (n) => n.p?.role === 'tabpanel');
+  assert.ok(panel, '缺 tabpanel');
+  assert.equal(panel.p['data-tab'], 'logic');
+  const cards = findAll(panel, (n) => typeof n.p?.['data-dsh-model-pool'] === 'string' && ['switches', 'pools', 'add', 'preset-map'].includes(n.p['data-dsh-model-pool']));
+  assert.deepEqual(cards.map((n) => n.p['data-dsh-model-pool']), ['pools', 'add', 'preset-map'], '逻辑型页含池/添加/映射三节，不含总开关');
   const section = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map');
   assert.equal(section.p.style.border, '1px solid rgba(127,127,127,0.28)', '沿用 S.card 内联样式');
   const heading = findNode(section, (n) => typeName(n.t) === 'h3');
-  assert.equal(texts(heading).join(''), 'Preset 任务类型映射', '节标题原文');
+  assert.equal(texts(heading).join(''), '哪些 agent 算逻辑型任务', '映射节标题随选项卡变化');
   const hint = findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-hint');
   assert.ok(hint, '节标题下缺说明文字');
-  assert.equal(texts(hint).join(''), '请求含图片时一律走多模态池；未映射的 preset 按普通任务处理', '语义提示原文');
   assert.equal(hint.p.style.fontSize, '12px', '小字说明');
   assert.ok(findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-empty'), '加载成功且无行 → 空态');
   assert.equal(findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-unloaded'), undefined, '已加载不显示未加载提示');
@@ -927,11 +951,7 @@ test('Preset 映射节：渲染为弹层第四节（总开关→任务池→添�
   assert.equal(input.p.type, 'text');
   assert.equal(input.p['aria-label'], 'agentPreset 名');
   assert.equal(input.p.list, undefined, 'presets.list 不可用时纯文本输入（不挂 datalist）');
-  const kindSelect = findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-add-kind');
-  assert.ok(kindSelect, '缺默认类型下拉');
-  assert.equal(kindSelect.p.value, 'logic', '默认类型＝逻辑型');
-  assert.deepEqual(kindSelect.c.map((o) => o.p.value), ['logic', 'normal', 'multimodal']);
-  assert.deepEqual(kindSelect.c.map((o) => texts(o).join('')), ['逻辑型', '普通', '多模态'], '三选一文案');
+  assert.equal(findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-add-kind'), undefined, '不再有默认类型下拉（类型由当前选项卡决定）');
   const addButton = findNode(section, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '添加映射');
   assert.ok(addButton, '缺「添加映射」按钮');
   assert.equal(addButton.p.disabled, false, '空名不靠禁用拦截，由点击后就地提示拒绝');
@@ -944,13 +964,13 @@ test('Preset 映射节：打开弹层拉 presetTaskMap.get＋presets.list 回填
     'modelPool.get': { ok: true, data: { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } } },
     'allowedModels.get': { ok: true, data: { source: 'none', enabled: false, allowedModels: [] } },
     'providers.list': { ok: true, data: [] },
-    'presetTaskMap.get': { ok: true, data: { map: { reviewer: 'logic', ' writer ': 'multimodal', broken: 'nope', '': 'logic' }, taskKinds: ['logic', 'normal', 'multimodal'] } },
+    'presetTaskMap.get': { ok: true, data: { map: { reviewer: 'logic', ' writer ': 'logic', broken: 'nope', '': 'logic' }, taskKinds: ['logic', 'normal', 'multimodal'] } },
     'presets.list': { ok: true, data: { source: 'host', presets: ['reviewer', 'builder', 'builder', ' '] } },
   });
   await runEffects(harness, box);
   assert.deepEqual(box.calls.map((c) => c.method), ['modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list'], '打开拉五法');
   const index = modelDialogCells();
-  assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic', writer: 'multimodal' }, '回填并归一（键 trim；非法值/空键剔除）');
+  assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic', writer: 'logic' }, '回填并归一（键 trim；非法值/空键剔除）');
   assert.equal(harness.cells[index.presetLoaded].value, true);
   assert.deepEqual(harness.cells[index.presetCandidates].value, { source: 'host', list: ['reviewer', 'builder'] }, '候选 trim/去空/去重');
   const tree = renderModelDialog(harness);
@@ -965,7 +985,7 @@ test('Preset 映射节：打开弹层拉 presetTaskMap.get＋presets.list 回填
     { label: '多模态', checked: false, role: 'radio' },
   ], 'reviewer＝逻辑型：三个带 aria 的按钮，选中者 aria-checked');
   const group2 = findNode(rows[1], (n) => n.p?.role === 'radiogroup');
-  assert.deepEqual(group2.c.map((b) => b.p['aria-checked']), [false, false, true], 'writer＝多模态');
+  assert.deepEqual(group2.c.map((b) => b.p['aria-checked']), [true, false, false], 'writer＝逻辑型');
   assert.ok(findNode(rows[0], (n) => typeName(n.t) === 'button' && n.p?.['aria-label'] === '删除 reviewer 的映射'), '每行带删除按钮（aria-label）');
   const input = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-name-input');
   assert.equal(input.p.list, 'dsh-model-pool-preset-candidates', 'source=host → 输入框挂 datalist（可选可手输）');
@@ -997,12 +1017,11 @@ test('Preset 映射节：添加——空名与重复名被拒并就地 role=aler
   assert.match(texts(notice).join(''), /「reviewer」已在映射中/, '重复名提示');
   assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic' }, '重复拒绝：map 不变');
   assert.equal(harness.cells[index.presetDirty].value, false, '被拒的添加不算改动');
-  // 合法名：trim 后入表，类型取默认下拉
+  // 合法名：trim 后入表，类型取当前选项卡（逻辑型）
   harness.cells[index.presetAddName] = { value: ' builder ' };
-  harness.cells[index.presetAddKind] = { value: 'normal' };
   tree = renderModelDialog(harness);
   clickButton(tree, '添加映射');
-  assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic', builder: 'normal' }, 'trim 后入表');
+  assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic', builder: 'logic' }, 'trim 后入表，类型＝当前选项卡');
   assert.equal(harness.cells[index.presetDirty].value, true, '添加算改动');
   assert.equal(harness.cells[index.presetAddName].value, '', '输入框清空');
   tree = renderModelDialog(harness);
@@ -1014,25 +1033,25 @@ test('Preset 映射节：三选一变更后保存 → 并行调用 presetTaskMap
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.presetLoaded] = { value: true };
-  harness.cells[index.presetMap] = { value: { reviewer: 'logic', writer: 'normal' } };
+  harness.cells[index.presetMap] = { value: { reviewer: 'logic', writer: 'logic' } };
   let tree = renderModelDialog(harness);
   const rows = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-row');
-  const multimodalRadio = findNode(rows[0], (n) => n.p?.role === 'radio' && n.p['data-kind'] === 'multimodal');
+  const multimodalRadio = findNode(rows[1], (n) => n.p?.role === 'radio' && n.p['data-kind'] === 'multimodal');
   multimodalRadio.p.onClick();
-  assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'multimodal', writer: 'normal' }, '点选即变');
+  assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic', writer: 'multimodal' }, '点选即变');
   assert.equal(harness.cells[index.presetDirty].value, true);
   tree = renderModelDialog(harness);
   const group = findNode(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-row')[0], (n) => n.p?.role === 'radiogroup');
-  assert.deepEqual(group.c.map((b) => b.p['aria-checked']), [false, false, true], '重渲染后 aria-checked 跟随');
+  assert.deepEqual(group.c.map((b) => b.p['aria-checked']), [true, false, false], '改到别的类型后离开当前选项卡；reviewer 仍在逻辑型');
   const box = makeFetchRaw({
     'modelPool.set': { ok: true, data: { saved: true, updatedAt: 123 } },
     'allowedModels.set': { ok: true, data: { written: false, message: '宿主 settings 服务不可用（仅本插件存储）' } },
-    'presetTaskMap.set': { ok: true, data: { saved: true, map: { reviewer: 'multimodal', writer: 'normal' } } },
+    'presetTaskMap.set': { ok: true, data: { saved: true, map: { reviewer: 'logic', writer: 'multimodal' } } },
   });
   await clickSave(tree, box);
   assert.deepEqual(box.calls.map((c) => c.method), ['modelPool.set', 'allowedModels.set', 'presetTaskMap.set'], '保存三法并行');
-  assert.deepEqual(box.calls[2].params, { map: { reviewer: 'multimodal', writer: 'normal' } }, 'set 参数形状 { map: { <preset>: kind } }');
-  assert.equal(box.calls[2].init.body, '{"method":"presetTaskMap.set","params":{"map":{"reviewer":"multimodal","writer":"normal"}}}', '线上字节形态');
+  assert.deepEqual(box.calls[2].params, { map: { reviewer: 'logic', writer: 'multimodal' } }, 'set 参数形状 { map: { <preset>: kind } }');
+  assert.equal(box.calls[2].init.body, '{"method":"presetTaskMap.set","params":{"map":{"reviewer":"logic","writer":"multimodal"}}}', '线上字节形态');
   assert.equal(box.calls[2].url, '/api/api-master/api');
   tree = renderModelDialog(harness);
   const toast = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'toast');
@@ -1060,25 +1079,25 @@ test('Preset 映射节：删除一行后保存，presetTaskMap.set 的 map 不�
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.presetLoaded] = { value: true };
-  harness.cells[index.presetMap] = { value: { a: 'logic', b: 'normal', c: 'multimodal' } };
+  harness.cells[index.presetMap] = { value: { a: 'logic', b: 'logic', c: 'logic' } };
   let tree = renderModelDialog(harness);
   const rows = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-row');
   const deleteB = findNode(rows[1], (n) => typeName(n.t) === 'button' && n.p?.['aria-label'] === '删除 b 的映射');
   assert.ok(deleteB, '第二行（b）的删除按钮');
   deleteB.p.onClick();
-  assert.deepEqual(harness.cells[index.presetMap].value, { a: 'logic', c: 'multimodal' }, '仅移除 b');
+  assert.deepEqual(harness.cells[index.presetMap].value, { a: 'logic', c: 'logic' }, '仅移除 b');
   assert.equal(harness.cells[index.presetDirty].value, true);
   tree = renderModelDialog(harness);
   assert.deepEqual(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-row').map((r) => r.p['data-preset']), ['a', 'c'], '行消失、顺序保持');
   const box = makeFetchRaw({
     'modelPool.set': { ok: true, data: { saved: true, updatedAt: 1 } },
     'allowedModels.set': { ok: true, data: { written: true } },
-    'presetTaskMap.set': { ok: true, data: { saved: true, map: { a: 'logic', c: 'multimodal' } } },
+    'presetTaskMap.set': { ok: true, data: { saved: true, map: { a: 'logic', c: 'logic' } } },
   });
   await clickSave(tree, box);
   const setCall = box.calls.find((c) => c.method === 'presetTaskMap.set');
   assert.ok(setCall, '保存调用了 presetTaskMap.set');
-  assert.deepEqual(setCall.params, { map: { a: 'logic', c: 'multimodal' } }, '整表写回：不含已删键 b');
+  assert.deepEqual(setCall.params, { map: { a: 'logic', c: 'logic' } }, '整表写回：不含已删键 b');
   assert.equal(Object.prototype.hasOwnProperty.call(setCall.params.map, 'b'), false, 'map 不含 b');
   await new Promise((resolve) => setTimeout(resolve, 7100)); // 等 toast 定时器，避免悬挂
 });
