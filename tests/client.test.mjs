@@ -330,7 +330,8 @@ function renderDialogOnce(harness, sessionId = 'session-abcd1234', { open = true
 /** 把面板 state 直接摆到「已解锁＋两行数据」形态（cells 索引见组件 hook 序）。 */
 function dialogCells(harness) {
   return {
-    life: 0, open: 2, loading: 3, error: 4, useSystem: 5, configureTeam: 6, configureTask: 7, rows: 8, busy: 9, toast: 10
+    life: 0, open: 2, loading: 3, error: 4, useSystem: 5, configureTeam: 6, configureTask: 7, rows: 8, busy: 9, toast: 10,
+    globalNormal: 11
   };
 }
 
@@ -354,8 +355,7 @@ test('面板渲染：portal 到 body 的独立浮层（mask＋dialog）；标题
   assert.equal(useSystemSwitch.p.checked, true, '默认勾选');
   const body = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'body');
   assert.ok(body, '找不到面板主体容器');
-  assert.equal(body.p.style.opacity, '0.45', '勾选系统值时下方灰显');
-  assert.equal(body.p.style.pointerEvents, 'none', '灰显禁用点击');
+  assert.equal(body.p.style, undefined, '继承态（useSystem=true）下不再灰显整表：三列勾选可见为继承结果（用户裁决 2026-12-02）');  assert.equal(body.p.style?.pointerEvents, undefined, '继承态不禁用点击：改任一列即脱离继承');
 });
 
 test('面板渲染：两个选项行（团队席/任务席 单独配置，默认不勾）＋表头三列＋行高 32px', () => {
@@ -455,7 +455,7 @@ test('打开面板：surface.setOpen(true) → portal 浮层出现；拉取 effe
   } finally {
     globalThis.fetch = originalFetch;
   }
-  assert.deepEqual(fetchBox.calls.map((c) => c.method), ['pool.get', 'providers.list'], '面板打开拉两法');
+  assert.deepEqual(fetchBox.calls.map((c) => c.method), ['pool.get', 'providers.list', 'modelPool.get'], '面板打开拉三法（含全局普通池供继承链镜像）');
   assert.equal(fetchBox.calls[0].init.body, '{"method":"pool.get","params":{"sessionId":"session-abcd1234"}}');
   const loaded = renderDialogOnce(harness, 'session-abcd1234');
   const p1Main = findNode(loaded, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 主对话');
@@ -536,7 +536,7 @@ test('重置为默认：调 pool.clear，成功后编辑态回默认且徽标熄
   const after = renderDialogOnce(harness);
   assert.equal(harness.cells[index.useSystem].value, true, '重置后回默认勾选系统值');
   const body = findNode(after, (n) => n.p?.['data-dsh-api-master'] === 'body');
-  assert.equal(body.p.style.opacity, '0.45', '重置后下方重新灰显');
+  assert.equal(body.p.style, undefined, '重置后回继承态：不再灰显整表，三列勾选为继承结果（用户裁决 2026-12-02）');
   assert.equal(surface.badge, false, '徽标熄灭');
 });
 
@@ -1388,4 +1388,75 @@ test('方向键切换选项卡后焦点跟随到新选项卡按钮', () => {
   tabs[0].p.onKeyDown({ key: 'ArrowRight', preventDefault: () => {}, currentTarget: { parentElement: parentEl } });
   assert.equal(harness.cells[index.activeTab].value, 'normal', '切到普通页');
   assert.equal(focusedTarget, 'normal', '焦点跟随到新选项卡（修复前焦点滞留在 tabIndex=-1 的旧按钮）');
+});
+
+/* ---------- 会话池继承链（用户裁决 2026-12-02：全局普通池 → 主对话 → 团队席 → 任务席） ---------- */
+
+test('继承链：useSystem=true 时主对话列勾选镜像全局普通池；团队席镜像主对话；任务席镜像团队席', () => {
+  const harness = createHookHarness();
+  const index = dialogCells(harness);
+  harness.cells[index.useSystem] = { value: true };
+  harness.cells[index.configureTeam] = { value: false };
+  harness.cells[index.configureTask] = { value: false };
+  harness.cells[index.rows] = { value: [
+    { name: 'a', label: 'A', main: false, team: false, task: false, stale: false },
+    { name: 'b', label: 'B', main: true, team: false, task: false, stale: false },
+  ] };
+  harness.cells[index.globalNormal] = { value: ['a'] }; // 全局普通池只含 a
+  const tree = renderDialogOnce(harness, 'session-abcd1234');
+  const body = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'body');
+  const checks = findAll(body, (n) => typeName(n.t) === 'Checkbox' && typeof n.p?.title === 'string' && n.p.title !== '');
+  // 每行 3 个勾选框，顺序 main/team/task
+  assert.deepEqual(checks.slice(0, 3).map((c) => c.p.checked), [true, true, true], 'a 在全局普通池：三列全勾（继承链逐级传递）');
+  assert.deepEqual(checks.slice(3, 6).map((c) => c.p.checked), [false, false, false], 'b 不在全局普通池：主对话不勾，团队/任务席跟着不勾（忽略行内残留的 main=true）');
+  assert.match(checks[0].p.title, /继承全局普通池/, '主对话勾选框 title 标注继承来源');
+});
+
+test('继承链：configureTeam=true 时团队席取行内值（不再镜像主对话）；任务席仍继承团队席有效值', () => {
+  const harness = createHookHarness();
+  const index = dialogCells(harness);
+  harness.cells[index.useSystem] = { value: false };
+  harness.cells[index.configureTeam] = { value: true };
+  harness.cells[index.configureTask] = { value: false };
+  harness.cells[index.rows] = { value: [
+    { name: 'a', label: 'A', main: true, team: false, task: false, stale: false },
+    { name: 'b', label: 'B', main: false, team: true, task: false, stale: false },
+  ] };
+  const tree = renderDialogOnce(harness, 'session-abcd1234');
+  const body = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'body');
+  const checks = findAll(body, (n) => typeName(n.t) === 'Checkbox' && typeof n.p?.title === 'string' && n.p.title !== '');
+  assert.deepEqual(checks.slice(0, 3).map((c) => c.p.checked), [true, false, false], 'a：主对话勾、团队席独立不勾、任务席继承团队席也不勾');
+  assert.deepEqual(checks.slice(3, 6).map((c) => c.p.checked), [false, true, true], 'b：主对话不勾、团队席独立勾、任务席继承团队席也勾');
+});
+
+test('继承链：继承态下改任意列 → 镜像态先固化再解锁 useSystem', () => {
+  const harness = createHookHarness();
+  const index = dialogCells(harness);
+  harness.cells[index.useSystem] = { value: true };
+  harness.cells[index.configureTeam] = { value: false };
+  harness.cells[index.configureTask] = { value: false };
+  harness.cells[index.rows] = { value: [
+    { name: 'a', label: 'A', main: false, team: false, task: false, stale: false },
+    { name: 'b', label: 'B', main: false, team: false, task: false, stale: false },
+  ] };
+  harness.cells[index.globalNormal] = { value: ['a'] };
+  const tree = renderDialogOnce(harness, 'session-abcd1234');
+  const body = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'body');
+  const checks = findAll(body, (n) => typeName(n.t) === 'Checkbox' && typeof n.p?.title === 'string' && n.p.title !== '');
+  // 改 b 的任务席（第 6 个勾选框，index 5）
+  checks[5].p.onChange(true);
+  const rows = harness.cells[index.rows].value;
+  assert.equal(harness.cells[index.useSystem].value, false, '改动后 useSystem 解锁');
+  assert.deepEqual(rows[0], { name: 'a', label: 'A', main: true, team: true, task: true, stale: false }, 'a：镜像态固化（原来三列全继承）');
+  assert.deepEqual(rows[1], { name: 'b', label: 'B', main: false, team: false, task: true, stale: false }, 'b：镜像态固化后再改任务席');
+});
+
+test('服务端 resolveEffectiveApis 继承链：任务席默认继承团队席（团队席未单独配置时再继承主对话）', async () => {
+  const pool = await import('../lib/pool.mjs');
+  const base = { useSystem: false, configureTeam: false, configureTask: false, apis: [{ name: 'a', main: 'a', team: '', task: '' }] };
+  assert.deepEqual(pool.resolveEffectiveApis(base), { main: [{ name: 'a', value: 'a' }], team: [{ name: 'a', value: 'a' }], task: [{ name: 'a', value: 'a' }] }, '全继承：三列都来自 main');
+  const teamOnly = { ...base, configureTeam: true, apis: [{ name: 'a', main: 'a', team: '', task: '' }] };
+  assert.deepEqual(pool.resolveEffectiveApis(teamOnly), { main: [{ name: 'a', value: 'a' }], team: [{ name: 'a', value: '' }], task: [{ name: 'a', value: '' }] }, '团队席独立为空 → 任务席继承团队席（空），不再跳到 main');
+  const taskOnly = { ...base, configureTask: true, apis: [{ name: 'a', main: 'a', team: '', task: '' }] };
+  assert.deepEqual(pool.resolveEffectiveApis(taskOnly), { main: [{ name: 'a', value: 'a' }], team: [{ name: 'a', value: 'a' }], task: [{ name: 'a', value: '' }] }, '任务席独立为空 → 团队席仍继承 main');
 });
