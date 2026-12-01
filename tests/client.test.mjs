@@ -981,14 +981,16 @@ test('模型池弹层：五选项卡结构（tablist＋tabpanel）；默认逻�
   assert.ok(input, '缺 preset 名输入框');
   assert.equal(input.p.type, 'text');
   assert.equal(input.p['aria-label'], 'agentPreset 名');
-  assert.equal(input.p.list, undefined, 'presets.list 不可用时纯文本输入（不挂 datalist）');
+  const pickerOff = findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-picker');
+  assert.match(texts(pickerOff).join(''), /宿主未提供候选列表/, 'presets.list 不可用时下拉只含提示项');
+  assert.equal(pickerOff.c.filter((n) => typeName(n.t) === 'option').length, 1, '无候选时只有占位项');
   assert.equal(findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-add-kind'), undefined, '不再有默认类型下拉（类型由当前选项卡决定）');
   const addButton = findNode(section, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '添加映射');
   assert.ok(addButton, '缺「添加映射」按钮');
   assert.equal(addButton.p.disabled, false, '空名不靠禁用拦截，由点击后就地提示拒绝');
 });
 
-test('Preset 映射节：打开弹层拉 presetTaskMap.get＋presets.list 回填各行；三选一 aria-checked 反映类型；候选挂 datalist 只列未映射者', async () => {
+test('Preset 映射节：打开弹层拉 presetTaskMap.get＋presets.list 回填各行；三选一 aria-checked 反映类型；候选下拉列全部已注册 preset 并标注已映射', async () => {
   const harness = createHookHarness();
   renderModelDialog(harness, { open: true });
   const box = makeFetchRaw({
@@ -1020,10 +1022,12 @@ test('Preset 映射节：打开弹层拉 presetTaskMap.get＋presets.list 回填
   assert.deepEqual(group2.c.map((b) => b.p['aria-checked']), [true, false, false], 'writer＝逻辑型');
   assert.ok(findNode(rows[0], (n) => typeName(n.t) === 'button' && n.p?.['aria-label'] === '删除 reviewer 的映射'), '每行带删除按钮（aria-label）');
   const input = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-name-input');
-  assert.equal(input.p.list, 'dsh-model-pool-preset-candidates', 'source=host → 输入框挂 datalist（可选可手输）');
-  const datalist = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-candidates');
-  assert.deepEqual(datalist.c.map((o) => o.p.value), ['builder'], '候选只列尚未映射的 preset');
-  assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-empty'), undefined, '有行时不显示空态');
+  const picker = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-picker');
+  assert.ok(picker, 'source=host → 有候选下拉');
+  const opts = picker.c.filter((n) => typeName(n.t) === 'option');
+  assert.deepEqual(opts.map((o) => o.p.value), ['', 'reviewer', 'builder'], '候选列全部已注册 preset（含已映射的，首项为占位）');
+  assert.deepEqual(opts.slice(1).map((o) => o.p.disabled === true), [true, false], '已映射的 reviewer 禁选、未映射的 builder 可选');
+  assert.match(texts(opts[1]).join(''), /reviewer（已归逻辑型）/, '已映射项标注归属类型');
 });
 
 test('Preset 映射节：添加——空名与重复名被拒并就地 role=alert 提示（map 不变、不算改动）；合法名 trim 后入表、提示与输入清空', () => {
