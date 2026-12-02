@@ -570,6 +570,31 @@ test('M4 switchVerdictOf/switchAllowsCandidate: 表内关闭 → disabled；时�
   assert.equal(api.isManualSource('allowlist'), false);
 });
 
+test('M4b switchVerdictOf（disabledWindows 口径，用户裁决 2026-12-02 多禁用段）: 落在任一禁用段 → outside-window；跨零点段两侧禁用；24:00 终点；非法段 → invalid-window；与旧 window 数据同口径', () => {
+  const table = api.switchTableOf({ apiSwitches: [
+    { provider: 'night', enabled: true, disabledWindows: ['22:00-06:00'] },
+    { provider: 'lunch', enabled: true, disabledWindows: ['12:00-13:00', '18:00-19:00'] },
+    { provider: 'till', enabled: true, disabledWindows: ['22:00-24:00'] },
+    { provider: 'none', enabled: true, disabledWindows: [] },
+    { provider: 'legacy', enabled: true, window: '09:00-17:00' },
+    { provider: 'broken', enabled: true, disabledWindows: ['02:00-02:00'] },
+  ] });
+  const m = (h, mm = 0) => h * 60 + mm;
+  assert.deepEqual(api.switchVerdictOf(table, 'night', m(12)), { allowed: true, reason: 'on' }, 'night 12:00 段外可用');
+  assert.deepEqual(api.switchVerdictOf(table, 'night', m(23)), { allowed: false, reason: 'outside-window' }, 'night 23:00 跨零点段禁用');
+  assert.deepEqual(api.switchVerdictOf(table, 'night', m(3)), { allowed: false, reason: 'outside-window' }, 'night 03:00 次日段禁用');
+  assert.deepEqual(api.switchVerdictOf(table, 'lunch', m(12, 30)), { allowed: false, reason: 'outside-window' }, '多段：午段禁用');
+  assert.deepEqual(api.switchVerdictOf(table, 'lunch', m(18, 30)), { allowed: false, reason: 'outside-window' }, '多段：晚段禁用');
+  assert.deepEqual(api.switchVerdictOf(table, 'lunch', m(15)), { allowed: true, reason: 'on' }, '多段：段间可用');
+  assert.deepEqual(api.switchVerdictOf(table, 'till', m(23, 30)), { allowed: false, reason: 'outside-window' }, '22:00-24:00：23:30 禁用');
+  assert.deepEqual(api.switchVerdictOf(table, 'till', m(12)), { allowed: true, reason: 'on' }, '22:00-24:00：12:00 可用');
+  assert.deepEqual(api.switchVerdictOf(table, 'none', m(12)), { allowed: true, reason: 'on' }, '空数组＝全天可用');
+  assert.deepEqual(api.switchVerdictOf(table, 'legacy', m(10)), { allowed: true, reason: 'on' }, '旧 window 09-17：10:00 窗内');
+  assert.deepEqual(api.switchVerdictOf(table, 'legacy', m(18)), { allowed: false, reason: 'outside-window' }, '旧 window 09-17：18:00 窗外（补集段 17:00-09:00 命中）');
+  assert.deepEqual(api.switchVerdictOf(table, 'broken', m(12)), { allowed: false, reason: 'invalid-window' }, '零长段非法 → invalid-window（不可用，不放行）');
+  assert.deepEqual(api.switchVerdictOf(table, 'off-missing', m(12)), { allowed: false, reason: 'unmanaged' }, '表外未登记 → unmanaged');
+});
+
 test('M5 taskPoolCandidates: 按任务池顺序输出、过 apiSwitches；关闭/窗外/未登记进 excluded 并带 reason；非法行跳过', () => {
   const mp = modelPoolOf({ apiSwitches: [
     { provider: 'alpha', enabled: true, window: null },

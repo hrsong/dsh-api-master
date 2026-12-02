@@ -549,7 +549,7 @@ test('模型池：initModelPoolState——无存储无 allowed → 空默认；�
   assert.equal(empty.allowedSource, 'none');
 
   const stored = {
-    apiSwitches: [{ provider: 'p1', enabled: false, window: '09:00-18:00' }],
+    apiSwitches: [{ provider: 'p1', enabled: false, window: '09:00-18:00' }, { provider: 'p3', enabled: true, disabledWindows: ['02:00-06:00', '05:00-07:00'] }],
     pools: { logic: [{ provider: 'p1', model: 'm1' }], normal: [{ provider: 'p2', model: 'm2' }], multimodal: [] },
     updatedAt: 1,
   };
@@ -560,6 +560,9 @@ test('模型池：initModelPoolState——无存储无 allowed → 空默认；�
   assert.equal(settings.allowedRevision, 7);
   assert.match(settings.syncHint, /已与宿主/);
   assert.equal(settings.apiSwitches[0].stale, false, 'p1 在 providers 清单 → 非 stale');
+  // 时段：旧字段 window（可用 09-18）→ 编辑态禁用段补集 18:00-09:00；新字段 disabledWindows 重叠段合并 02:00-07:00
+  assert.deepEqual(settings.apiSwitches[0].disabledWindows, [{ start: 1080, end: 540 }], '旧 window 兼容读：补集一段（跨零点）');
+  assert.deepEqual(settings.apiSwitches[1].disabledWindows, [{ start: 120, end: 420 }], 'disabledWindows 归一：重叠合并');
   // allowed source='none'（宿主未登记）→ 用本地普通池
   const none = api.initModelPoolState(stored, { source: 'none', enabled: false, allowedModels: [] }, []);
   assert.deepEqual(none.pools.normal, [{ provider: 'p2', model: 'm2' }]);
@@ -568,12 +571,12 @@ test('模型池：initModelPoolState——无存储无 allowed → 空默认；�
   assert.equal(stale.apiSwitches[0].stale, true);
 });
 
-test('模型池：buildModelPoolPayload 归一时段窗/null 与只保留 provider/model；apiSwitches 过滤空 provider', () => {
+test('模型池：buildModelPoolPayload——disabledWindows 段对象归一后格式化成串（合并/排序）、剥离 stale、不再写 window；池只保留 provider/model', () => {
   const payload = api.buildModelPoolPayload({
     apiSwitches: [
-      { provider: 'p1', enabled: false, window: '09:00-18:00', stale: true },
-      { provider: 'p2', enabled: true, window: null, stale: false },
-      { provider: '', enabled: true, window: null },
+      { provider: 'p1', enabled: false, disabledWindows: [{ start: 720, end: 780 }, { start: 780, end: 840 }, { start: 1320, end: 1440 }, { start: 0, end: 120 }], stale: true },
+      { provider: 'p2', enabled: true, disabledWindows: [], stale: false },
+      { provider: '', enabled: true, disabledWindows: [] },
     ],
     pools: {
       logic: [{ provider: 'p1', model: 'm1' }, { provider: '', model: 'x' }],
@@ -582,30 +585,34 @@ test('模型池：buildModelPoolPayload 归一时段窗/null 与只保留 provid
     },
   });
   assert.deepEqual(payload.apiSwitches, [
-    { provider: 'p1', enabled: false, window: '09:00-18:00' },
-    { provider: 'p2', enabled: true, window: null },
-  ], 'stale 字段剥离、空 provider 过滤');
+    { provider: 'p1', enabled: false, disabledWindows: ['12:00-14:00', '22:00-02:00'] },
+    { provider: 'p2', enabled: true, disabledWindows: [] },
+  ], 'stale 字段剥离、空 provider 过滤；相邻段合并、跨零点接回一段、按起点排序');
+  assert.deepEqual(Object.keys(payload.apiSwitches[0]).includes('window'), false, '不再写旧字段 window');
   assert.deepEqual(payload.pools.logic, [{ provider: 'p1', model: 'm1', enabled: true }], '空 provider 行剥离；新条目带 enabled 默认 true');
   assert.deepEqual(payload.pools.multimodal, [{ provider: 'p3', model: 'm3', enabled: true }]);
   assert.deepEqual(payload.pools.normal, []);
 });
 
-test('模型池：toggleApiSwitch/setApiWindow/addApiSwitch——勾选翻转、留空＝全天、provider 去重', () => {
-  let rows = [{ provider: 'p1', enabled: true, window: null }, { provider: 'p2', enabled: false, window: '08:00-20:00' }];
+test('模型池：toggleApiSwitch/setDisabledWindows/setApiSwitchChecked/addApiSwitch——翻转、写段、不在表勾选即追加、取消不追加、provider 去重', () => {
+  let rows = [{ provider: 'p1', enabled: true, disabledWindows: [] }, { provider: 'p2', enabled: false, disabledWindows: [{ start: 120, end: 360 }] }];
   rows = api.toggleApiSwitch(rows, 'p1', false);
   assert.equal(rows[0].enabled, false, '勾选翻转生效');
-  rows = api.setApiWindow(rows, 'p2', '09:00', '18:00');
-  assert.equal(rows[1].window, '09:00-18:00', '时段窗拼接');
-  rows = api.setApiWindow(rows, 'p2', '', '18:00');
-  assert.equal(rows[1].window, null, '任一留空（time input 为空）＝全天');
-  const added = api.addApiSwitch(rows, 'p1');
-  assert.equal(added.length, 2, '已存在 provider 去重（唯一权威）');
-  const added2 = api.addApiSwitch(rows, 'p3');
-  assert.equal(added2.length, 3);
-  assert.deepEqual(added2[2], { provider: 'p3', enabled: true, window: null }, '新增默认启用');
+  rows = api.setDisabledWindows(rows, 'p2', [{ start: 1320, end: 480 }]);
+  assert.deepEqual(rows[1].disabledWindows, [{ start: 1320, end: 480 }], '禁用段整组写入（编辑态不归一）');
+  assert.equal(api.setDisabledWindows(rows, 'nope', []), rows, 'provider 不在表 → 原引用');
+  // 总开关勾选：不在表 → 追加 {enabled:true, disabledWindows:[]}；在表 → 翻转；不在表且取消 → 原引用
+  const added = api.setApiSwitchChecked(rows, 'p3', true);
+  assert.deepEqual(added[2], { provider: 'p3', enabled: true, disabledWindows: [] }, '不在表勾选 → 追加默认启用、无禁用段');
+  assert.equal(api.setApiSwitchChecked(rows, 'p3', false), rows, '不在表取消 → 原引用');
+  const flipped = api.setApiSwitchChecked(rows, 'p2', true);
+  assert.equal(flipped[1].enabled, true, '在表 → 翻转 enabled');
+  assert.equal(flipped[1].disabledWindows, rows[1].disabledWindows, '翻转不动禁用段');
+  assert.equal(api.addApiSwitch(rows, 'p1').length, 2, '已存在 provider 去重（唯一权威）');
+  assert.equal(api.addApiSwitch(rows, '').length, 2, '空 provider 拒绝');
 });
 
-test('模型池：addPoolEntry/movePoolEntry/removePoolEntry——追加末尾、上下移顺序、删除', () => {
+test('模型池：addPoolEntry——追加末尾（复合键重复拒绝、空字段拒绝）', () => {
   const base = { logic: [{ provider: 'a', model: 'm-a' }, { provider: 'b', model: 'm-b' }], normal: [], multimodal: [] };
   const added = api.addPoolEntry(base, 'logic', { provider: 'c', model: 'm-c' });
   assert.deepEqual(added.logic, [
@@ -614,34 +621,49 @@ test('模型池：addPoolEntry/movePoolEntry/removePoolEntry——追加末尾�
     { provider: 'c', model: 'm-c', enabled: true },
   ], '追加到列表末尾（新行默认勾选）');
   assert.equal(api.addPoolEntry(base, 'logic', { provider: 'a', model: 'm-a' }), base, '复合键重复拒绝（宿主 assertAllowedModelRoutes 同口径）');
-  const moved = api.movePoolEntry(added, 'logic', 2, -1);
-  assert.deepEqual(moved.logic, [
-    { provider: 'a', model: 'm-a' },
-    { provider: 'c', model: 'm-c', enabled: true },
-    { provider: 'b', model: 'm-b' },
-  ], '上移后顺序（c 提到 b 前）');
-  assert.equal(api.movePoolEntry(moved, 'logic', 0, -1), moved, '越界上移不变');
-  const removed = api.removePoolEntry(moved, 'logic', 1);
-  assert.deepEqual(removed.logic, [
-    { provider: 'a', model: 'm-a' },
-    { provider: 'b', model: 'm-b' },
-  ]);
+  assert.equal(api.addPoolEntry(base, 'logic', { provider: '', model: 'x' }), base, '空 provider 拒绝');
+  assert.equal(api.addPoolEntry(base, 'logic', { provider: 'c', model: '' }), base, '空 model 拒绝');
+  assert.equal(api.addPoolEntry(base, 'nope', { provider: 'c', model: 'm-c' }), base, '未知 kind 原引用');
 });
 
-test('模型池：togglePoolEntry——池页勾选翻转只改该行 enabled，顺序与其余行不动', () => {
+test('模型池：poolViewRows——完整展示 providers[].models ∪ 池内条目；已勾选按池序在上、未勾选按名称序在下；空 models 回退池内；仍无则「无模型」行；stale 保留', () => {
+  const providers = [
+    { id: 'pb', name: 'PB', models: [{ id: 'mb2' }, { id: 'mb1' }] },
+    { id: 'pa', name: 'PA', models: [{ id: 'ma1' }, { id: 'ma2' }] },
+    { id: 'pe', name: 'PE', models: [] },          // 空 models、池内无 → 「无模型」行
+    { id: 'pf', name: 'PF', models: [] },          // 空 models、池内有 → 回退池内 model
+  ];
+  const pools = { logic: [
+    { provider: 'pa', model: 'ma2' },             // checked, index 0
+    { provider: 'pb', model: 'mb2', enabled: false }, // unchecked（在池、灰）, index 1
+    { provider: 'pf', model: 'mf1' },             // checked, index 2（models 空回退）
+    { provider: 'pz', model: 'mz' },              // stale（provider 不在清单）, checked, index 3
+  ], normal: [], multimodal: [] };
+  const rows = api.poolViewRows(pools, 'logic', providers);
+  assert.deepEqual(rows.map((r) => `${r.provider}·${r.model}:${r.checked ? 1 : 0}:${r.poolIndex}`), [
+    'pa·ma2:1:0', 'pf·mf1:1:2', 'pz·mz:1:3',            // 已勾选按池序
+    'pa·ma1:0:-1', 'pb·mb1:0:-1', 'pb·mb2:0:1', 'pe·:0:-1', // 未勾选按 "provider · model" 字典序（pb·mb2 在池 enabled=false）
+  ], '行集＝provider×model ∪ 池内条目；勾选在上按池序，未勾选在下按名称序');
+  assert.equal(rows[6].noModel, true, 'pe 无模型 → noModel 行');
+  assert.equal(rows.find((r) => r.provider === 'pz').stale, true, '池内 provider 不在清单 → stale 仍展示');
+  assert.equal(rows.find((r) => r.provider === 'pf').stale, false);
+  assert.deepEqual(api.poolViewRows({ logic: [], normal: [], multimodal: [] }, 'logic', []), [], 'providers 空 → 无行（面板显示空态）');
+  assert.deepEqual(api.poolViewRows(pools, 'normal', providers).map((r) => `${r.provider}·${r.model}`), ['pa·ma1', 'pa·ma2', 'pb·mb1', 'pb·mb2', 'pe·', 'pf·'], '普通池为空 → 全部未勾选、按名称序（pe/pf 无模型各一行）');
+});
+
+test('模型池：setPoolEntryChecked——不在池勾选追加末尾、取消置 false 保留顺序、重新勾选回原位、空字段拒绝', () => {
   const base = { logic: [{ provider: 'a', model: 'm-a' }, { provider: 'b', model: 'm-b' }], normal: [], multimodal: [] };
-  const off = api.togglePoolEntry(base, 'logic', 0, false);
-  assert.deepEqual(off.logic, [
-    { provider: 'a', model: 'm-a', enabled: false },
-    { provider: 'b', model: 'm-b' },
-  ], '取消勾选：该行 enabled=false、顺序不变');
-  const back = api.togglePoolEntry(off, 'logic', 0, true);
-  assert.deepEqual(back.logic, [
-    { provider: 'a', model: 'm-a', enabled: true },
-    { provider: 'b', model: 'm-b' },
-  ], '重新勾选：enabled=true');
-  assert.equal(api.togglePoolEntry(base, 'logic', 9, false), base, '越界索引原引用');
-  assert.equal(api.togglePoolEntry(base, 'normal', 0, false), base, '空池原引用');
+  const off = api.setPoolEntryChecked(base, 'logic', 'a', 'm-a', false);
+  assert.deepEqual(off.logic, [{ provider: 'a', model: 'm-a', enabled: false }, { provider: 'b', model: 'm-b' }], '在池取消：enabled=false、顺序不变');
+  const back = api.setPoolEntryChecked(off, 'logic', 'a', 'm-a', true);
+  assert.deepEqual(back.logic, [{ provider: 'a', model: 'm-a', enabled: true }, { provider: 'b', model: 'm-b' }], '重新勾选回原位');
+  assert.equal(api.setPoolEntryChecked(base, 'logic', 'a', 'm-a', true), base, '已勾选再勾 → 原引用');
+  const appended = api.setPoolEntryChecked(base, 'logic', 'c', 'm-c', true);
+  assert.deepEqual(appended.logic[2], { provider: 'c', model: 'm-c', enabled: true }, '不在池勾选 → 追加末尾');
+  assert.equal(api.setPoolEntryChecked(base, 'logic', 'c', 'm-c', false), base, '不在池取消 → 原引用');
+  assert.equal(api.setPoolEntryChecked(base, 'logic', '', 'm-c', true), base, '空 provider 拒绝');
+  assert.equal(api.setPoolEntryChecked(base, 'logic', 'c', '', true), base, '空 model 拒绝');
+  assert.equal(api.togglePoolEntry(base, 'logic', 9, false), base, 'togglePoolEntry 越界索引原引用');
 });
 
 test('模型池拖动：arrayMove——后移（from<to）元素按目标位插入', () => {
@@ -722,17 +744,18 @@ test('模型池：exportAllowedModelsFromPool 导出普通池为 allowedModels�
   assert.deepEqual(api.exportAllowedModelsFromPool([]), []);
 });
 
-test('模型池：apiSwitchState 只读徽标四态（on/off/window/unmanaged）', () => {
+test('模型池：apiSwitchState 只读徽标四态（on/off/window/unmanaged）——disabledWindows 口径', () => {
   const rows = [
-    { provider: 'on', enabled: true, window: null },
-    { provider: 'off', enabled: false, window: null },
-    { provider: 'win', enabled: true, window: '00:00-23:59' },
+    { provider: 'on', enabled: true, disabledWindows: [] },
+    { provider: 'off', enabled: false, disabledWindows: [] },
+    { provider: 'win', enabled: true, disabledWindows: [{ start: 0, end: 1439 }] },
   ];
-  const now = new Date(2026, 10, 30, 12, 0); // 12:00 落在 00:00-23:59 内
+  const now = new Date(2026, 10, 30, 12, 0); // 12:00 落在 00:00-23:59 禁用段内
   assert.equal(api.apiSwitchState(rows, 'on', now), 'on');
   assert.equal(api.apiSwitchState(rows, 'off', now), 'off');
-  assert.equal(api.apiSwitchState(rows, 'win', now), 'on');
-  assert.equal(api.apiSwitchState([...rows, { provider: 'win2', enabled: true, window: '18:00-20:00' }], 'win2', now), 'window', '时段外显示“非时段”');
+  assert.equal(api.apiSwitchState(rows, 'win', now), 'window', '落在禁用段 → 非时段');
+  assert.equal(api.apiSwitchState([...rows, { provider: 'win2', enabled: true, disabledWindows: [{ start: 1080, end: 1200 }] }], 'win2', now), 'on', '18:00-20:00 禁用，12:00 可用');
+  assert.equal(api.apiSwitchState([...rows, { provider: 'win3', enabled: true, disabledWindows: ['22:00-06:00'] }], 'win3', now), 'on', '字串形态也能判');
   assert.equal(api.apiSwitchState(rows, 'nope', now), 'unmanaged', '未被总开关登记→“未纳管”');
   // 空表＝全放行（与服务端 computeCandidates 同口径）：一个开关都没登记时所有 provider 视为可用。
   // 若不这样，预览页会显示「该类任务当前无可用 API」，而真实路由是全放行，两个结论相反。
@@ -741,19 +764,99 @@ test('模型池：apiSwitchState 只读徽标四态（on/off/window/unmanaged）
   assert.equal(api.apiSwitchState(undefined, 'anything', now), 'on', '开关表 undefined→全部可用');
 });
 
+/* ---------- 禁用段纯函数（客户端镜像；用例与 tests/model-pool.test.mjs 服务端用例同组对照） ---------- */
+const minOf = (h, m = 0) => h * 60 + m;
+const seg = (start, end) => ({ start, end });
+
+test('禁用段镜像：parseTimeSegment/formatTimeSegment——合法段、跨零点、24:00 终点；零长/越界/非法 → null', () => {
+  assert.deepEqual(api.parseTimeSegment('02:00-06:00'), seg(120, 360));
+  assert.deepEqual(api.parseTimeSegment('22:00-06:00'), seg(1320, 360), '跨零点原样保留');
+  assert.deepEqual(api.parseTimeSegment('22:00-24:00'), seg(1320, 1440), '24:00 终点');
+  assert.deepEqual(api.parseTimeSegment('00:00-24:00'), seg(0, 1440), '全天禁用');
+  assert.deepEqual(api.parseTimeSegment('2:00-6:00'), seg(120, 360), '单位数宽松');
+  for (const bad of ['02:00-02:00', '24:00-06:00', '02:00-24:30', '02:00-25:00', '02:60-06:00', '2-6:00', '02-06', '', null, 42, ['02:00-06:00']]) {
+    assert.equal(api.parseTimeSegment(bad), null, `应拒绝：${JSON.stringify(bad)}`);
+  }
+  assert.equal(api.formatTimeSegment(seg(1320, 1440)), '22:00-24:00', '1440 → 24:00');
+  assert.equal(api.formatTimeSegment(api.parseTimeSegment('2:5-6:00')), '02:05-06:00', '补零');
+});
+
+test('禁用段镜像：mergeDisabledSegments——重叠/相邻合并、跨零点拆合、首尾接回、全天；isMinuteInSegments；availableSegmentsOf', () => {
+  assert.deepEqual(api.mergeDisabledSegments([seg(720, 780), seg(780, 840)]), [seg(720, 840)], '相邻合并');
+  assert.deepEqual(api.mergeDisabledSegments([seg(720, 840), seg(780, 900)]), [seg(720, 900)], '重叠合并');
+  assert.deepEqual(api.mergeDisabledSegments([seg(1320, 120), seg(1380, 60)]), [seg(1320, 120)], '跨零点段合并');
+  assert.deepEqual(api.mergeDisabledSegments([seg(1380, 1440), seg(0, 60)]), [seg(1380, 60)], '23:00-24:00 ∪ 00:00-01:00 → 23:00-01:00');
+  assert.deepEqual(api.mergeDisabledSegments([seg(1320, 1440), seg(0, 360), seg(360, 390)]), [seg(1320, 390)], '22:00-24:00 ∪ 00:00-06:00 ∪ 06:00-06:30 → 22:00-06:30');
+  assert.deepEqual(api.mergeDisabledSegments([seg(0, 720), seg(720, 1440)]), [seg(0, 1440)], '相接覆盖全天 → 一段');
+  assert.deepEqual(api.mergeDisabledSegments([seg(0, 100), seg(200, 300), seg(1300, 1440)]), [seg(200, 300), seg(1300, 100)], '首尾接回跨零点，中间保持、按起点序');
+  assert.deepEqual(api.mergeDisabledSegments([seg(300, 300), seg(120, 360)]), [seg(120, 360)], '零长忽略');
+  assert.deepEqual(api.mergeDisabledSegments(['02:00-06:00', '05:00-07:00']), [seg(120, 420)], '字串输入也可（存储态）');
+  assert.deepEqual(api.mergeDisabledSegments([]), []);
+  assert.deepEqual(api.mergeDisabledSegments(null), []);
+  const two = [seg(120, 360), seg(1320, 60)];
+  assert.equal(api.isMinuteInSegments(two, 120), true); assert.equal(api.isMinuteInSegments(two, 359), true); assert.equal(api.isMinuteInSegments(two, 360), false);
+  assert.equal(api.isMinuteInSegments(two, 1320), true); assert.equal(api.isMinuteInSegments(two, 30), true); assert.equal(api.isMinuteInSegments(two, 60), false);
+  assert.equal(api.isMinuteInSegments(two, 720), false); assert.equal(api.isMinuteInSegments([], 720), false); assert.equal(api.isMinuteInSegments(two, NaN), false);
+  assert.deepEqual(api.availableSegmentsOf([]), [seg(0, 1440)]);
+  assert.deepEqual(api.availableSegmentsOf([seg(120, 360)]), [seg(0, 120), seg(360, 1440)], '02:00-06:00 禁用 → 可用 00:00-02:00, 06:00-24:00');
+  assert.deepEqual(api.availableSegmentsOf([seg(1320, 480)]), [seg(480, 1320)], '22:00-08:00 禁用 → 可用 08:00-22:00');
+  assert.deepEqual(api.availableSegmentsOf([seg(0, 1440)]), [], '全天禁用 → 无可用段');
+});
+
+test('禁用段镜像：legacyWindowToDisabled/disabledSegmentsOfSwitch/availableLabelOf——旧 window 取补集；新字段优先；aria 文案', () => {
+  assert.deepEqual(api.legacyWindowToDisabled('09:00-18:00'), [seg(1080, 540)], '可用 09-18 → 禁用 18:00-09:00');
+  assert.deepEqual(api.legacyWindowToDisabled('22:00-06:00'), [seg(360, 1320)], '可用 22-06 → 禁用 06:00-22:00');
+  assert.deepEqual(api.legacyWindowToDisabled('09:00-09:00'), [], '旧口径全天 → 无禁用');
+  assert.deepEqual(api.legacyWindowToDisabled(null), []); assert.deepEqual(api.legacyWindowToDisabled('25:00-99:00'), []);
+  assert.deepEqual(api.disabledSegmentsOfSwitch({ window: '09:00-18:00' }), [seg(1080, 540)], '只有旧字段 → 补集');
+  assert.deepEqual(api.disabledSegmentsOfSwitch({ disabledWindows: ['02:00-06:00'], window: '09:00-18:00' }), [seg(120, 360)], '新字段优先');
+  assert.deepEqual(api.disabledSegmentsOfSwitch({}), []); assert.deepEqual(api.disabledSegmentsOfSwitch(null), []);
+  assert.equal(api.availableLabelOf([]), '全天');
+  assert.equal(api.availableLabelOf([seg(120, 360)]), '00:00-02:00, 06:00-24:00');
+  assert.equal(api.availableLabelOf([seg(1320, 480)]), '08:00-22:00');
+  assert.equal(api.availableLabelOf([seg(0, 1440)]), '', '全天禁用 → 无可用段文案为空');
+});
+
+test('禁用段镜像：pickDefaultDisabledSegment——无段 02:00-06:00；有段取重叠最少的 4 小时窗；setSegmentBound 钳位与相撞退步；比例映射', () => {
+  assert.deepEqual(api.pickDefaultDisabledSegment([]), seg(120, 360), '默认 02:00-06:00');
+  assert.deepEqual(api.pickDefaultDisabledSegment([seg(60, 600)]), seg(600, 840), '02:00-06:00 被占 → 从 10:00 起最空的 4 小时');
+  assert.deepEqual(api.pickDefaultDisabledSegment([seg(120, 360)]), seg(360, 600), '02:00-06:00 被占 → 06:00-10:00 零重叠（并列取最早）');
+  assert.deepEqual(api.pickDefaultDisabledSegment([seg(0, 1440)]), seg(0, 240), '全天被占 → 任何窗都满叠，取最早');
+  assert.deepEqual(api.setSegmentBound([seg(120, 360)], 0, 'start', 180), [seg(180, 360)]);
+  assert.deepEqual(api.setSegmentBound([seg(120, 360)], 0, 'start', 360), [seg(355, 360)], '同日段起点撞终点 → 退到终点前一步（不越过）');
+  assert.deepEqual(api.setSegmentBound([seg(120, 360)], 0, 'start', 400), [seg(400, 360)], '起点越过终点 → 跨零点段（环形语义）');
+  assert.deepEqual(api.setSegmentBound([seg(1320, 60)], 0, 'start', 60), [seg(65, 60)], '跨零点段起点撞终点 → 退到终点后一步（保持跨零点）');
+  assert.deepEqual(api.setSegmentBound([seg(1320, 60)], 0, 'end', 1320), [seg(1320, 1315)], '跨零点段终点撞起点 → 退到起点前一步');
+  assert.deepEqual(api.setSegmentBound([seg(120, 360)], 0, 'end', 120), [seg(120, 125)], '同日段终点撞起点 → 退到起点后一步');
+  assert.deepEqual(api.setSegmentBound([seg(120, 360)], 0, 'start', -50), [seg(0, 360)], '起点下钳 0');
+  assert.deepEqual(api.setSegmentBound([seg(120, 360)], 0, 'start', 2000), [seg(1439, 360)], '起点上钳 1439（越过终点即跨零点）');
+  assert.deepEqual(api.setSegmentBound([seg(120, 360)], 0, 'end', 2000), [seg(120, 1440)], '终点上钳 1440');
+  assert.deepEqual(api.setSegmentBound([seg(120, 360)], 0, 'end', -5), [seg(120, 5)], '终点下钳 5（越过起点即跨零点段 02:00→00:05，环形语义）');
+  const single = [seg(120, 360)];
+  assert.equal(api.setSegmentBound(single, 3, 'start', 180), single, 'index 越界原引用');
+  assert.equal(api.ratioOfMinute(720), 0.5); assert.equal(api.ratioOfMinute(1440), 1); assert.equal(api.ratioOfMinute(-1), 0);
+  assert.equal(api.minuteFromPointer(180, 0, 1440), 180, 'x/width → 分钟（5 分钟步进）');
+  assert.equal(api.minuteFromPointer(183, 0, 1440), 185, '四舍五入到步进');
+  assert.equal(api.minuteFromPointer(-10, 0, 1440), 0); assert.equal(api.minuteFromPointer(9999, 0, 1440), 1440);
+  assert.equal(api.minuteFromPointer(9999, 0, 1440, 1439), 1439, 'maxMinute 钳位');
+  assert.equal(api.minuteFromPointer(500, 0, 0), 0, 'width 0 不除零');
+});
+
 /** 模型池面板 hook cells 索引（ModelPoolDialog hook 顺序；useLife 先 useState@0 再 useEffect@1，
  *  故 open 在 index 2，与一阶段 ApiPoolDialog 的 dialogCells 同理）。
- *  Preset 映射节新增 hook 追加在 dragOver(18) 之后：19-25（源文件同序，勿插队）。 */
+ *  2026-12-02 重构：原 addKind/addProvider/addModel/switchProvider(12-15) 随「添加 API」表单删除而移除，后续索引前移 4；
+ *  尾部新增 sliderDrag(29)。 */
 function modelDialogCells() {
   return {
     life: 0, open: 2, loading: 3, error: 4, toast: 5, apiSwitches: 6, pools: 7,
-    allowedSource: 8, allowedRevision: 9, syncHint: 10, busy: 11,
-    addKind: 12, addProvider: 13, addModel: 14, switchProvider: 15, providers: 16,
-    dragFrom: 17, dragOver: 18,
-    presetMap: 19, presetLoaded: 20, presetDirty: 21, presetAddName: 22, presetAddKind: 23, presetNotice: 24, presetCandidates: 25,
-    activeTab: 26, dirty: 27,
-    // 焦点管理（B 席审查高危 #1/#2 修复）：useRef dialogRef(28)、useRef returnFocus(29)；keydown 监听依赖 [open, dirty] 每次重注册
-    dialogRef: 28, returnFocus: 29,
+    allowedSource: 8, allowedRevision: 9, syncHint: 10, busy: 11, providers: 12,
+    dragFrom: 13, dragOver: 14,
+    presetMap: 15, presetLoaded: 16, presetDirty: 17, presetAddName: 18, presetAddKind: 19, presetNotice: 20, presetCandidates: 21,
+    activeTab: 22, dirty: 23,
+    // 焦点管理（B 席审查高危 #1/#2 修复）：useRef dialogRef(24)、useRef returnFocus(25)；keydown 监听依赖 [open, dirty] 每次重注册
+    dialogRef: 24, returnFocus: 25,
+    sessionPools: 26, previewSessionId: 27, previewSeat: 28,
+    sliderDrag: 29,
   };
 }
 function renderModelDialog(harness, { open = true } = {}) {
@@ -762,20 +865,36 @@ function renderModelDialog(harness, { open = true } = {}) {
   harness.beginRender();
   return api.ModelPoolDialog();
 }
+/** 收集全部 pool-row 的摘要（文档序）：provider·model | checked | draggable | handle aria-label。 */
+function poolRowSummaries(tree) {
+  return findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'pool-row').map((r) => ({
+    key: `${r.p['data-provider']}·${r.p['data-model']}`,
+    checked: r.p['data-checked'] === 'true',
+    draggable: r.p.draggable === true,
+    stale: r.p['data-stale'] === 'true',
+    handle: findNode(r, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle')?.p?.['aria-label'] ?? null,
+    handleOff: findNode(r, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle-off') !== undefined,
+    checkbox: findNode(r, (n) => n.p?.['data-dsh-model-pool'] === 'pool-checkbox'),
+    badge: texts(findNode(r, (n) => typeof n.p?.style?.borderRadius === 'string' && n.p.style.fontSize === '11px') ?? { c: [] }).join(''),
+  }));
+}
 
-test('模型池面板渲染：portal 独立浮层（mask＋dialog）；五选项卡栏；默认逻辑型页含池与添加行；切到总开关页显示开关表与 time input', () => {
+test('模型池面板渲染：portal 独立浮层（mask＋dialog）；五选项卡栏；逻辑型页完整列出 provider×model（勾选在上可拖、未勾选在下灰显）且无添加表单/▲▼；总开关页每 provider 一行带时间条', () => {
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.apiSwitches] = { value: [
-    { provider: 'p1', enabled: true, window: null },
-    { provider: 'p2', enabled: false, window: null },
+    { provider: 'p1', enabled: true, disabledWindows: [] },
+    { provider: 'p2', enabled: false, disabledWindows: [] },
   ] };
   harness.cells[index.pools] = { value: {
     logic: [{ provider: 'p1', model: 'm1' }],
     normal: [{ provider: 'p2', model: 'm2' }],
     multimodal: [],
   } };
-  harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One' }, { id: 'p2', name: 'P Two' }] };
+  harness.cells[index.providers] = { value: [
+    { id: 'p1', name: 'P One', models: [{ id: 'm1' }, { id: 'm1b' }] },
+    { id: 'p2', name: 'P Two', models: [{ id: 'm2' }] },
+  ] };
   const tree = renderModelDialog(harness);
   assert.equal(typeName(tree.t), 'Portal', '必须经 createPortal 渲染为独立浮层');
   const mask = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'mask');
@@ -789,25 +908,242 @@ test('模型池面板渲染：portal 独立浮层（mask＋dialog）；五选项
   for (const label of ['逻辑型', '普通', '多模态', 'API 总开关', '生效预览']) {
     assert.match(tabTexts, new RegExp(label), `选项卡栏应含 ${label}`);
   }
-  // 默认逻辑型页：池行（p1 可用）、添加 API 行；不含普通池的 p2
+  // 默认逻辑型页：完整列出 provider×model——已勾选 p1·m1 在上（可拖、手柄 aria 正确），未勾选 p1·m1b / p2·m2 在下（灰显、不可拖）
   const logicTexts = texts(tree).join(' ');
   assert.match(logicTexts, /逻辑型任务/, '默认页显示逻辑型池');
-  assert.match(logicTexts, /p1 · m1/, '逻辑型池行');
-  assert.match(logicTexts, /可用/, '可用徽标');
-  assert.match(logicTexts, /添加 API/, '添加行');
-  assert.equal(/p2 · m2/.test(logicTexts), false, '默认页不含普通池条目');
-  // 切到普通页：p2 关闭 → 行尾徽标「已关闭」
+  assert.match(logicTexts, /已勾选 1 \/ 共 3 项/, '计数：已勾选 1 / 共 3');
+  const rows = poolRowSummaries(tree);
+  assert.deepEqual(rows.map((r) => r.key), ['p1·m1', 'p1·m1b', 'p2·m2'], '三行＝provider×model 全量；已勾选在上、未勾选按名称序在下');
+  assert.deepEqual(rows.map((r) => r.checked), [true, false, false]);
+  assert.deepEqual(rows.map((r) => r.draggable), [true, false, false], '只有已勾选行 draggable');
+  assert.equal(rows[0].handle, '拖动排序 p1 · m1', '手柄 aria-label＝「拖动排序 <provider> · <model>」');
+  assert.equal(rows[0].handleOff, false);
+  assert.deepEqual(rows.slice(1).map((r) => r.handleOff), [true, true], '未勾选行手柄为占位（aria-hidden）');
+  assert.match(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle').p.title, /拖动排序/, '手柄 title');
+  assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle').p.style.cursor, 'grab', '手柄 cursor: grab');
+  assert.match(rows[0].badge, /可用/, 'p1 勾选且总开关可用 → 徽标「可用」');
+  assert.match(rows[1].badge, /未勾选/, '未勾选 → 徽标「未勾选」');
+  assert.match(rows[2].badge, /未勾选/, '未勾选行即使总开关关闭也显示「未勾选」');
+  // ▲▼ 与 × 删除、添加表单已移除
+  assert.equal(findNode(tree, (n) => typeName(n.t) === 'button' && /^上移 /.test(String(n.p?.['aria-label'] ?? ''))), undefined, '无 ▲ 上移按钮');
+  assert.equal(findNode(tree, (n) => typeName(n.t) === 'button' && /^下移 /.test(String(n.p?.['aria-label'] ?? ''))), undefined, '无 ▼ 下移按钮');
+  assert.equal(findNode(tree, (n) => typeName(n.t) === 'button' && /^从.*删除/.test(String(n.p?.['aria-label'] ?? ''))), undefined, '无 × 删除按钮');
+  assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'add'), undefined, '无「添加 API」卡片');
+  assert.equal(/添加 API|加入列表末尾/.test(logicTexts), false, '页面无添加表单文案');
+  // 切到普通页：p2 在池且勾选，但总开关关闭 → 行尾徽标「已关闭」
   harness.cells[index.activeTab] = { value: 'normal' };
   const normalTree = renderModelDialog(harness);
-  const normalTexts = texts(normalTree).join(' ');
-  assert.match(normalTexts, /p2 · m2/, '普通页显示 p2');
-  assert.match(normalTexts, /已关闭/, '关闭的 provider 在池行显示「已关闭」徽标（只读展示）');
-  // 切到总开关页：开关行带两个 time input
+  const normalRows = poolRowSummaries(normalTree);
+  assert.equal(normalRows[0].key, 'p2·m2', '普通页显示 p2 · m2（已勾选在上）');
+  assert.match(normalRows[0].badge, /已关闭/, '总开关关闭的 provider 在池行显示「已关闭」徽标（只读展示）');
+  assert.equal(normalRows.length, 3, '普通页同样全量 3 行');
+  // 切到总开关页：每个已注册 provider 一行，带勾选＋时间条（无 time input、无添加开关下拉）
   harness.cells[index.activeTab] = { value: 'switches' };
   const switchTree = renderModelDialog(harness);
-  assert.match(texts(switchTree).join(' '), /API 总开关/);
-  const rows = types(switchTree).filter((t) => t === 'input');
-  assert.ok(rows.length >= 2, '总开关行带两个 time input');
+  const switchTexts = texts(switchTree).join(' ');
+  assert.match(switchTexts, /API 总开关/);
+  const switchRows = findAll(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-row');
+  assert.deepEqual(switchRows.map((r) => r.p['data-provider']), ['p1', 'p2'], '总开关页按 providers 原序完整展示');
+  assert.equal(types(switchTree).filter((t) => t === 'input' && false).length, 0, '占位');
+  assert.equal(findAll(switchTree, (n) => typeName(n.t) === 'input' && n.p?.type === 'time').length, 0, '不再有 time input');
+  assert.equal(findNode(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'add-switch-select'), undefined, '无「添加 API 开关」下拉');
+  const bars = findAll(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar');
+  assert.equal(bars.length, 2, '每行一条时间条');
+  assert.equal(bars[0].p.role, 'img');
+  assert.equal(bars[0].p['aria-label'], 'p1 可用时段：全天', '无禁用段 → aria「全天」');
+  assert.equal(bars[0].p.style.backgroundColor, '#3fae6a', '可用底色＝绿（用户 2026-12-02「绿和灰吧」）');
+  assert.equal(findAll(switchTree, (n) => n.p?.['data-segment'] !== undefined).length, 0, '无禁用段 → 无灰段');
+  assert.equal(findAll(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'slider-handle').length, 0, '无禁用段 → 无滑块');
+  assert.equal(findAll(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'add-segment').length, 2, '每行一个「+ 禁用时段」');
+  const checks = findAll(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-checkbox');
+  assert.deepEqual(checks.map((c) => [c.p['aria-label'], c.p.checked]), [['p1 可用性', true], ['p2 可用性', false]], '勾选框 aria 直落 input，状态取 apiSwitches');
+  assert.equal(switchRows[1].p.style.opacity, '0.45', '不勾＝整行灰');
+});
+
+test('模型池面板：池页勾选——不在池勾选追加末尾并置脏；在池取消置 enabled=false 保留顺序；手柄 Alt+↓ 在已勾选项间下移；未勾选行不承接拖放', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.apiSwitches] = { value: [] };
+  harness.cells[index.pools] = { value: { logic: [{ provider: 'a', model: 'ma' }, { provider: 'b', model: 'mb', enabled: false }, { provider: 'c', model: 'mc' }], normal: [], multimodal: [] } };
+  harness.cells[index.providers] = { value: [{ id: 'a', models: [{ id: 'ma' }, { id: 'ma2' }] }, { id: 'b', models: [{ id: 'mb' }] }, { id: 'c', models: [{ id: 'mc' }] }] };
+  harness.cells[index.dirty] = { value: false };
+  let tree = renderModelDialog(harness);
+  let rows = poolRowSummaries(tree);
+  assert.deepEqual(rows.map((r) => r.key), ['a·ma', 'c·mc', 'a·ma2', 'b·mb'], '已勾选 a·ma、c·mc 按池序在上；a·ma2（不在池）、b·mb（enabled=false）在下按名称序');
+  // 勾选不在池的 a·ma2 → 追加末尾 enabled:true，置脏
+  rows[2].checkbox.p.onChange({ target: { checked: true } });
+  assert.deepEqual(harness.cells[index.pools].value.logic, [{ provider: 'a', model: 'ma' }, { provider: 'b', model: 'mb', enabled: false }, { provider: 'c', model: 'mc' }, { provider: 'a', model: 'ma2', enabled: true }], '追加到末尾');
+  assert.equal(harness.cells[index.dirty].value, true, '勾选算改动');
+  // 取消在池的 c·mc → enabled=false，顺序不变
+  tree = renderModelDialog(harness);
+  rows = poolRowSummaries(tree);
+  rows[1].checkbox.p.onChange({ target: { checked: false } });
+  assert.deepEqual(harness.cells[index.pools].value.logic.map((e) => `${e.provider}:${e.enabled}`), ['a:undefined', 'b:false', 'c:false', 'a:true'], '取消置 false 不删行');
+  // 重新勾选 b·mb → 回原位（第 2 位）
+  tree = renderModelDialog(harness);
+  rows = poolRowSummaries(tree);
+  rows.find((r) => r.key === 'b·mb').checkbox.p.onChange({ target: { checked: true } });
+  assert.equal(harness.cells[index.pools].value.logic[1].enabled, true, '重新勾选回原位');
+  // 手柄键盘：Alt+ArrowDown 把 a·ma（池 index 0）移到下一个已勾选项 c 之后
+  tree = renderModelDialog(harness);
+  const handleA = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 a · ma');
+  let prevented = false;
+  handleA.p.onKeyDown({ key: 'ArrowDown', altKey: true, preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.deepEqual(harness.cells[index.pools].value.logic.map((e) => e.provider), ['b', 'a', 'c', 'a'], 'a·ma 移到下一个已勾选项 b 之后（c 未勾选不算位）');
+  // 未勾选行没有拖放处理器（不承接 drop）
+  tree = renderModelDialog(harness);
+  rows = poolRowSummaries(tree);
+  const unchecked = rows.find((r) => !r.checked);
+  assert.equal(unchecked.draggable, false);
+  assert.equal(unchecked.handle, null);
+  // 无 Alt 的方向键不动作（c 已取消勾选无手柄，用已勾选的 b·mb 验证）
+  const handleB = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 b · mb');
+  assert.ok(handleB, '已勾选的 b·mb 有手柄');
+  const before = harness.cells[index.pools].value;
+  handleB.p.onKeyDown({ key: 'ArrowUp', altKey: false, preventDefault: () => {} });
+  assert.equal(harness.cells[index.pools].value, before, '无 Alt 不动');
+  handleB.p.onKeyDown({ key: 'ArrowUp', altKey: true, preventDefault: () => {} });
+  assert.equal(harness.cells[index.pools].value, before, 'b·mb 已在已勾选项首位，Alt+↑ 不动');
+  // Alt+↑ 把 a·ma（池 index 1）移到上一个已勾选项 b 之前
+  const handleA2 = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 a · ma');
+  handleA2.p.onKeyDown({ key: 'ArrowUp', altKey: true, preventDefault: () => {} });
+  assert.deepEqual(harness.cells[index.pools].value.logic.map((e) => e.provider), ['a', 'b', 'c', 'a'], 'Alt+↑：a·ma 移到 b 之前');
+});
+
+test('模型池面板：空态——providers 为空且无池行 → 池页与总开关页均显示「当前没有已注册的 API」；models 为空的 provider 显示「（无模型）」且不可勾', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.apiSwitches] = { value: [] };
+  harness.cells[index.pools] = { value: { logic: [], normal: [], multimodal: [] } };
+  harness.cells[index.providers] = { value: [] };
+  let tree = renderModelDialog(harness);
+  assert.equal(texts(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'pool-empty')).join(''), '当前没有已注册的 API', '池页空态');
+  harness.cells[index.activeTab] = { value: 'switches' };
+  tree = renderModelDialog(harness);
+  assert.equal(texts(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-empty')).join(''), '当前没有已注册的 API', '总开关页空态');
+  // models 为空且池内无该 provider → 「（无模型）」行，checkbox disabled
+  harness.cells[index.activeTab] = { value: 'logic' };
+  harness.cells[index.providers] = { value: [{ id: 'px', name: 'PX', models: [] }] };
+  tree = renderModelDialog(harness);
+  const rows = poolRowSummaries(tree);
+  assert.deepEqual(rows.map((r) => r.key), ['px·'], '一行 provider、model 空');
+  assert.equal(rows[0].checkbox.p.disabled, true, '无模型 → 不可勾');
+  assert.match(rows[0].checkbox.p['aria-label'], /px · （无模型）/, 'aria 文案点明无模型');
+  assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'pool-empty'), undefined, '有 provider 行时不再显示空态');
+});
+
+/** 取总开关页某 provider 的滑块（side=start|end，第 index 段）。 */
+function sliderOf(tree, provider, index, side) {
+  return findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'slider-handle' && n.p['data-provider'] === provider && n.p['data-index'] === index && n.p['data-side'] === side)[0];
+}
+/** 模拟指针事件：条 rect 为 {left:0,width:1440}（1px＝1 分钟），currentTarget.parentElement 即条。 */
+function pointerEvent(clientX) {
+  return {
+    clientX, pointerId: 1, buttons: 1,
+    preventDefault() {},
+    currentTarget: { setPointerCapture() {}, parentElement: { getBoundingClientRect: () => ({ left: 0, width: 1440 }) } },
+  };
+}
+
+test('总开关页时间条：勾选不在表的 provider 即追加；「+ 禁用时段」加 02:00-06:00 段（两滑块 role=slider 含时刻 aria、灰段、aria 文案）；拖滑块改边界；键盘可调；× 删段', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.activeTab] = { value: 'switches' };
+  harness.cells[index.apiSwitches] = { value: [{ provider: 'p1', enabled: true, disabledWindows: [] }] };
+  harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One' }, { id: 'p2', name: 'P Two' }] };
+  harness.cells[index.dirty] = { value: false };
+  let tree = renderModelDialog(harness);
+  // 勾选不在表的 p2 → 追加 {enabled:true, disabledWindows:[]}
+  const checks = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-checkbox');
+  checks[1].p.onChange({ target: { checked: true } });
+  assert.deepEqual(harness.cells[index.apiSwitches].value[1], { provider: 'p2', enabled: true, disabledWindows: [] }, '不在表勾选 → 追加');
+  assert.equal(harness.cells[index.dirty].value, true);
+  // 取消在表的 p1 → enabled:false（禁用段不动）
+  tree = renderModelDialog(harness);
+  findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-checkbox')[0].p.onChange({ target: { checked: false } });
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0], { provider: 'p1', enabled: false, disabledWindows: [] }, '在表取消 → 翻转');
+  findAll(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'switch-checkbox')[0].p.onChange({ target: { checked: true } });
+  // + 禁用时段 → 默认 02:00-06:00
+  tree = renderModelDialog(harness);
+  findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'add-segment')[0].p.onClick();
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(120, 360)], '新增默认段 02:00-06:00');
+  tree = renderModelDialog(harness);
+  const bar = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar' && n.p['data-segment'] === undefined && n.p.role === 'img');
+  assert.equal(bar.p['aria-label'], 'p1 可用时段：00:00-02:00, 06:00-24:00', 'aria 文案列出可用段');
+  const gray = findAll(bar, (n) => n.p?.['data-segment'] !== undefined);
+  assert.deepEqual(gray.map((g) => g.p['data-segment']), ['02:00-06:00'], '灰段一段');
+  assert.equal(gray[0].p.style.left, `${(120 / 1440) * 100}%`, '灰段 left 与起点比例对齐');
+  assert.equal(gray[0].p.style.width, `${(api.ratioOfMinute(360) - api.ratioOfMinute(120)) * 100}%`, '灰段宽度＝段长比例（与滑块同一映射）');
+  assert.match(gray[0].p.style.backgroundImage, /repeating-linear-gradient/, '禁用段叠斜纹（色盲友好：不只靠颜色）');
+  assert.equal(gray[0].p.style.borderLeft, '1px solid #333', '段边界 1px 深色线');
+  const start = sliderOf(tree, 'p1', 0, 'start');
+  const end = sliderOf(tree, 'p1', 0, 'end');
+  assert.ok(start && end, '一段两滑块');
+  assert.equal(start.p.role, 'slider');
+  assert.equal(start.p.tabIndex, 0, '滑块可聚焦（键盘可达）');
+  assert.equal(start.p['aria-label'], 'p1 禁用段 1 起点（02:00）', '滑块 aria-label 含时刻');
+  assert.equal(end.p['aria-label'], 'p1 禁用段 1 终点（06:00）');
+  assert.equal(start.p['aria-valuemin'], 0); assert.equal(start.p['aria-valuemax'], 1435); assert.equal(start.p['aria-valuenow'], 120); assert.equal(start.p['aria-valuetext'], '02:00');
+  assert.equal(end.p['aria-valuemin'], 5); assert.equal(end.p['aria-valuemax'], 1440); assert.equal(end.p['aria-valuenow'], 360);
+  assert.equal(start.p.style.left, `${(120 / 1440) * 100}%`, '滑块中心与段起点同一比例（对齐）');
+  assert.equal(end.p.style.left, `${(360 / 1440) * 100}%`, '滑块中心与段终点同一比例');
+  assert.equal(start.p.style.border, '2px solid #222', '滑块深色边框，绿/灰两段都对比清晰');
+  // 拖起点：pointerdown 落在 03:00（x=180）→ start=180；pointermove 到 04:00 → 240；pointerup 结束
+  start.p.onPointerDown(pointerEvent(180));
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(180, 360)], '按下即改边界');
+  start.p.onPointerMove(pointerEvent(240));
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(240, 360)], '拖动中实时改边界');
+  start.p.onPointerUp({});
+  start.p.onPointerMove(pointerEvent(300));
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(240, 360)], '松开后 move 不动作');
+  // 键盘：起点 → 5 分钟；Shift+→ 1 小时；Home 到 0；终点 End 到 1440（24:00）
+  tree = renderModelDialog(harness);
+  sliderOf(tree, 'p1', 0, 'start').p.onKeyDown({ key: 'ArrowLeft', preventDefault: () => {} });
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(235, 360)], '← 5 分钟');
+  sliderOf(renderModelDialog(harness), 'p1', 0, 'start').p.onKeyDown({ key: 'ArrowRight', shiftKey: true, preventDefault: () => {} });
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(295, 360)], 'Shift+→ 1 小时');
+  sliderOf(renderModelDialog(harness), 'p1', 0, 'start').p.onKeyDown({ key: 'Home', preventDefault: () => {} });
+  sliderOf(renderModelDialog(harness), 'p1', 0, 'end').p.onKeyDown({ key: 'End', preventDefault: () => {} });
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(0, 1440)], 'Home/End 到两端 → 00:00-24:00');
+  // 跨零点：起点拖到 22:00（1320）、终点在 06:00（360）→ 渲染两段灰 22:00-24:00 与 00:00-06:00，aria 08:00-22:00 之外的补集
+  harness.cells[index.apiSwitches] = { value: [{ provider: 'p1', enabled: true, disabledWindows: [seg(1320, 60)] }] };
+  tree = renderModelDialog(harness);
+  const bar2 = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar' && n.p.role === 'img');
+  assert.equal(bar2.p['aria-label'], 'p1 可用时段：01:00-22:00', '跨零点禁用段 → 可用 01:00-22:00');
+  assert.deepEqual(findAll(bar2, (n) => n.p?.['data-segment'] !== undefined).map((g) => g.p['data-segment']), ['22:00-24:00', '00:00-01:00'], '跨零点拆两段绘制');
+  assert.equal(sliderOf(tree, 'p1', 0, 'start').p.style.left, `${(1320 / 1440) * 100}%`, '起点滑块在 22:00');
+  // 段标签与 ×：删段 → []
+  const chip = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-chip');
+  assert.match(texts(chip).join(''), /禁用段 1 22:00-01:00/, '段标签文案');
+  findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'remove-segment').p.onClick();
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [], '× 删段');
+  assert.equal(findNode(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'slider-handle'), undefined, '删后无滑块');
+  // 再加一段：02:00-06:00 已空 → 默认落 02:00-06:00；再加第二段 → 取最空 4 小时
+  findAll(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'add-segment')[0].p.onClick();
+  findAll(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'add-segment')[0].p.onClick();
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(120, 360), seg(360, 600)], '两段：默认段＋最空段 06:00-10:00');
+  tree = renderModelDialog(harness);
+  assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'slider-handle').length, 4, '两段四滑块');
+  assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-chip').length, 2, '两段标签');
+  assert.deepEqual(findAll(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar' && n.p.role === 'img'), (n) => n.p?.['data-segment'] !== undefined).map((g) => g.p['data-segment']), ['02:00-10:00'], '绘制时相邻段合并为一段灰');
+  assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar' && n.p.role === 'img').p['aria-label'], 'p1 可用时段：00:00-02:00, 10:00-24:00', '合并后可用段文案');
+  // 保存：payload 归一成串
+  const payload = api.buildModelPoolPayload({ apiSwitches: harness.cells[index.apiSwitches].value, pools: { logic: [], normal: [], multimodal: [] } });
+  assert.deepEqual(payload.apiSwitches[0].disabledWindows, ['02:00-10:00'], '保存前合并相邻段并格式化');
+});
+
+test('总开关页：表内已失效 provider（不在 providers 清单）仍展示并标「已失效」；disabled 非法段按丢弃处理', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.activeTab] = { value: 'switches' };
+  harness.cells[index.apiSwitches] = { value: [{ provider: 'gone', enabled: true, disabledWindows: [], stale: true }] };
+  harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One' }] };
+  const tree = renderModelDialog(harness);
+  const rows = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-row');
+  assert.deepEqual(rows.map((r) => r.p['data-provider']), ['p1', 'gone'], '已注册在前，失效行在后（不丢数据）');
+  assert.equal(rows[1].p['data-stale'], 'true');
+  assert.match(texts(rows[1]).join(' '), /gone\s*（已失效）/);
 });
 
 test('模型池面板：打开时并行拉 modelPool.get＋allowedModels.get＋providers.list＋presetTaskMap.get＋presets.list 并初始化编辑态', async () => {
@@ -844,7 +1180,7 @@ test('模型池面板：保存 → 并行 modelPool.set（全量）＋ allowedMo
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.open] = { value: true };
-  harness.cells[index.apiSwitches] = { value: [{ provider: 'p1', enabled: true, window: null }] };
+  harness.cells[index.apiSwitches] = { value: [{ provider: 'p1', enabled: true, disabledWindows: [] }] };
   harness.cells[index.pools] = { value: { logic: [], normal: [{ provider: 'pA', model: 'mA' }], multimodal: [] } };
   harness.cells[index.allowedRevision] = { value: 3 };
   const tree = renderModelDialog(harness);
@@ -967,7 +1303,7 @@ test('模型池弹层：五选项卡结构（tablist＋tabpanel）；默认逻�
   assert.ok(panel, '缺 tabpanel');
   assert.equal(panel.p['data-tab'], 'logic');
   const cards = findAll(panel, (n) => typeof n.p?.['data-dsh-model-pool'] === 'string' && ['switches', 'pools', 'add', 'preset-map'].includes(n.p['data-dsh-model-pool']));
-  assert.deepEqual(cards.map((n) => n.p['data-dsh-model-pool']), ['pools', 'add', 'preset-map'], '逻辑型页含池/添加/映射三节，不含总开关');
+  assert.deepEqual(cards.map((n) => n.p['data-dsh-model-pool']), ['pools', 'preset-map'], '逻辑型页含池/映射两节（「添加 API」已删），不含总开关');
   const section = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map');
   assert.equal(section.p.style.border, '1px solid rgba(127,127,127,0.28)', '沿用 S.card 内联样式');
   const heading = findNode(section, (n) => typeName(n.t) === 'h3');
@@ -1254,8 +1590,8 @@ test('生效预览：空开关表→全部可用（与服务端 computeCandidate
   assert.equal(findAll(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row').length, 1, '空表→多模态一条可用');
   // 乙态：表非空且 p2 关闭、p3 未登记 → 逻辑型只剩 p1、多模态归零
   harness.cells[index.apiSwitches] = { value: [
-    { provider: 'p1', enabled: true, window: null },
-    { provider: 'p2', enabled: false, window: null },
+    { provider: 'p1', enabled: true, disabledWindows: [] },
+    { provider: 'p2', enabled: false, disabledWindows: [] },
   ] };
   tree = renderModelDialog(harness);
   cards = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preview-card');
@@ -1270,17 +1606,15 @@ test('易用性：改动后底部出现未保存提示；有脏改动时取消�
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.presetLoaded] = { value: true };
-  harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One' }] };
-  harness.cells[index.addProvider] = { value: 'p1' };
-  harness.cells[index.addModel] = { value: 'm1' };
-  harness.cells[index.dirty] = { value: false };
+  harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }] }] };
   harness.cells[index.dirty] = { value: false };
   let tree = renderModelDialog(harness);
   assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'dirty-hint').p.children, '', '无改动时底部不显示提示');
   const originalWindow = globalThis.window;
   try {
-    clickButton(tree, '加入列表末尾');
-    assert.equal(harness.cells[index.dirty].value, true, '添加 API 后置脏');
+    // 勾选池页一行（不在池 → 追加）即置脏
+    findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'pool-checkbox').p.onChange({ target: { checked: true } });
+    assert.equal(harness.cells[index.dirty].value, true, '池页勾选后置脏');
     tree = renderModelDialog(harness);
     const hint = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'dirty-hint');
     assert.equal(hint.p.children, '有未保存的改动', '底部提示可见');

@@ -16,10 +16,16 @@ DSH 宿主侧插件：给每个会话一份「本对话 API 权限」配置—�
 **第二阶段（模型池设置面板，2026-11-30 用户裁决）**：新增侧栏底部「模型池设置」入口（
 `sidebar.footer.action` 槽，root 作用域）＋全局面板：
 - **「API 总开关」表（apiSwitches）＝唯一权威**，按 provider 一条
-  `{provider, enabled, window}`；关一个 API，三个任务池同时失效（防分支太多漏关漏开偷跑）；
-- **三类任务池（logic/normal/multimodal）只保留顺序与纳管**，行内不再存 enabled/window；
+  `{provider, enabled, disabledWindows}`；关一个 API，三个任务池同时失效（防分支太多漏关漏开偷跑）；
+- **时段＝禁用段列表 `disabledWindows: ["HH:MM-HH:MM", ...]`**（用户裁决 2026-12-02：时间条＋成对滑块，
+  「可能有多个时段」）：空数组/缺省＝全天可用；每段起点含、终点不含，允许 start>end 表示跨零点
+  （"22:00-06:00"＝22:00 起至次日 06:00 前），终点可写 24:00；相邻/重叠段写盘前合并。
+  旧字段 `window`（可用时段单串，null＝全天）**只读兼容一版**：读到即视为可用时段、取补集转成一个禁用段，
+  写回只用 `disabledWindows`。判定：now 不落在任一禁用段 → 可用（`lib/model-pool.mjs` `switchTimeVerdict`，
+  队列消费方 `lib/adapter/api-pool.mjs` `switchVerdictOf` 同一函数）；
+- **三类任务池（logic/normal/multimodal）只保留顺序与纳管**，行内可带 `enabled:false`（池页取消勾选＝占位不参与队列，顺序保留）；
 - **判定语义（用户裁决原话的落码）**：最终可用 ＝ 任务池顺序 ∩ 会话池 ∩
-  (apiSwitches.enabled && 时段内)；
+  (apiSwitches.enabled && 不在禁用段内)；
 - 普通任务池与宿主 `subagent-model-selection-settings` 的 `allowedModels` 双向同步
   （加载读宿主真源、保存写回；写回不可用如实降级提示，不静默假同步）；
 - **部署成对绑定**：api-master 与 dsh-llm-pre-send 必须成对安装、成对回滚——单独装
@@ -61,21 +67,22 @@ handler 内部异常 → **500**（绝不外抛）。
 | --- | --- | --- |
 | `pool.get` | `{sessionId}` | 该会话槽位对象或 `null`（未配置时前端走默认值） |
 | `pool.set` | `{sessionId, pool}` | `{saved, sessionId, updatedAt}`；`pool` 结构见下；schema 校验失败 400 不落盘 |
-| `providers.list` | 无 | `[{id, name, active, configurable}]`（llm 服务 `listProviders()` join `listConfigurableProviders()`，按 provider id 去重；llm 未就位返回空数组） |
+| `providers.list` | 无 | `[{id, name, active, available, configurable, models}]`（llm 服务 `listProviders()` join `listConfigurableProviders()`，按 provider id 去重；llm 未就位返回空数组）。`models: [{id, name?}]` 来自宿主 `llm.listModels(provider.id)`（dsh-llm/lib/index.js:2192），取不到/抛错/非数组 → `[]`，不阻塞其他 provider；面板三池页据此完整列出 provider × model（用户裁决 2026-12-02） |
 | `pool.clear` | `{sessionId}` | `{cleared, sessionId, existed}`（删除单会话槽位，幂等；**不做全局清空**） |
 | `modelPool.get` | 无 | 全局模型池 `{apiSwitches, pools, updatedAt}`；未配置返回空默认 `{apiSwitches:[], pools:{logic:[],normal:[],multimodal:[]}}` |
 | `modelPool.set` | `{apiSwitches, pools}` | `{saved, updatedAt}`；schema 校验失败 400 不落盘（结构见下） |
 | `allowedModels.get` | 无 | 宿主普通池真源：`{source:'settings'\|'profile'\|'none', enabled, allowedModels, revision, writable}`（settings 服务优先，缺席回退读 profile 段） |
 | `allowedModels.set` | `{allowedModels, enabled?, revision?}` | 写回宿主 subagent-model-selection-settings：`{written:true, revision}` 或 `{written:false, reason, message}`（**200 降级不伪装**）；非法列表 400 |
 
-`modelPool` 结构（第二阶段 schema，用户裁决 2026-11-30）：
+`modelPool` 结构（第二阶段 schema，用户裁决 2026-11-30；时段字段 2026-12-02 改禁用段列表）：
 
 ```jsonc
 {
   "apiSwitches": [   // 唯一权威：按 provider 一条，不存在多池重复开关
-    { "provider": "zai-coding-cn", "enabled": true, "window": "09:00-18:00" } // window="HH:MM-HH:MM" | null（留空＝全天）
+    { "provider": "zai-coding-cn", "enabled": true,
+      "disabledWindows": ["12:00-14:00", "22:00-06:00"] } // 禁用段列表；空数组/缺省＝全天可用；start>end 跨零点；终点可写 24:00
   ],
-  "pools": {          // 三类任务池只保留顺序与纳管，行内无 enabled/window
+  "pools": {          // 三类任务池只保留顺序与纳管；行内 enabled:false＝池页取消勾选（占位、不参与队列、顺序保留）
     "logic": [{ "provider": "zai-coding-cn", "model": "glm-5" }],
     "normal": [{ "provider": "zai-coding-cn", "model": "glm-5" }],
     "multimodal": [{ "provider": "deepseek-official", "model": "deepseek-vl" }]
@@ -83,6 +90,9 @@ handler 内部异常 → **500**（绝不外抛）。
   "updatedAt": 1796000000000
 }
 ```
+
+旧字段 `window: "HH:MM-HH:MM" | null`（可用时段单串）只读兼容：`modelPool.set` 仍接受它并转成补集禁用段落盘
+（如 `"09:00-18:00"` → `["18:00-09:00"]`），`modelPool.get` 回读只有 `disabledWindows`。
 
 `pool` 槽位结构（存储 schema，设计稿 §1）：
 
@@ -161,8 +171,8 @@ npm test                          # = 下面五段逐跑（node 直跑，不启�
 node tests/pool.test.mjs          # 存储层：schema 校验（非法拒）、sessionId 分槽隔离、
                                   # 原子写（模拟 rename 失败不损旧文件）、继承语义 resolve、
                                   # pool.clear、内存 map 回载、写互斥合并
-node tests/model-pool.test.mjs    # 模型池存储层：apiSwitches 的 CRUD/时段校验/非法拒绝、
-                                  # 三池结构校验（池内无 enabled/window）、池 CRUD 与顺序保持、
+node tests/model-pool.test.mjs    # 模型池存储层：apiSwitches 的 CRUD/禁用段校验与合并（含旧 window 兼容读）/非法拒绝、
+                                  # 三池结构校验（池内可带 enabled:false、无 window）、池 CRUD 与顺序保持、
                                   # 关键防偷跑（关闭某 provider → 三池候选都排除）、
                                   # 普通池与 allowedModels 导出/导入映射、空池、自检（pre-llm 成对绑定）
 node tests/api.test.mjs           # API 分发：未知 method 400、缺参 400、一阶段四法正路、

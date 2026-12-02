@@ -24,6 +24,15 @@ import {
   normalizeModelPool,
   isSwitchActive,
   computeCandidates,
+  validateTimeSegment,
+  formatTimeSegment,
+  mergeDisabledSegments,
+  validateDisabledWindows,
+  isMinuteInSegments,
+  availableSegmentsOf,
+  legacyWindowToDisabled,
+  disabledSegmentsOf,
+  switchTimeVerdict,
   exportAllowedModels,
   importAllowedModels,
   readAllowedModelsFromProfileYml,
@@ -393,4 +402,158 @@ test('isSwitchActive 跨零点时段：22:00-08:00 → 23:00 与 03:00 在窗内
   assert.equal(isSwitchActive(sw, min(8, 0)), false, '终点不含');
   assert.equal(isSwitchActive(sw, min(12, 0)), false, '12:00 在窗外');
   assert.equal(isSwitchActive({ ...sw, enabled: false }, min(23, 0)), false, '关闭恒不可用');
+});
+
+/* ---------- 禁用段 disabledWindows（用户裁决 2026-12-02：时间条＋成对滑块，可有多个时段；旧 window 只读兼容） ---------- */
+
+const minOf = (h, m = 0) => h * 60 + m;
+
+test('validateTimeSegment：合法段 → {start,end}；跨零点合法；终点 24:00 仅整点；零长段拒绝；越界/非法拒绝', () => {
+  assert.deepEqual(validateTimeSegment('02:00-06:00'), { ok: true, value: { start: 120, end: 360 } });
+  assert.deepEqual(validateTimeSegment('22:00-06:00'), { ok: true, value: { start: 1320, end: 360 } }, 'start>end＝跨零点，原样保留');
+  assert.deepEqual(validateTimeSegment('22:00-24:00'), { ok: true, value: { start: 1320, end: 1440 } }, '终点 24:00＝当日结束');
+  assert.deepEqual(validateTimeSegment('00:00-24:00'), { ok: true, value: { start: 0, end: 1440 } }, '全天禁用的写法');
+  assert.deepEqual(validateTimeSegment('2:00-6:00'), { ok: true, value: { start: 120, end: 360 } }, '单位数小时/分钟宽松接受（同旧 window 正则），落盘经 formatTimeSegment 补零');
+  assert.equal(formatTimeSegment(validateTimeSegment('2:5-6:00').value), '02:05-06:00', '补零输出');
+  for (const [bad, re] of [
+    ['02:00-02:00', /must differ/], ['24:00-06:00', /start out of range/], ['02:00-24:30', /end out of range/],
+    ['02:00-25:00', /end out of range/], ['02:60-06:00', /start out of range/], ['2-6:00', /invalid time segment/],
+    ['02-06', /invalid time segment/], ['', /invalid time segment/], [null, /must be a/], [42, /must be a/], [['02:00-06:00'], /must be a/],
+  ]) {
+    const r = validateTimeSegment(bad);
+    assert.equal(r.ok, false, `应拒绝：${JSON.stringify(bad)}`);
+    assert.match(r.errors.join(';'), re, `错误文案：${JSON.stringify(bad)}`);
+  }
+  assert.equal(formatTimeSegment({ start: 1320, end: 1440 }), '22:00-24:00', '1440 格式化为 24:00');
+});
+
+test('mergeDisabledSegments：重叠/相邻合并；跨零点拆合；首尾相接接回跨零点一段；全天；零长忽略；按起点排序', () => {
+  const seg = (start, end) => ({ start, end });
+  assert.deepEqual(mergeDisabledSegments([seg(minOf(12), minOf(13)), seg(minOf(13), minOf(14))]), [seg(720, 840)], '相邻（13:00 相接）合并为 12:00-14:00');
+  assert.deepEqual(mergeDisabledSegments([seg(minOf(12), minOf(14)), seg(minOf(13), minOf(15))]), [seg(720, 900)], '重叠合并');
+  assert.deepEqual(mergeDisabledSegments([seg(minOf(2), minOf(6)), seg(minOf(12), minOf(13))]), [seg(120, 360), seg(720, 780)], '不相交保持两段，按起点排序');
+  assert.deepEqual(mergeDisabledSegments([seg(minOf(22), minOf(2)), seg(minOf(23), minOf(1))]), [seg(1320, 120)], '跨零点段与同向跨零点段合并为 22:00-02:00');
+  assert.deepEqual(mergeDisabledSegments([seg(minOf(23), minOf(24)), seg(minOf(0), minOf(1))]), [seg(1380, 60)], '23:00-24:00 与 00:00-01:00 接回跨零点一段 23:00-01:00');
+  assert.deepEqual(mergeDisabledSegments([seg(minOf(22), minOf(24)), seg(minOf(0), minOf(6)), seg(minOf(6), minOf(6, 30))]), [seg(1320, 390)], '22:00-24:00 ∪ 00:00-06:00 ∪ 06:00-06:30 → 22:00-06:30');
+  assert.deepEqual(mergeDisabledSegments([seg(0, 720), seg(720, 1440)]), [seg(0, 1440)], '00:00-12:00 ∪ 12:00-24:00 → 全天一段（不接回）');
+  assert.deepEqual(mergeDisabledSegments([seg(0, 100), seg(200, 300), seg(1300, 1440)]), [seg(200, 300), seg(1300, 100)], '首段起 0、末段止 1440 → 接回 [1300,100]，中间段保持且仍按起点序');
+  assert.deepEqual(mergeDisabledSegments([seg(300, 300), seg(120, 360)]), [seg(120, 360)], '零长段忽略');
+  assert.deepEqual(mergeDisabledSegments([]), []);
+  assert.deepEqual(mergeDisabledSegments(null), []);
+  assert.deepEqual(mergeDisabledSegments([{ start: 1.5, end: 2 }, { start: 1 }]), [], '非整数字段忽略');
+});
+
+test('isMinuteInSegments：同日段起点含终点不含；跨零点段两侧命中；多段任一命中', () => {
+  const segs = [{ start: 120, end: 360 }, { start: 1320, end: 60 }]; // 02:00-06:00 与 22:00-01:00
+  assert.equal(isMinuteInSegments(segs, 120), true, '02:00 含');
+  assert.equal(isMinuteInSegments(segs, 359), true, '05:59 含');
+  assert.equal(isMinuteInSegments(segs, 360), false, '06:00 不含');
+  assert.equal(isMinuteInSegments(segs, 1320), true, '22:00 跨零点段起点含');
+  assert.equal(isMinuteInSegments(segs, 30), true, '00:30 落在次日段');
+  assert.equal(isMinuteInSegments(segs, 60), false, '01:00 终点不含');
+  assert.equal(isMinuteInSegments(segs, 720), false, '12:00 两段都不在');
+  assert.equal(isMinuteInSegments([], 720), false);
+  assert.equal(isMinuteInSegments([{ start: 300, end: 300 }], 300), false, '零长段不命中');
+  assert.equal(isMinuteInSegments(segs, NaN), false, '非法分钟 false');
+});
+
+test('availableSegmentsOf：禁用段补集按线性切分（不接回跨零点）；无禁用→全天；全天禁用→空', () => {
+  const seg = (start, end) => ({ start, end });
+  assert.deepEqual(availableSegmentsOf([]), [seg(0, 1440)], '无禁用 → 全天一段');
+  assert.deepEqual(availableSegmentsOf([seg(120, 360)]), [seg(0, 120), seg(360, 1440)], '02:00-06:00 禁用 → 可用 00:00-02:00, 06:00-24:00');
+  assert.deepEqual(availableSegmentsOf([seg(1320, 480)]), [seg(480, 1320)], '22:00-08:00 禁用 → 可用 08:00-22:00');
+  assert.deepEqual(availableSegmentsOf([seg(0, 1440)]), [], '全天禁用 → 无可用段');
+  assert.deepEqual(availableSegmentsOf([seg(0, 720), seg(720, 1440)]), [], '两段相接覆盖全天 → 无可用段');
+});
+
+test('legacyWindowToDisabled：旧 window 可用时段取补集恰一段；S-S（旧口径全天）→ []；null/空白 → []；非法 → ok:false', () => {
+  assert.deepEqual(legacyWindowToDisabled('09:00-18:00'), { ok: true, value: [{ start: 1080, end: 540 }] }, '可用 09-18 → 禁用 18:00-09:00（跨零点一段）');
+  assert.deepEqual(legacyWindowToDisabled('22:00-06:00'), { ok: true, value: [{ start: 360, end: 1320 }] }, '可用 22-06 → 禁用 06:00-22:00（同日一段）');
+  assert.deepEqual(legacyWindowToDisabled('9:5-18:00'), { ok: true, value: [{ start: 1080, end: 545 }] }, '先补零再取补集');
+  assert.deepEqual(legacyWindowToDisabled('09:00-09:00'), { ok: true, value: [] }, '起止相等＝全天可用 → 无禁用段');
+  assert.deepEqual(legacyWindowToDisabled('00:00-23:59'), { ok: true, value: [{ start: 1439, end: 0 }] }, '补集为 23:59-00:00 一分钟段');
+  assert.deepEqual(legacyWindowToDisabled(null), { ok: true, value: [] });
+  assert.deepEqual(legacyWindowToDisabled(''), { ok: true, value: [] });
+  assert.equal(legacyWindowToDisabled('25:00-99:00').ok, false, '非法串 ok:false');
+});
+
+test('disabledSegmentsOf：disabledWindows 优先；缺席时读旧 window；两者皆无 → []；任一非法 → invalid-window', () => {
+  assert.deepEqual(disabledSegmentsOf({ enabled: true, disabledWindows: ['02:00-06:00', '05:00-07:00'], window: '09:00-18:00' }), { ok: true, segments: [{ start: 120, end: 420 }] }, '新字段优先（旧 window 忽略），重叠合并');
+  assert.deepEqual(disabledSegmentsOf({ enabled: true, window: '09:00-18:00' }), { ok: true, segments: [{ start: 1080, end: 540 }] }, '只有旧字段 → 补集');
+  assert.deepEqual(disabledSegmentsOf({ enabled: true, window: null }), { ok: true, segments: [] });
+  assert.deepEqual(disabledSegmentsOf({ enabled: true }), { ok: true, segments: [] }, '两者皆无 → 全天可用');
+  assert.deepEqual(disabledSegmentsOf({ enabled: true, disabledWindows: null }), { ok: true, segments: [] }, 'disabledWindows:null 视作 []');
+  const notArray = disabledSegmentsOf({ enabled: true, disabledWindows: '02:00-06:00' });
+  assert.equal(notArray.ok, false);
+  assert.equal(notArray.reason, 'invalid-window', '非数组 → invalid-window');
+  assert.match(notArray.errors.join(';'), /must be an array/);
+  const zero = disabledSegmentsOf({ enabled: true, disabledWindows: ['02:00-02:00'] });
+  assert.equal(zero.ok, false);
+  assert.equal(zero.reason, 'invalid-window', '零长段 → invalid-window');
+  const legacyBad = disabledSegmentsOf({ enabled: true, window: '25:00-99:00' });
+  assert.equal(legacyBad.ok, false);
+  assert.equal(legacyBad.reason, 'invalid-window', '旧字段非法 → invalid-window（沿用 S7 口径）');
+  assert.deepEqual(disabledSegmentsOf(null), { ok: true, segments: [] });
+});
+
+test('switchTimeVerdict / isSwitchActive（disabledWindows 口径）：不在任一禁用段可用；跨零点段两侧禁用；非法字段不可用；多段合并', () => {
+  const night = { enabled: true, disabledWindows: ['22:00-06:00'] };
+  assert.deepEqual(switchTimeVerdict(night, minOf(12)), { within: true, reason: 'inside' });
+  assert.deepEqual(switchTimeVerdict(night, minOf(23)), { within: false, reason: 'outside' }, '22:00-06:00 跨零点：23:00 禁用');
+  assert.deepEqual(switchTimeVerdict(night, minOf(3)), { within: false, reason: 'outside' }, '03:00 禁用（次日段）');
+  assert.deepEqual(switchTimeVerdict(night, minOf(6)), { within: true, reason: 'inside' }, '06:00 终点不含 → 可用');
+  assert.equal(isSwitchActive(night, minOf(22)), false, '起点含 → 禁用');
+  assert.equal(isSwitchActive({ enabled: false, disabledWindows: [] }, minOf(12)), false, '关闭恒不可用');
+  assert.deepEqual(switchTimeVerdict({ enabled: true, disabledWindows: [] }, minOf(12)), { within: true, reason: 'all-day' }, '无禁用段 → all-day');
+  assert.deepEqual(switchTimeVerdict({ enabled: true }, minOf(12)), { within: true, reason: 'all-day' }, '字段缺席 → all-day');
+  const multi = { enabled: true, disabledWindows: ['02:00-06:00', '12:00-13:00'] };
+  assert.equal(isSwitchActive(multi, minOf(3)), false, '多段：第一段禁用');
+  assert.equal(isSwitchActive(multi, minOf(12, 30)), false, '多段：第二段禁用');
+  assert.equal(isSwitchActive(multi, minOf(8)), true, '多段：段外可用');
+  assert.equal(isSwitchActive({ enabled: true, disabledWindows: ['00:00-24:00'] }, minOf(12)), false, '全天禁用 → 恒不可用');
+  assert.equal(isSwitchActive({ enabled: true, disabledWindows: ['22:00-24:00'] }, minOf(23, 30)), false, '24:00 终点：23:30 禁用');
+  assert.equal(isSwitchActive({ enabled: true, disabledWindows: ['22:00-24:00'] }, minOf(12)), true, '24:00 终点：12:00 可用');
+  assert.match(switchTimeVerdict({ enabled: true, disabledWindows: ['02:00-02:00'] }, minOf(12)).reason, /invalid-window/, '非法字段 → 不可用（防偷跑口径）');
+  assert.equal(switchTimeVerdict({ enabled: true, disabledWindows: ['02:00-02:00'] }, minOf(12)).within, false);
+  assert.equal(switchTimeVerdict(night, 'nope').reason, 'invalid-now', '非法 now → invalid-now（带段时才解析 now）');
+  assert.equal(switchTimeVerdict(night, 'nope').within, false);
+  assert.equal(switchTimeVerdict({ enabled: true, disabledWindows: [] }, 'nope').reason, 'all-day', '无禁用段时 now 不参与判定（同旧 isWithinWindow(null,·) 先返回 all-day 的顺序）');
+  assert.deepEqual(switchTimeVerdict(night, new Date(2026, 11, 2, 23, 0)), { within: false, reason: 'outside' }, 'Date 形态 now');
+  assert.equal(isSwitchActive(night, 1.5), isSwitchActive(night, null), 'nowMinute 非整数沿用历史口径取当前时间');
+});
+
+test('validateModelPool / normalizeModelPool：disabledWindows 校验与归一（只写 disabledWindows，旧 window 转补集段）', () => {
+  assert.equal(validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, disabledWindows: ['22:00-06:00', '02:00-04:00'] }] })).ok, true, '合法多段通过');
+  const bad = validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, disabledWindows: ['02:00-02:00'] }] }));
+  assert.equal(bad.ok, false);
+  assert.match(bad.errors.join(';'), /apiSwitches\[0\]\.disabledWindows: .*must differ/);
+  const notArray = validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, disabledWindows: 'x' }] }));
+  assert.match(notArray.errors.join(';'), /disabledWindows must be an array/);
+  assert.equal(validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, disabledWindows: null }] })).ok, true, 'disabledWindows:null 视作 []');
+  const legacy = normalizeModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, window: '09:00-18:00' }] }));
+  assert.deepEqual(legacy.data.apiSwitches, [{ provider: 'a', enabled: true, disabledWindows: ['18:00-09:00'] }], '旧 window → 补集段，不再写 window');
+  const merged = normalizeModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, disabledWindows: ['12:00-13:00', '13:00-14:00', '22:00-24:00', '00:00-02:00'] }] }));
+  assert.deepEqual(merged.data.apiSwitches, [{ provider: 'a', enabled: true, disabledWindows: ['12:00-14:00', '22:00-02:00'] }], '相邻合并、跨零点接回、按起点排序');
+  const none = normalizeModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true }] }));
+  assert.deepEqual(none.data.apiSwitches, [{ provider: 'a', enabled: true, disabledWindows: [] }], '字段缺席 → []');
+});
+
+test('computeCandidates（disabledWindows 口径）：落在禁用段的 provider 剔除记 outside-window；旧 window 数据同口径', () => {
+  const mp = {
+    apiSwitches: [
+      { provider: 'a', enabled: true, disabledWindows: ['12:00-13:00'] },
+      { provider: 'b', enabled: true, disabledWindows: ['22:00-06:00'] },
+      { provider: 'c', enabled: true, window: '09:00-17:00' }, // 旧数据兼容
+    ],
+    pools: { logic: [{ provider: 'a', model: 'ma' }, { provider: 'b', model: 'mb' }, { provider: 'c', model: 'mc' }], normal: [], multimodal: [] },
+  };
+  const noon = computeCandidates(mp, { nowMinute: minOf(12, 30) });
+  assert.deepEqual(noon.logic.rows.map((e) => e.provider), ['b', 'c'], '12:30：a 在禁用段；b 段外、c 旧 window 09-17 窗内 → 可用');
+  assert.deepEqual(noon.logic.excluded, [{ provider: 'a', reason: 'outside-window' }]);
+  const night = computeCandidates(mp, { nowMinute: minOf(23) });
+  assert.deepEqual(night.logic.rows.map((e) => e.provider), ['a'], '23:00：b 在跨零点禁用段、c 旧 window 窗外，只有 a');
+  assert.deepEqual(night.logic.excluded, [{ provider: 'b', reason: 'outside-window' }, { provider: 'c', reason: 'outside-window' }]);
+  const morning = computeCandidates(mp, { nowMinute: minOf(10) });
+  assert.deepEqual(morning.logic.rows.map((e) => e.provider), ['a', 'b', 'c'], '10:00：a、b 段外，c 旧 window 窗内 → 全可用');
+  assert.deepEqual(morning.logic.excluded, []);
 });

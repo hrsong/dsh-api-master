@@ -156,7 +156,28 @@ test('providers.list：有凭据保留且 active=available=true；向后兼容�
   const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: (n) => (n === 'llm' ? llm : n === 'credentials' ? credentials : undefined) });
   const { status, json } = await call(handler, { method: 'providers.list', params: {} });
   assert.equal(status, 200);
-  assert.deepEqual(json.data, [{ id: 'deepseek-official', name: 'DeepSeek', active: true, available: true, configurable: false }]);
+  assert.deepEqual(json.data, [{ id: 'deepseek-official', name: 'DeepSeek', active: true, available: true, configurable: false, models: [] }], '凭据可用保留；models 恒为数组（llm 替身无 listModels → []）');
+});
+
+test('providers.list：models 来自 llm.listModels(provider.id)，map 成 [{id,name}]（name 缺省取 id、去重）；单个 provider 抛错/非数组 → []，不阻塞其他 provider', async () => {
+  const llm = {
+    listProviders: () => [{ id: 'deepseek-official', name: 'DeepSeek' }, { id: 'deepseek-account', name: 'DeepSeek Account' }, { id: 'some-vendor', name: 'Some Vendor' }],
+    listModels: async (provider) => {
+      if (provider === 'deepseek-official') return [{ provider, id: 'deepseek-chat', name: 'DeepSeek Chat' }, { provider, id: 'deepseek-reasoner' }, { provider, id: 'deepseek-chat', name: 'dup' }, null, { provider, id: '' }];
+      if (provider === 'deepseek-account') throw new Error('NO_ADAPTER');
+      return 'not-an-array';
+    },
+  };
+  const credentialsAll = { describe: async () => ({ configured: true }) };
+  const deepseekAccount = { resolveToken: async () => 'tok' };
+  const handler2 = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: (n) => (n === 'llm' ? llm : n === 'credentials' ? credentialsAll : n === 'deepseekAccount' ? deepseekAccount : undefined), credentialRefs: { 'some-vendor': { kind: 'api-key', ref: 'SOME_VENDOR_KEY' } } }).handler;
+  const { status, json } = await call(handler2, { method: 'providers.list', params: {} });
+  assert.equal(status, 200);
+  assert.deepEqual(json.data.map((p) => [p.id, p.models]), [
+    ['deepseek-official', [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }, { id: 'deepseek-reasoner', name: 'deepseek-reasoner' }]],
+    ['deepseek-account', []],
+    ['some-vendor', []],
+  ], 'listModels 正常 → [{id,name}]（name 缺省取 id、同 id 去重、空 id/非对象剔除）；抛错或非数组 → []，其他 provider 照常');
 });
 
 test('providers.list：account 型凭据——resolveToken 非空 token 保留，undefined 过滤', async () => {
@@ -169,7 +190,7 @@ test('providers.list：account 型凭据——resolveToken 非空 token 保留�
     } } : undefined),
   });
   const kept = await call(good.handler, { method: 'providers.list', params: {} });
-  assert.deepEqual(kept.json.data, [{ id: 'deepseek-account', name: 'DeepSeek Account', active: true, available: true, configurable: false }]);
+  assert.deepEqual(kept.json.data, [{ id: 'deepseek-account', name: 'DeepSeek Account', active: true, available: true, configurable: false, models: [] }]);
   const bad = makeHandler({
     statePath: path.join(tmpDir(), 'pools.json'),
     getService: (n) => (n === 'llm' ? llm : n === 'deepseekAccount' ? { resolveToken: async () => undefined } : undefined),
@@ -187,8 +208,8 @@ test('providers.list：includeUnavailable=true 调试开关返回全部（附 av
   const { status, json } = await call(handler, { method: 'providers.list', params: {} });
   assert.equal(status, 200);
   assert.deepEqual(json.data, [
-    { id: 'deepseek-official', name: 'DeepSeek', active: false, available: false, configurable: false },
-    { id: 'some-vendor', name: 'Some Vendor', active: false, available: false, configurable: false },
+    { id: 'deepseek-official', name: 'DeepSeek', active: false, available: false, configurable: false, models: [] },
+    { id: 'some-vendor', name: 'Some Vendor', active: false, available: false, configurable: false, models: [] },
   ]);
 });
 
@@ -206,7 +227,7 @@ test('providers.list：showUnknown=true 放行未知映射（调试口径）；�
   const llm = { listProviders: () => [{ id: 'mystery', name: 'Mystery Vendor' }] };
   const shown = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: () => llm, showUnknown: true });
   const a = await call(shown.handler, { method: 'providers.list', params: {} });
-  assert.deepEqual(a.json.data, [{ id: 'mystery', name: 'Mystery Vendor', active: true, available: true, configurable: false }]);
+  assert.deepEqual(a.json.data, [{ id: 'mystery', name: 'Mystery Vendor', active: true, available: true, configurable: false, models: [] }]);
   const hidden = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: () => llm });
   const b = await call(hidden.handler, { method: 'providers.list', params: {} });
   assert.deepEqual(b.json.data, []);
@@ -221,7 +242,7 @@ test('providers.list：credentialRefs 显式覆盖内置映射（apiKeyEnv 私�
     credentialRefs: { 'some-vendor': { kind: 'api-key', ref: 'SOME_VENDOR_KEY' } },
   });
   const a = await call(handler, { method: 'providers.list', params: {} });
-  assert.deepEqual(a.json.data, [{ id: 'some-vendor', name: 'Some Vendor', active: true, available: true, configurable: false }], '显式映射命中即保留');
+  assert.deepEqual(a.json.data, [{ id: 'some-vendor', name: 'Some Vendor', active: true, available: true, configurable: false, models: [] }], '显式映射命中即保留');
   const noOverride = makeHandler({
     statePath: path.join(tmpDir(), 'pools.json'),
     getService: (n) => (n === 'llm' ? llm : n === 'credentials' ? credentials : undefined),
@@ -234,7 +255,7 @@ test('providers.list：无凭据服务时回退查环境变量（dsh-llm-deepsee
   const llm = { listProviders: () => [{ id: 'deepseek-official', name: 'DeepSeek' }] };
   const withKey = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: () => llm, env: { DEEPSEEK_API_KEY: 'sk-test' } });
   const a = await call(withKey.handler, { method: 'providers.list', params: {} });
-  assert.deepEqual(a.json.data, [{ id: 'deepseek-official', name: 'DeepSeek', active: true, available: true, configurable: false }]);
+  assert.deepEqual(a.json.data, [{ id: 'deepseek-official', name: 'DeepSeek', active: true, available: true, configurable: false, models: [] }]);
   const withoutKey = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: () => llm, env: {} });
   const b = await call(withoutKey.handler, { method: 'providers.list', params: {} });
   assert.deepEqual(b.json.data, []);
@@ -253,8 +274,8 @@ test('providers.list：includeConfigurable=true 调试开关才并入可配置�
   const { status, json } = await call(handler, { method: 'providers.list', params: {} });
   assert.equal(status, 200);
   assert.deepEqual(json.data, [
-    { id: 'deepseek-official', name: 'DeepSeek', active: true, available: true, configurable: true },
-    { id: 'deepseek-account', name: 'DeepSeek Account', active: false, available: false, configurable: true },
+    { id: 'deepseek-official', name: 'DeepSeek', active: true, available: true, configurable: true, models: [] },
+    { id: 'deepseek-account', name: 'DeepSeek Account', active: false, available: false, configurable: true, models: [] },
   ]);
 });
 
@@ -274,13 +295,13 @@ test('collectProviders：凭据过滤、includeUnavailable、异常 fail-closed�
   const credentials = { describe: async () => ({ configured: true }) };
   assert.deepEqual(
     await collectProviders(llm, { credentials, env: {} }),
-    [{ id: 'deepseek-official', name: 'DeepSeek', active: true, available: true, configurable: false }],
+    [{ id: 'deepseek-official', name: 'DeepSeek', active: true, available: true, configurable: false, models: [] }],
     '凭据存在 → 保留'
   );
   const failing = { listProviders: () => [{ id: 'deepseek-official', name: 'DeepSeek' }] };
   assert.deepEqual(await collectProviders(failing, { credentials: { describe: async () => { throw new Error('x'); } }, env: {} }), [], '探测异常 fail-closed');
   const all = await collectProviders(failing, { credentials: { describe: async () => { throw new Error('x'); } }, env: {}, includeUnavailable: true });
-  assert.deepEqual(all, [{ id: 'deepseek-official', name: 'DeepSeek', active: false, available: false, configurable: false }], 'includeUnavailable 全返回');
+  assert.deepEqual(all, [{ id: 'deepseek-official', name: 'DeepSeek', active: false, available: false, configurable: false, models: [] }], 'includeUnavailable 全返回');
 });
 
 test('resolveCredentialSpec：内置表、显式覆盖、未知三态；DEEPSEEK_BASE_URL_ENV 名称', () => {
@@ -365,7 +386,7 @@ test('normalizeConfig：statePath/markerPath 归一与默认值；includeConfigu
 
 function modelPoolPayload(overrides = {}) {
   return {
-    apiSwitches: [{ provider: 'zai-coding-cn', enabled: true, window: null }],
+    apiSwitches: [{ provider: 'zai-coding-cn', enabled: true, disabledWindows: [] }],
     pools: { logic: [{ provider: 'zai-coding-cn', model: 'glm-5' }], normal: [], multimodal: [] },
     ...overrides,
   };
@@ -385,12 +406,13 @@ test('modelPool.get：未配置返回空默认（结构恒定）；set 后回读
 
   const after = await call(handler, { method: 'modelPool.get', params: {} });
   assert.deepEqual(after.json.data.pools.logic, [{ provider: 'zai-coding-cn', model: 'glm-5' }]);
-  assert.equal(after.json.data.apiSwitches[0].window, null, 'window null 回读（留空＝全天）');
+  assert.deepEqual(after.json.data.apiSwitches[0], { provider: 'zai-coding-cn', enabled: true, disabledWindows: [] }, 'disabledWindows 空数组回读（无禁用＝全天可用），不再写 window 字段');
   const disk = JSON.parse(nodeFs.readFileSync(path.join(dir, 'model-pool.json'), 'utf8'));
   assert.equal(disk.modelPool.pools.logic[0].model, 'glm-5', '文件内容核对');
+  assert.equal(Object.prototype.hasOwnProperty.call(disk.modelPool.apiSwitches[0], 'window'), false, '落盘只有 disabledWindows，无旧字段 window');
 });
 
-test('modelPool.set：非法配置 400 不落盘；缺参 400；window 归一补零', async () => {
+test('modelPool.set：非法配置 400 不落盘；缺参 400；旧字段 window 归一补零并转成禁用补集段', async () => {
   const dir = tmpDir();
   const modelPoolStatePath = path.join(dir, 'model-pool.json');
   const { handler } = makeHandler({ modelPoolStatePath });
@@ -403,10 +425,31 @@ test('modelPool.set：非法配置 400 不落盘；缺参 400；window 归一补
   const dup = await call(handler, { method: 'modelPool.set', params: modelPoolPayload({ pools: { logic: [{ provider: 'a', model: 'm1' }, { provider: 'a', model: 'm1' }], normal: [], multimodal: [] } }) });
   assert.equal(dup.status, 400);
   assert.match(dup.json.error, /duplicated route/);
+  // 旧字段 window（可用时段 09:05-18:00）只读兼容：写盘转成补集禁用段 18:00-09:05（跨零点一段），不再写 window
   const norm = await call(handler, { method: 'modelPool.set', params: modelPoolPayload({ apiSwitches: [{ provider: 'a', enabled: true, window: '9:5-18:00' }] }) });
   assert.equal(norm.status, 200);
   const got = await call(handler, { method: 'modelPool.get', params: {} });
-  assert.equal(got.json.data.apiSwitches[0].window, '09:05-18:00', '归一补零后落盘');
+  assert.deepEqual(got.json.data.apiSwitches[0], { provider: 'a', enabled: true, disabledWindows: ['18:00-09:05'] }, 'window 补零后取补集落成 disabledWindows');
+});
+
+test('modelPool.set：disabledWindows 校验——非数组/非法段/零长段 400；跨零点与 24:00 终点合法；重叠相邻段保存前合并', async () => {
+  const dir = tmpDir();
+  const { handler } = makeHandler({ modelPoolStatePath: path.join(dir, 'model-pool.json') });
+  for (const [label, sw, re] of [
+    ['非数组', { provider: 'a', enabled: true, disabledWindows: '02:00-06:00' }, /disabledWindows must be an array/],
+    ['非法串', { provider: 'a', enabled: true, disabledWindows: ['2-6'] }, /invalid time segment/],
+    ['终点 24:30', { provider: 'a', enabled: true, disabledWindows: ['02:00-24:30'] }, /time segment end out of range/],
+    ['零长段', { provider: 'a', enabled: true, disabledWindows: ['02:00-02:00'] }, /must differ/],
+  ]) {
+    const r = await call(handler, { method: 'modelPool.set', params: modelPoolPayload({ apiSwitches: [sw] }) });
+    assert.equal(r.status, 400, `${label} → 400`);
+    assert.match(r.json.error, re, `${label} 错误文案`);
+  }
+  const ok = await call(handler, { method: 'modelPool.set', params: modelPoolPayload({ apiSwitches: [{ provider: 'a', enabled: true, disabledWindows: ['22:00-06:00', '12:00-13:00', '13:00-14:00', '23:00-24:00', '06:00-06:30'] }] }) });
+  assert.equal(ok.status, 200, '跨零点段与 24:00 终点合法');
+  const got = await call(handler, { method: 'modelPool.get', params: {} });
+  // 22:00-06:00 ∪ 23:00-24:00 ∪ 06:00-06:30 → 跨零点合并为 22:00-06:30；12:00-13:00 与 13:00-14:00 相邻 → 12:00-14:00
+  assert.deepEqual(got.json.data.apiSwitches[0].disabledWindows, ['12:00-14:00', '22:00-06:30'], '保存前归一：重叠/相邻合并、跨零点接回一段、按起点排序');
 });
 
 /* ---------- ⑤ 普通池双向同步（allowedModels.get/set） ---------- */
