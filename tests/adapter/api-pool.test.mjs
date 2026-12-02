@@ -179,6 +179,58 @@ test('P9 poolAllowsCandidate: null 集恒放行；leader-slot/request-payload �
   assert.equal(api.isPoolAutoSource('allowlist'), true);
 });
 
+// —— 会话池粒度改 API（用户裁决 2026-12-02「可以基于 provider 分类，但是粒度必须是 api」） ——
+
+test('P9c sessionPoolAllows/会话池 API 粒度：精确 API 键命中；同 provider 不同 model 不命中；旧裸 provider 值命中全部 model；null 恒放行', () => {
+  const set = new Set(['p1::m1', 'p-legacy']); // 新键一行 ＋ 旧 provider 级一行（normalize 原样保留）
+  assert.equal(api.sessionPoolAllows(null, 'p1', 'm1'), true, 'null＝不限制');
+  assert.equal(api.sessionPoolAllows(set, 'p1', 'm1'), true, 'provider::model 精确命中');
+  assert.equal(api.sessionPoolAllows(set, 'p1', 'm2'), false, '同 provider 不同 model 不命中（粒度=API，用户裁决）');
+  assert.equal(api.sessionPoolAllows(set, 'p-legacy', 'any'), true, '旧裸 provider 值命中该 provider 任意 model');
+  assert.equal(api.sessionPoolAllows(set, 'p-legacy', ''), true, '旧裸 provider 值命中无 model 候选');
+  assert.equal(api.sessionPoolAllows(set, 'p2', 'm1'), false, '其他 provider 不命中');
+  assert.equal(api.poolAllowsCandidate(set, { provider: 'p1', model: 'm1' }, 'allowlist'), true, 'poolAllowsCandidate 走同一规则');
+  assert.equal(api.poolAllowsCandidate(set, { provider: 'p1', model: 'm2' }, 'allowlist'), false, 'poolAllowsCandidate：同 provider 不同 model 剔除');
+  assert.equal(api.poolAllowsCandidate(set, { provider: 'p-legacy', model: 'whatever' }, 'legacy-state'), true, 'poolAllowsCandidate：旧 provider 级行命中全部 model');
+  assert.equal(api.poolAllowsCandidate(set, { provider: 'p9' }, 'model-current'), false);
+});
+
+test('P9d sessionAllowSetOf 行值原样（2026-12-02）：新键行收 provider::model、旧行收裸 provider；混合槽位同集共存', () => {
+  const pool = { useSystem: false, configureTeam: true, configureTask: true, apis: [
+    { name: 'P One · m1', main: 'p1::m1', team: 'p1::m1', task: 'p1::m1' },
+    { name: 'p-legacy', main: 'p-legacy', team: '', task: 'p-legacy' },
+  ] };
+  const main = api.sessionAllowSetOf(pool, 'lead');
+  const task = api.sessionAllowSetOf(pool, 'subagent');
+  assert.deepEqual([...main].sort(), ['p-legacy', 'p1::m1'], '主对话列：新键行值原样＋旧行值原样（不再取 name）');
+  assert.deepEqual([...task].sort(), ['p-legacy', 'p1::m1'], '任务席列同规则（configureTask 独立列）');
+  // 新键行只命中精确 API、旧行命中全部 model——与 P9c 判定闭合
+  assert.equal(api.poolAllowsCandidate(main, { provider: 'p1', model: 'm2' }, 'allowlist'), false, '新键行不外溢到同 provider 其他 model');
+  assert.equal(api.poolAllowsCandidate(main, { provider: 'p-legacy', model: 'm9' }, 'allowlist'), true, '旧行命中该 provider 全部 model');
+});
+
+test('P9e planCandidates 会话池 API 粒度：excludedBySessionPool 按 provider::model 精确剔除；旧行值剔除该 provider 全部 model', () => {
+  const mp = { apiSwitches: [
+    { provider: 'p1', enabled: true, disabledWindows: [] },
+    { provider: 'p2', enabled: true, disabledWindows: [] },
+    { provider: 'p-legacy', enabled: true, disabledWindows: [] },
+  ], pools: { normal: [
+    { provider: 'p1', model: 'm1', enabled: true },
+    { provider: 'p1', model: 'm2', enabled: true },
+    { provider: 'p2', model: 'm2', enabled: true },
+    { provider: 'p-legacy', model: 'lg1', enabled: true },
+  ] } };
+  // 精确键池：只放 p1::m1 → p1::m2、p2::m2 被剔除；p-legacy 行是旧 provider 级 → 命中全部 model
+  const r = api.planCandidates({ taskKind: 'normal', modelPool: mp, poolSet: new Set(['p1::m1', 'p-legacy']), switchTable: api.switchTableOf(mp), nowMinute: 12 * 60, fallbackRequests: [] });
+  const available = r.poolAll.filter((it) => it.available).map((it) => `${it.api.provider}::${it.api.model}`);
+  assert.deepEqual(available, ['p1::m1', 'p-legacy::lg1'], '精确键＋旧 provider 级命中；同 provider 其他 model 剔除');
+  assert.deepEqual(r.excludedBySessionPool.map((e) => `${e.provider}::${e.model}`).sort(), ['p1::m2', 'p2::m2'], 'excludedBySessionPool 标记按 provider::model 精确记录');
+  // 空键池：全禁（显式空 Set 语义不变）
+  const r2 = api.planCandidates({ taskKind: 'normal', modelPool: mp, poolSet: new Set(), switchTable: api.switchTableOf(mp), nowMinute: 12 * 60, fallbackRequests: [] });
+  assert.equal(r2.poolAll.every((it) => !it.available), true, '空 Set＝显式全禁（语义不变）');
+  assert.equal(r2.excludedBySessionPool.length, 4, '全量行记入 excludedBySessionPool');
+});
+
 test('P9b 继承链路由级（QA 实测 SG-2 修复，用户裁决 2026-12-02）：任务席未单独配置 → 取团队席有效列，不再直接跳 main', () => {
   // 判别性池：configureTeam=true（团队席独立且≠主对话）、configureTask=false
   const pool = { useSystem: false, configureTeam: true, configureTask: false, apis: [

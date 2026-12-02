@@ -230,34 +230,43 @@ test('callApi 把 {ok:false,error} 折成失败结果；ok:true 归一 data；�
   assert.match(thrown.error, /boom/);
 });
 
-/* ---------- ④ initEditState 纯函数 ---------- */
+/* ---------- ④ initEditState 纯函数（2026-12-02 粒度改 API：行＝provider×model，键 name=`provider::model`） ---------- */
 
-test('initEditState：null 槽位走全默认（useSystem 勾、席位不勾、行全不勾）；providers 建行', () => {
-  const state = api.initEditState(null, [{ id: 'p1', name: 'P One' }, { id: 'p2', name: 'P Two' }]);
+test('initEditState：null 槽位走全默认（useSystem 勾、席位不勾、行全不勾）；providers.models 建全量 API 行；无 models 的 provider 退「（无模型）」行', () => {
+  const state = api.initEditState(null, [
+    { id: 'p1', name: 'P One', models: [{ id: 'm1' }, { id: 'm2' }] },
+    { id: 'p2', name: 'P Two' },
+  ]);
   assert.deepEqual(
-    { useSystem: state.useSystem, configureTeam: state.configureTeam, configureTask: state.configureTask },
-    { useSystem: true, configureTeam: false, configureTask: false }
+    { useSystem: state.useSystem, configureTeam: state.configureTeam, configureTask: state.configureTask, groups: state.groups },
+    { useSystem: true, configureTeam: false, configureTask: false, groups: [] }
   );
-  assert.equal(state.rows.length, 2);
-  assert.deepEqual(state.rows[0], { name: 'p1', label: 'P One', main: false, team: false, task: false, stale: false });
+  assert.equal(state.rows.length, 3, 'p1 两个 model ＋ p2 无模型退一行');
+  assert.deepEqual(state.rows[0], { name: 'p1::m1', label: 'P One · m1', provider: 'p1', providerLabel: 'P One', model: 'm1', main: false, team: false, task: false, stale: false }, '行键=provider::model、行名=显示标签');
+  assert.equal(state.rows[2].noModel, true, '无模型 provider → noModel 行（不可勾、不落盘）');
 });
 
-test('initEditState：存储槽位覆盖勾选态；失配 name 建 stale 行标黄（风险 3）', () => {
+test('initEditState：存储槽位覆盖勾选态；新键失配建 stale 行标黄；旧裸 provider 级行归 groups（组头级，不落组内行）', () => {
   const stored = {
     useSystem: false, configureTeam: true, configureTask: false,
     apis: [
       { name: 'p1', main: 'p1', team: '', task: 'p1' },
-      { name: 'gone-api', main: 'gone-api', team: '', task: '' }
+      { name: 'p1::m2', main: '', team: 'p1::m2', task: '' },
+      { name: 'gone::m9', main: 'gone::m9', team: '', task: '' },
+      { name: 'gone-provider', main: 'gone-provider', team: '', task: '' }
     ]
   };
-  const state = api.initEditState(stored, [{ id: 'p1', name: 'P One' }]);
+  const state = api.initEditState(stored, [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }, { id: 'm2' }] }]);
   assert.equal(state.useSystem, false);
   assert.equal(state.configureTeam, true);
-  assert.equal(state.rows.length, 2);
-  assert.equal(state.rows[0].main, true);
-  assert.equal(state.rows[0].team, false, '空串=不勾');
-  assert.equal(state.rows[0].task, true);
-  assert.equal(state.rows[1].stale, true, 'providers 清单外的 name 标 stale');
+  assert.equal(state.rows.length, 3, '清单两行 ＋ gone::m9 stale 行（无模型行不建）');
+  const m1 = state.rows.find((r) => r.name === 'p1::m1');
+  const m2 = state.rows.find((r) => r.name === 'p1::m2');
+  assert.deepEqual({ main: m1.main, team: m1.team, task: m1.task }, { main: false, team: false, task: false }, '清单内新键行初值 false，由精确命中行覆盖');
+  assert.deepEqual({ main: m2.main, team: m2.team, task: m2.task }, { main: false, team: true, task: false }, 'p1::m2 精确命中 → team 勾');
+  const gone = state.rows.find((r) => r.name === 'gone::m9');
+  assert.equal(gone.stale, true, '清单外新键行标 stale 保数据');
+  assert.deepEqual(state.groups, [{ provider: 'p1', main: true, team: false, task: true, touched: false, stale: false }, { provider: 'gone-provider', main: true, team: false, task: false, touched: false, stale: true }], '旧裸 provider 级行归组头（p1 正常、gone-provider 标 stale），不落组内行');
 });
 
 /* ---------- ⑤ 入口按钮渲染与徽标 ---------- */
@@ -327,11 +336,12 @@ function renderDialogOnce(harness, sessionId = 'session-abcd1234', { open = true
   return api.ApiPoolDialog({ sessionId });
 }
 
-/** 把面板 state 直接摆到「已解锁＋两行数据」形态（cells 索引见组件 hook 序）。 */
+/** 把面板 state 直接摆到「已解锁＋两行数据」形态（cells 索引见组件 hook 序）。
+ *  2026-12-02 粒度改 API：rows 行键 name=`provider::model`；尾部追加 groups(12)＝旧 provider 级行。 */
 function dialogCells(harness) {
   return {
     life: 0, open: 2, loading: 3, error: 4, useSystem: 5, configureTeam: 6, configureTask: 7, rows: 8, busy: 9, toast: 10,
-    globalNormal: 11
+    globalNormal: 11, groups: 12
   };
 }
 
@@ -382,22 +392,22 @@ test('继承列：席位不勾单独配置 → 对应列 Checkbox 灰显且镜�
   const index = dialogCells(harness);
   harness.cells[index.useSystem] = { value: false }; // 解锁
   harness.cells[index.rows] = { value: [
-    { name: 'p1', label: 'P One', main: true, team: false, task: false, stale: false },
-    { name: 'p2', label: 'P Two', main: false, team: false, task: false, stale: false }
+    { name: 'p1::m1', label: 'P One · m1', provider: 'p1', providerLabel: 'P One', model: 'm1', main: true, team: false, task: false, stale: false },
+    { name: 'p2::m2', label: 'P Two · m2', provider: 'p2', providerLabel: 'P Two', model: 'm2', main: false, team: false, task: false, stale: false }
   ] };
   const tree = renderDialogOnce(harness);
-  // p1 团队席列：镜像 main=true、disabled（configureTeam=false）
-  const p1Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 团队席');
-  const p1Task = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 任务席');
-  assert.ok(p1Team, '找不到 p1 团队席列');
+  // p1·m1 团队席列：镜像 main=true、disabled（configureTeam=false）
+  const p1Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'P One · m1 团队席');
+  const p1Task = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'P One · m1 任务席');
+  assert.ok(p1Team, '找不到 p1·m1 团队席列');
   assert.equal(p1Team.p.label, '', '表格勾选框内部 label 必须为空串（否则长文本撑破 72px 列）');
-  assert.equal(p1Team.p.title, 'p1 团队席', '语义放 title（悬停提示/可访问性兜底）');
+  assert.equal(p1Team.p.title, 'P One · m1 团队席', '语义放 title（悬停提示/可访问性兜底）');
   assert.equal(p1Team.p.checked, true, '镜像：main 勾 → 团队席显示勾');
   assert.equal(p1Team.p.disabled, true, '未单独配置 → 只读灰显');
   assert.equal(p1Task.p.checked, true);
   assert.equal(p1Task.p.disabled, true);
   // p2：main 不勾 → 镜像列也不勾
-  const p2Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p2 团队席');
+  const p2Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'P Two · m2 团队席');
   assert.equal(p2Team.p.checked, false, '镜像：main 不勾 → 团队席不勾');
   // 灰显容器已解除（解锁态容器无 style 或不含灰显样式）
   const body = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'body');
@@ -410,13 +420,13 @@ test('继承列：勾选「单独配置」后对应列可独立编辑（disabled
   harness.cells[index.useSystem] = { value: false };
   harness.cells[index.configureTeam] = { value: true }; // 团队席单独配置
   harness.cells[index.rows] = { value: [
-    { name: 'p1', label: 'P One', main: true, team: false, task: false, stale: false }
+    { name: 'p1::m1', label: 'P One · m1', provider: 'p1', providerLabel: 'P One', model: 'm1', main: true, team: false, task: false, stale: false }
   ] };
   const tree = renderDialogOnce(harness);
-  const p1Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 团队席');
+  const p1Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'P One · m1 团队席');
   assert.equal(p1Team.p.disabled, false, '勾选单独配置 → 可编辑');
   assert.equal(p1Team.p.checked, false, '独立值（team=false，不镜像 main=true）');
-  const p1Task = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 任务席');
+  const p1Task = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'P One · m1 任务席');
   assert.equal(p1Task.p.disabled, true, '任务席仍未单独配置 → 灰显镜像');
 });
 
@@ -430,8 +440,8 @@ test('打开面板：surface.setOpen(true) → portal 浮层出现；拉取 effe
   const surface = api.surfaceFor('session-abcd1234');
   const originalFetch = globalThis.fetch;
   const fetchBox = makeFetch({
-    'pool.get': { useSystem: false, configureTeam: false, configureTask: false, apis: [{ name: 'p1', main: 'p1', team: '', task: '' }], updatedAt: 1 },
-    'providers.list': [{ id: 'p1', name: 'P One', active: true, configurable: false }]
+    'pool.get': { useSystem: false, configureTeam: false, configureTask: false, apis: [{ name: 'P One · m1', main: 'p1::m1', team: '', task: '' }], updatedAt: 1 },
+    'providers.list': [{ id: 'p1', name: 'P One', active: true, configurable: false, models: [{ id: 'm1' }] }]
   });
   globalThis.fetch = fetchBox.fetchImpl;
   try {
@@ -458,24 +468,27 @@ test('打开面板：surface.setOpen(true) → portal 浮层出现；拉取 effe
   assert.deepEqual(fetchBox.calls.map((c) => c.method), ['pool.get', 'providers.list', 'modelPool.get'], '面板打开拉三法（含全局普通池供继承链镜像）');
   assert.equal(fetchBox.calls[0].init.body, '{"method":"pool.get","params":{"sessionId":"session-abcd1234"}}');
   const loaded = renderDialogOnce(harness, 'session-abcd1234');
-  const p1Main = findNode(loaded, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 主对话');
-  assert.ok(p1Main, 'providers 行已建');
+  const p1Main = findNode(loaded, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'P One · m1 主对话');
+  assert.ok(p1Main, 'providers.models 的 API 行已建（行名＝provider · model）');
   assert.equal(p1Main.p.label, '', '表格勾选框内部 label 为空串（长文本不外溢）');
-  assert.equal(p1Main.p.checked, true, '存储槽位勾选态已初始化（main=p1 非空）');
+  assert.equal(p1Main.p.checked, true, '存储槽位勾选态已初始化（main=p1::m1 非空，按行值命中行键）');
   const body = findNode(loaded, (n) => n.p?.['data-dsh-api-master'] === 'body');
   assert.ok(!body.p.style || body.p.style.opacity !== '0.45', '存储槽位 useSystem=false → 面板解锁');
 });
 
 /* ---------- ⑧ 保存体契约（勾=name、不勾=空串） ---------- */
 
-test('保存：点「保存」→ pool.set body 的 apis 勾=name、不勾=空串；成功后 toast', async () => {
+test('保存：点「保存」→ pool.set body 的逐 API 行勾=provider::model 键、name=显示标签、不勾=空串；未触碰旧行原样保留；成功后 toast', async () => {
   const harness = createHookHarness();
   const index = dialogCells(harness);
   harness.cells[index.useSystem] = { value: false };
   harness.cells[index.configureTeam] = { value: true };
   harness.cells[index.rows] = { value: [
-    { name: 'p1', label: 'P One', main: true, team: false, task: false, stale: false },
-    { name: 'p2', label: 'P Two', main: false, team: false, task: false, stale: false }
+    { name: 'p1::m1', label: 'P One · m1', provider: 'p1', providerLabel: 'P One', model: 'm1', main: true, team: false, task: false, stale: false },
+    { name: 'p2::m2', label: 'P Two · m2', provider: 'p2', providerLabel: 'P Two', model: 'm2', main: false, team: false, task: false, stale: false }
+  ] };
+  harness.cells[index.groups] = { value: [
+    { provider: 'p-legacy', main: true, team: false, task: false, touched: false, stale: false }
   ] };
   const tree = renderDialogOnce(harness);
   const saveButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存');
@@ -500,9 +513,10 @@ test('保存：点「保存」→ pool.set body 的 apis 勾=name、不勾=空�
   assert.deepEqual(params.pool.useSystem, false);
   assert.deepEqual(params.pool.configureTeam, true);
   assert.deepEqual(params.pool.apis, [
-    { name: 'p1', main: 'p1', team: '', task: '' },
-    { name: 'p2', main: '', team: '', task: '' }
-  ], '勾=name、不勾=空串');
+    { name: 'p-legacy', main: 'p-legacy', team: '', task: '' },
+    { name: 'P One · m1', main: 'p1::m1', team: '', task: '' },
+    { name: 'P Two · m2', main: '', team: '', task: '' }
+  ], '逐 API 行勾=provider::model 键、name=显示标签、不勾=空串；未触碰旧 provider 级行原样保留');
   const afterSave = renderDialogOnce(harness);
   const toast = findNode(afterSave, (n) => n.p?.['data-dsh-api-master'] === 'toast');
   assert.ok(toast, '保存成功面板内 toast');
@@ -2212,23 +2226,23 @@ test('方向键切换选项卡后焦点跟随到新选项卡按钮', () => {
 
 /* ---------- 会话池继承链（用户裁决 2026-12-02：全局普通池 → 主对话 → 团队席 → 任务席） ---------- */
 
-test('继承链：useSystem=true 时主对话列勾选镜像全局普通池；团队席镜像主对话；任务席镜像团队席', () => {
+test('继承链：useSystem=true 时主对话列按 provider::model 镜像全局普通池；团队席镜像主对话；任务席镜像团队席', () => {
   const harness = createHookHarness();
   const index = dialogCells(harness);
   harness.cells[index.useSystem] = { value: true };
   harness.cells[index.configureTeam] = { value: false };
   harness.cells[index.configureTask] = { value: false };
   harness.cells[index.rows] = { value: [
-    { name: 'a', label: 'A', main: false, team: false, task: false, stale: false },
-    { name: 'b', label: 'B', main: true, team: false, task: false, stale: false },
+    { name: 'a::m1', label: 'A · m1', provider: 'a', providerLabel: 'A', model: 'm1', main: false, team: false, task: false, stale: false },
+    { name: 'b::m2', label: 'B · m2', provider: 'b', providerLabel: 'B', model: 'm2', main: true, team: false, task: false, stale: false },
   ] };
-  harness.cells[index.globalNormal] = { value: ['a'] }; // 全局普通池只含 a
+  harness.cells[index.globalNormal] = { value: [{ provider: 'a', model: 'm1' }] }; // 全局普通池只含 a::m1（API 级条目）
   const tree = renderDialogOnce(harness, 'session-abcd1234');
   const body = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'body');
   const checks = findAll(body, (n) => typeName(n.t) === 'Checkbox' && typeof n.p?.title === 'string' && n.p.title !== '');
   // 每行 3 个勾选框，顺序 main/team/task
-  assert.deepEqual(checks.slice(0, 3).map((c) => c.p.checked), [true, true, true], 'a 在全局普通池：三列全勾（继承链逐级传递）');
-  assert.deepEqual(checks.slice(3, 6).map((c) => c.p.checked), [false, false, false], 'b 不在全局普通池：主对话不勾，团队/任务席跟着不勾（忽略行内残留的 main=true）');
+  assert.deepEqual(checks.slice(0, 3).map((c) => c.p.checked), [true, true, true], 'a::m1 在全局普通池：三列全勾（继承链逐级传递）');
+  assert.deepEqual(checks.slice(3, 6).map((c) => c.p.checked), [false, false, false], 'b::m2 不在全局普通池：主对话不勾，团队/任务席跟着不勾（粒度=API，b 的 provider 名相撞也不勾）');
   assert.match(checks[0].p.title, /继承全局普通池/, '主对话勾选框 title 标注继承来源');
 });
 
@@ -2239,8 +2253,8 @@ test('继承链：configureTeam=true 时团队席取行内值（不再镜像主�
   harness.cells[index.configureTeam] = { value: true };
   harness.cells[index.configureTask] = { value: false };
   harness.cells[index.rows] = { value: [
-    { name: 'a', label: 'A', main: true, team: false, task: false, stale: false },
-    { name: 'b', label: 'B', main: false, team: true, task: false, stale: false },
+    { name: 'a::m1', label: 'A · m1', provider: 'a', providerLabel: 'A', model: 'm1', main: true, team: false, task: false, stale: false },
+    { name: 'b::m2', label: 'B · m2', provider: 'b', providerLabel: 'B', model: 'm2', main: false, team: true, task: false, stale: false },
   ] };
   const tree = renderDialogOnce(harness, 'session-abcd1234');
   const body = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'body');
@@ -2256,10 +2270,10 @@ test('继承链：继承态下改任意列 → 镜像态先固化再解锁 useSy
   harness.cells[index.configureTeam] = { value: false };
   harness.cells[index.configureTask] = { value: false };
   harness.cells[index.rows] = { value: [
-    { name: 'a', label: 'A', main: false, team: false, task: false, stale: false },
-    { name: 'b', label: 'B', main: false, team: false, task: false, stale: false },
+    { name: 'a::m1', label: 'A · m1', provider: 'a', providerLabel: 'A', model: 'm1', main: false, team: false, task: false, stale: false },
+    { name: 'b::m2', label: 'B · m2', provider: 'b', providerLabel: 'B', model: 'm2', main: false, team: false, task: false, stale: false },
   ] };
-  harness.cells[index.globalNormal] = { value: ['a'] };
+  harness.cells[index.globalNormal] = { value: [{ provider: 'a', model: 'm1' }] };
   const tree = renderDialogOnce(harness, 'session-abcd1234');
   const body = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'body');
   const checks = findAll(body, (n) => typeName(n.t) === 'Checkbox' && typeof n.p?.title === 'string' && n.p.title !== '');
@@ -2267,8 +2281,8 @@ test('继承链：继承态下改任意列 → 镜像态先固化再解锁 useSy
   checks[5].p.onChange(true);
   const rows = harness.cells[index.rows].value;
   assert.equal(harness.cells[index.useSystem].value, false, '改动后 useSystem 解锁');
-  assert.deepEqual(rows[0], { name: 'a', label: 'A', main: true, team: true, task: true, stale: false }, 'a：镜像态固化（原来三列全继承）');
-  assert.deepEqual(rows[1], { name: 'b', label: 'B', main: false, team: false, task: true, stale: false }, 'b：镜像态固化后再改任务席');
+  assert.deepEqual(rows[0], { name: 'a::m1', label: 'A · m1', provider: 'a', providerLabel: 'A', model: 'm1', main: true, team: true, task: true, stale: false }, 'a::m1：镜像态固化（原来三列全继承）');
+  assert.deepEqual(rows[1], { name: 'b::m2', label: 'B · m2', provider: 'b', providerLabel: 'B', model: 'm2', main: false, team: false, task: true, stale: false }, 'b::m2：镜像态固化后再改任务席');
 });
 
 test('服务端 resolveEffectiveApis 继承链：任务席默认继承团队席（团队席未单独配置时再继承主对话）', async () => {
@@ -2279,4 +2293,132 @@ test('服务端 resolveEffectiveApis 继承链：任务席默认继承团队席�
   assert.deepEqual(pool.resolveEffectiveApis(teamOnly), { main: [{ name: 'a', value: 'a' }], team: [{ name: 'a', value: '' }], task: [{ name: 'a', value: '' }] }, '团队席独立为空 → 任务席继承团队席（空），不再跳到 main');
   const taskOnly = { ...base, configureTask: true, apis: [{ name: 'a', main: 'a', team: '', task: '' }] };
   assert.deepEqual(pool.resolveEffectiveApis(taskOnly), { main: [{ name: 'a', value: 'a' }], team: [{ name: 'a', value: 'a' }], task: [{ name: 'a', value: '' }] }, '任务席独立为空 → 团队席仍继承 main');
+});
+
+/* ---------- 会话池粒度改 API（用户裁决 2026-12-02「粒度必须是 api」）：命中键、分组渲染、旧 provider 级组头 ---------- */
+
+test('sessionPoolAllows：provider::model 精确命中；裸 provider 旧值命中该 provider 全部 model；null 恒放行', () => {
+  const set = new Set(['p1::m1', 'p-legacy']);
+  assert.equal(api.sessionPoolAllows(null, 'p1', 'm1'), true, 'null＝不限制');
+  assert.equal(api.sessionPoolAllows(set, 'p1', 'm1'), true, '精确 API 键命中');
+  assert.equal(api.sessionPoolAllows(set, 'p1', 'm2'), false, '同 provider 不同 model 不命中（API 粒度）');
+  assert.equal(api.sessionPoolAllows(set, 'p-legacy', 'any-model'), true, '旧裸 provider 值命中该 provider 任意 model');
+  assert.equal(api.sessionPoolAllows(set, 'p2', 'm1'), false, '其他 provider 不命中');
+  assert.equal(api.sessionPoolAllows(new Set(), 'p1', 'm1'), false, '空 Set＝显式全禁');
+});
+
+test('分组渲染：provider 名做组头，组内每 model 一行显示 provider · model；勾选写 provider::model 键', async () => {
+  const harness = createHookHarness();
+  const index = dialogCells(harness);
+  harness.cells[index.useSystem] = { value: false };
+  harness.cells[index.rows] = { value: [
+    { name: 'p1::m1', label: 'P One · m1', provider: 'p1', providerLabel: 'P One', model: 'm1', main: false, team: false, task: false, stale: false },
+    { name: 'p1::m2', label: 'P One · m2', provider: 'p1', providerLabel: 'P One', model: 'm2', main: false, team: false, task: false, stale: false },
+    { name: 'p2::m2', label: 'P Two · m2', provider: 'p2', providerLabel: 'P Two', model: 'm2', main: false, team: false, task: false, stale: false },
+  ] };
+  let tree = renderDialogOnce(harness, 'session-abcd1234');
+  const heads = findAll(tree, (n) => n.p?.['data-dsh-api-master'] === 'group-head');
+  assert.deepEqual(heads.map((h) => h.p['data-provider']), ['p1', 'p2'], '两个 provider 组头（按 provider 分组）');
+  assert.match(texts(heads[0]).join(' '), /P One/, '组头显示 provider 名');
+  assert.equal(findNode(heads[0], (n) => typeName(n.t) === 'Checkbox'), undefined, '无旧行的组头不放勾选框');
+  const apiRows = findAll(tree, (n) => n.p?.['data-dsh-api-master'] === 'row');
+  assert.deepEqual(apiRows.map((r) => r.p['data-api']), ['p1::m1', 'p1::m2', 'p2::m2'], '组内 API 行按 provider 聚集（组头行后跟组内行）');
+  const m1Name = findNode(apiRows[0], (n) => n.p?.style?.fontSize === '13px');
+  assert.match(texts(apiRows[0]).join(' '), /P One · m1/, 'API 行显示 provider · model');
+  // 勾选写键：点 p1::m1 主对话 → 保存体 main=p1::m1、name=显示标签
+  const m1Main = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'P One · m1 主对话');
+  m1Main.p.onChange(true);
+  tree = renderDialogOnce(harness, 'session-abcd1234'); // 重渲染取新闭包（onChange 后 rows 已更新）
+  const fetchBox = makeFetch({ 'pool.set': { updatedAt: 123 } });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetchBox.fetchImpl;
+  try {
+    const saveButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存');
+    saveButton.p.onClick();
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const saved = fetchBox.calls[0].params.pool.apis;
+  assert.deepEqual(saved, [
+    { name: 'P One · m1', main: 'p1::m1', team: '', task: '' },
+    { name: 'P One · m2', main: '', team: '', task: '' },
+    { name: 'P Two · m2', main: '', team: '', task: '' }
+  ], '勾选值＝provider::model 键，name＝显示标签（provider · model）');
+});
+
+test('旧 provider 级行：组头三列勾选框（值=裸 provider）＋旧版标注；点组头框固化组内逐 API 行；保存旧行保留', async () => {
+  const harness = createHookHarness();
+  const index = dialogCells(harness);
+  harness.cells[index.useSystem] = { value: false };
+  harness.cells[index.configureTask] = { value: true };
+  harness.cells[index.rows] = { value: [
+    { name: 'p1::m1', label: 'P One · m1', provider: 'p1', providerLabel: 'P One', model: 'm1', main: false, team: false, task: false, stale: false },
+    { name: 'p1::m2', label: 'P One · m2', provider: 'p1', providerLabel: 'P One', model: 'm2', main: false, team: false, task: false, stale: false },
+  ] };
+  harness.cells[index.groups] = { value: [
+    { provider: 'p1', main: true, team: false, task: false, touched: false, stale: false }
+  ] };
+  let tree = renderDialogOnce(harness, 'session-abcd1234');
+  const head = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'group-head');
+  assert.match(texts(head).join(' '), /旧版 provider 级，保存后转换为逐 API 勾选/, '组头标注旧版提示');
+  const headMain = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 主对话（旧版 provider 级：该 provider 全部模型）');
+  const headTask = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 任务席（旧版 provider 级：该 provider 全部模型）');
+  assert.ok(headMain && headTask, '组头三列勾选框（值=裸 provider，语义=该 provider 全部 model）');
+  assert.equal(headMain.p.checked, true, '旧行 main=p1 → 组头框勾选');
+  assert.equal(headTask.p.disabled, false, '任务席单独配置已勾 → 组头任务席框可编辑');
+
+  // ① 未触碰直接保存：旧行原样保留（normalize 不改写，匹配层命中该 provider 全部 model）
+  const fetchBox1 = makeFetch({ 'pool.set': { updatedAt: 123 } });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetchBox1.fetchImpl;
+  try {
+    findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存').p.onClick();
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.deepEqual(fetchBox1.calls[0].params.pool.apis.find((r) => r.name === 'p1'), { name: 'p1', main: 'p1', team: '', task: '' }, '未触碰旧行原样保留（值=裸 provider）');
+
+  // ② 点组头 main 勾选框 → 组内两行 main 同步固化、touched=true；再保存不再写旧行
+  tree = renderDialogOnce(harness, 'session-abcd1234');
+  const headAgain = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'group-head');
+  findNode(headAgain, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 主对话（旧版 provider 级：该 provider 全部模型）').p.onChange(false);
+  const rowsState = harness.cells[index.rows].value;
+  assert.deepEqual(rowsState.map((r) => r.main), [false, false], '组内逐 API 行随组头固化（取消勾选）');
+  assert.equal(harness.cells[index.groups].value[0].touched, true, '触碰后 touched=true（保存不再写旧 provider 级行）');
+  tree = renderDialogOnce(harness, 'session-abcd1234'); // 重渲染取新闭包
+  const fetchBox2 = makeFetch({ 'pool.set': { updatedAt: 456 } });
+  globalThis.fetch = fetchBox2.fetchImpl;
+  try {
+    findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存').p.onClick();
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(fetchBox2.calls[0].params.pool.apis.some((r) => r.name === 'p1' && !r.name.includes('·')), false, '固化后不再写旧 provider 级行');
+  assert.deepEqual(fetchBox2.calls[0].params.pool.apis.map((r) => r.main), ['', ''], '组内行 main=空串（未勾）');
+});
+
+test('生效预览：会话池按 provider::model 精确过滤（同 provider 不同 model 不命中）；旧裸 provider 值命中全部 model', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.activeTab] = { value: 'preview' };
+  harness.cells[index.pools] = { value: {
+    logic: [{ provider: 'p1', model: 'm1' }, { provider: 'p1', model: 'm2' }, { provider: 'p2', model: 'm2' }],
+    normal: [],
+    multimodal: [],
+  } };
+  harness.cells[index.apiSwitches] = { value: [] };
+  harness.cells[index.sessionPools] = { value: [
+    { sessionId: 's1', useSystem: false, configureTeam: false, configureTask: false,
+      apis: [{ name: 'P One · m1', main: 'p1::m1', team: '', task: '' }, { name: 'p2', main: 'p2', team: '', task: '' }] },
+  ] };
+  harness.cells[index.previewSessionId] = { value: 's1' };
+  harness.cells[index.previewSeat] = { value: 'main' };
+  const tree = renderModelDialog(harness);
+  const cards = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preview-card');
+  const rows = findAll(cards[0], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row');
+  assert.deepEqual(rows.map((r) => texts(r).join(' ')).map((t) => t.includes('p1 · m1') ? 'p1·m1' : t.includes('p1 · m2') ? 'p1·m2' : 'p2·m2'),
+    ['p1·m1', 'p2·m2'], 'p1::m1 精确命中、p1::m2 同 provider 不同 model 不命中、p2::m2 靠旧裸 provider 值命中');
 });

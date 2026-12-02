@@ -71,6 +71,24 @@ test('validatePool：main/team/task 非字符串拒（空串=不勾选合法）'
   assert.equal(emptyOk.ok, true);
 });
 
+test('validatePool：勾选键双形态兼容（2026-12-02 粒度改 API）——含 :: 的 provider::model 新键与旧裸 provider 值都过；normalize 原样保留不强转', async () => {
+  const mixed = validatePool(samplePool({ apis: [
+    { name: 'P One · m1', main: 'p1::m1', team: '', task: 'p1::m1' }, // 新键（API 级）
+    { name: 'p-legacy', main: 'p-legacy', team: 'p-legacy', task: '' }, // 旧 provider 级
+  ] }));
+  assert.equal(mixed.ok, true, '新键与旧值同槽共存均通过');
+  const onlyNew = validatePool(samplePool({ apis: [{ name: 'x · y', main: 'x::y', team: '', task: '' }] }));
+  assert.equal(onlyNew.ok, true, 'provider::model 新键通过');
+  // store.set normalize：行值原样透传（不解析、不改写——兼容解释在匹配层）
+  const store = createPoolStore({ statePath: path.join(tmpDir(), 'pools.json'), onDebug: null });
+  const saved = await store.set('session-key', samplePool({ apis: [{ name: 'P One · m1', main: 'p1::m1', team: '', task: 'p1::m1' }] }));
+  assert.equal(saved.ok, true);
+  assert.equal(saved.pool.apis[0].main, 'p1::m1', 'normalize 不改写含 :: 的行值');
+  const legacy = await store.set('session-legacy', samplePool({ apis: [{ name: 'p-legacy', main: 'p-legacy', team: '', task: '' }] }));
+  assert.equal(legacy.ok, true);
+  assert.equal(legacy.pool.apis[0].main, 'p-legacy', 'normalize 不改写旧裸 provider 行值');
+});
+
 test('validatePool：pool 非对象拒', () => {
   for (const bad of [null, undefined, 'x', 42, []]) {
     const { ok, errors } = validatePool(bad);
