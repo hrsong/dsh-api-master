@@ -2161,6 +2161,50 @@ test('SW3 切换前后两轮台账来源（W1 落账）: 切换前轮 sources=re
   fs.rmSync(ledger, { force: true });
 });
 
+/* ---------- 2026-12-02 用户裁决「手选模型可以 override 手动取消勾选，但不能 override 禁用时段」（池 reader 注入面回归） ----------
+ * 主线精细断言在 api-pool.test.mjs W1–W4／M4c；本例只在 hook-core 侧补一层池 reader 注入的端到端：主对话手选 hand 夜间禁用、
+ * alpha 全天 → maintainQueue 可用队列＝[alpha, beta]，手选不进来源表（顺位切换下一个）；无 reader（fail-open）时手选恒可用。
+ * 测前/测后必须把 api-pool 全局 reader 还原回缺席（null）——hook-core 其余 165 例都假设「无池配置＝fail-open」。 */
+test('X6-2026-12-02 池 reader 注入面·手选进禁用段 → 顺位切换下一个（用户裁决）; 无 reader fail-open 手选恒可用', async () => {
+  const apiMod = await import('../../lib/adapter/api-pool.mjs');
+  const rtLead = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [{ id: 'x6-lead', header: { id: 'x6-lead', isSeeded: false } }] } : undefined) } };
+  const ctx = () => ({ identity: { kind: 'lead', sessionId: 'x6-lead' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: rtLead });
+  const makeReader = (fixedMinute) => ({
+    sessionAllowSet: () => null,           // 会话池不限制（只看总开关）
+    modelPool: () => modelPoolFixture(),   // apiSwitches：hand/alpha/beta 登记，hand 夜间禁用
+    presetTaskMap: () => ({}),
+    nowMinute: () => fixedMinute,
+  });
+  const modelPoolFixture = () => ({ apiSwitches: [
+    { provider: 'hand', enabled: true, disabledWindows: ['17:00-09:00'] },
+    { provider: 'alpha', enabled: true, disabledWindows: [] },
+    { provider: 'beta', enabled: true, disabledWindows: [] },
+  ], pools: { logic: [], normal: [{ provider: 'alpha', model: 'm1' }, { provider: 'beta', model: 'm2' }], multimodal: [] } });
+  const prev = apiMod.getPoolReader();
+  try {
+    h.writeState({ mainApis: {} });
+    h.saveRegistry([]);
+    // ① 禁用段内：maintainQueue 可用队列＝[alpha, beta]，手选 hand 不可用、不进来源表
+    apiMod.setPoolReader(makeReader(18 * 60));
+    let q = h.maintainQueue(ctx());
+    assert.deepEqual(q.filter((e) => e.available).map((e) => h.keyOf(e)), ['alpha::m1', 'beta::m2'], '手选在禁用段：可用项顺位为池内候选');
+    assert.equal(h.queueSourcesOf(q)['hand::hp'], undefined, '手选不可用 → 不进来源表（尝试顺序不含手选）');
+    // ② 禁用段过后：同一 reqCtx 重建，手选恢复可用并回到队首
+    apiMod.setPoolReader(makeReader(12 * 60));
+    q = h.maintainQueue(ctx());
+    assert.deepEqual(q.filter((e) => e.available).map((e) => h.keyOf(e)), ['hand::hp', 'alpha::m1', 'beta::m2'], '时段过后：手选恢复可用、回到队首');
+    assert.equal(h.queueSourcesOf(q)['hand::hp'], 'request-payload', '手选可用 → 进来源表');
+    // ③ 无 reader（fail-open）：手选恒可用（旧行为不受影响）
+    apiMod.setPoolReader(null);
+    q = h.maintainQueue(ctx());
+    assert.deepEqual(q.filter((e) => e.available).map((e) => h.keyOf(e)), ['hand::hp'], '无池配置：手选恒可用（fail-open）');
+  } finally {
+    apiMod.setPoolReader(prev);
+    h.writeState({ mainApis: {} });
+    h.saveRegistry([]);
+  }
+});
+
 test('清理: 还原持久件与假 profile', () => {
   for (const [p, b] of backups) {
     if (b === null) fs.rmSync(p, { force: true });
