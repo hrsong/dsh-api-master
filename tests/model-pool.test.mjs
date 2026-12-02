@@ -538,6 +538,40 @@ test('validateModelPool / normalizeModelPool：disabledWindows 校验与归一�
   assert.deepEqual(none.data.apiSwitches, [{ provider: 'a', enabled: true, disabledWindows: [] }], '字段缺席 → []');
 });
 
+test('validateModelPool / normalizeModelPool：apis（API 级覆盖，用户裁决 2026-12-02 两层）——校验、normalize 剥 inherit 多余字段、去重、非法拒收', () => {
+  // 合法：inherit:false 带 enabled+disabledWindows；inherit:true 可带但忽略；缺省/空数组合法
+  assert.equal(validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, apis: [
+    { model: 'm1', inherit: false, enabled: false, disabledWindows: ['02:00-06:00'] },
+    { model: 'm2', inherit: true },
+  ] }] })).ok, true, '合法 apis');
+  assert.equal(validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, apis: [] }] })).ok, true, '空数组合法');
+  assert.equal(validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, apis: [{ model: 'm1', inherit: false }] }] })).ok, true, 'inherit:false 缺 enabled/disabledWindows 合法');
+  // 非法
+  const nonArr = validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, apis: 'x' }] }));
+  assert.match(nonArr.errors.join(';'), /apis must be an array/);
+  const badModel = validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, apis: [{ model: '  ', inherit: true }] }] }));
+  assert.match(badModel.errors.join(';'), /apis\[0\]\.model must be a non-empty string/);
+  const dupModel = validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, apis: [{ model: 'm1', inherit: true }, { model: 'm1', inherit: false }] }] }));
+  assert.match(dupModel.errors.join(';'), /apis\[1\]\.model duplicated: m1/);
+  const badInherit = validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, apis: [{ model: 'm1', inherit: 'yes' }] }] }));
+  assert.match(badInherit.errors.join(';'), /\.inherit must be a boolean/);
+  const badApiWindow = validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, apis: [{ model: 'm1', inherit: false, disabledWindows: ['02:00-02:00'] }] }] }));
+  assert.match(badApiWindow.errors.join(';'), /apis\[0\]\.disabledWindows: .*must differ/);
+  const badApiEnabled = validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, apis: [{ model: 'm1', inherit: false, enabled: 'yes' }] }] }));
+  assert.match(badApiEnabled.errors.join(';'), /apis\[0\]\.enabled must be a boolean when inherit=false/);
+  // normalize：inherit:true 剥多余字段；inherit:false 归一时段；缺省 → 不输出 apis 字段
+  const norm = normalizeModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, apis: [
+    { model: 'm1', inherit: false, enabled: true, disabledWindows: ['12:00-13:00', '13:00-14:00'] },
+    { model: 'm2', inherit: true, enabled: false, disabledWindows: ['09:00-10:00'] },
+  ] }] }));
+  assert.deepEqual(norm.data.apiSwitches, [{ provider: 'a', enabled: true, disabledWindows: [], apis: [
+    { model: 'm1', inherit: false, enabled: true, disabledWindows: ['12:00-14:00'] },
+    { model: 'm2', inherit: true },
+  ] }], 'inherit:true 剥 enabled/disabledWindows；inherit:false 段相邻合并格式化；apis 保序（m1<m2）');
+  const none = normalizeModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true }] }));
+  assert.equal(Object.prototype.hasOwnProperty.call(none.data.apiSwitches[0], 'apis'), false, '无 apis 字段 → 不输出 apis');
+});
+
 test('computeCandidates（disabledWindows 口径）：落在禁用段的 provider 剔除记 outside-window；旧 window 数据同口径', () => {
   const mp = {
     apiSwitches: [

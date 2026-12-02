@@ -595,6 +595,67 @@ test('M4b switchVerdictOf（disabledWindows 口径，用户裁决 2026-12-02 多
   assert.deepEqual(api.switchVerdictOf(table, 'off-missing', m(12)), { allowed: false, reason: 'unmanaged' }, '表外未登记 → unmanaged');
 });
 
+test('M4d apiSwitchVerdictOf（用户裁决 2026-12-02「provider 分块两层」）: provider 总闸关 → 其下所有 API 全不可用（即使独立设为可用）；provider 开＋inherit/无覆盖 → 跟 provider 时段；provider 开＋独立 → 自己的 enabled/时段；provider 时段内但 API 独立时段外 → 不可用', () => {
+  const table = api.switchTableOf({ apiSwitches: [
+    { provider: 'main-off', enabled: false, disabledWindows: [], apis: [{ model: 'm1', inherit: false, enabled: true, disabledWindows: [] }] },
+    { provider: 'ghost', enabled: true, disabledWindows: ['12:00-13:00'], apis: [] },
+    { provider: 'base', enabled: true, disabledWindows: ['12:00-13:00'], apis: [
+      { model: 'inherit-m', inherit: true },
+      { model: 'own-off', inherit: false, enabled: false, disabledWindows: [] },
+      { model: 'own-window', inherit: false, enabled: true, disabledWindows: ['20:00-21:00'] },
+      { model: 'own-all', inherit: false, enabled: true, disabledWindows: [] },
+    ] },
+  ] });
+  const m = (h, mm = 0) => h * 60 + mm;
+  // ① provider 总闸关 → 全不可用，即使该 API 独立设为可用（独立不能 override 总闸）
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'main-off', model: 'm1' }, m(10)), { allowed: false, reason: 'disabled' }, 'provider 关 + 独立勾着 → 仍不可用（总闸）');
+  // ② 无 apis（缺省/空数组）→ 全继承 provider
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'ghost', model: 'x1' }, m(12, 30)), { allowed: false, reason: 'outside-window' }, 'provider 12:30 禁用段内 → 继承不可用');
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'ghost', model: 'x1' }, m(10)), { allowed: true, reason: 'on' }, 'provider 时段外 → 继承可用');
+  // ③ inherit:true → 跟 provider
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'base', model: 'inherit-m' }, m(12, 30)), { allowed: false, reason: 'outside-window' }, 'inherit 跟 provider 禁用段');
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'base', model: 'inherit-m' }, m(10)), { allowed: true, reason: 'on' }, 'inherit 跟 provider 可用');
+  // ④ 独立：自己的 enabled/时段
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'base', model: 'own-off' }, m(10)), { allowed: false, reason: 'disabled' }, '独立 own-off → 自己 enabled=false 不可用');
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'base', model: 'own-window' }, m(20, 30)), { allowed: false, reason: 'outside-window' }, '独立 own-window：provider 时段内外都不救 20:30 在 API 自己禁用段 → 不可用');
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'base', model: 'own-window' }, m(12, 30)), { allowed: false, reason: 'outside-window' }, 'own-window 12:30：provider 禁用段内 → 仍不可用');
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'base', model: 'own-window' }, m(10)), { allowed: true, reason: 'on' }, 'own-window 10:00：provider 段外且 API 无自己禁用 → 可用');
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'base', model: 'own-all' }, m(12, 30)), { allowed: false, reason: 'outside-window' }, 'own-all 12:30：独立无自己禁用段但仍受 provider 禁用段约束 → 不可用（不能 override 总闸时段？——provider 时段也适用独立行）');
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'base', model: 'own-all' }, m(10)), { allowed: true, reason: 'on' }, 'own-all 10:00 可用');
+  // ⑤ 无 model 的 api（model 空/null）→ 只按 provider 判
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'base' }, m(10)), { allowed: true, reason: 'on' }, '无 model → 按 provider');
+  // ⑥ 手选可用性经 apiSwitchVerdictOf：独立 own-off 被手选 → manual-override:disabled 可用；own-window 20:30 → 不可用（手选不 override 时段）
+  assert.deepEqual(api.manualPickAvailability(table, { provider: 'base', model: 'own-off' }, m(10)), { available: true, reason: 'manual-override:disabled' }, '独立取消勾选 → 手选 override 可用');
+  assert.deepEqual(api.manualPickAvailability(table, { provider: 'base', model: 'own-window' }, m(20, 30)), { available: false, reason: 'outside-window' }, '独立自己在禁用段 → 手选不 override，不可用');
+});
+
+test('M4c manualPickAvailability 四态（用户裁决 2026-12-02「手选模型可以 override 手动取消勾选，但不能 override 禁用时段」）: on → 可用；disabled → 可用（manual-override:disabled）；unmanaged → 可用（manual-override:unmanaged）；outside-window / invalid-window → 不可用', () => {
+  const table = api.switchTableOf({ apiSwitches: [
+    { provider: 'always', enabled: true, disabledWindows: [] },
+    { provider: 'off', enabled: false, disabledWindows: [] },
+    { provider: 'night', enabled: true, disabledWindows: ['17:00-09:00'] },
+    { provider: 'broken', enabled: true, disabledWindows: ['02:00-02:00'] },
+  ] });
+  const m = (h, mm = 0) => h * 60 + mm;
+  // ① on：登记、启用、不在禁用段 → 可用，reason 透传 switchVerdictOf
+  assert.deepEqual(api.manualPickAvailability(table, { provider: 'always', model: 'x' }, m(12)), { available: true, reason: 'on' }, 'on → 可用');
+  // ② disabled：手动取消勾选 → 手选 override，可用，原因带 manual-override 前缀
+  assert.deepEqual(api.manualPickAvailability(table, { provider: 'off', model: 'x' }, m(12)), { available: true, reason: 'manual-override:disabled' }, 'disabled → 手选 override 可用');
+  // ③ unmanaged：表非空但未登记 → 手选 override，可用
+  assert.deepEqual(api.manualPickAvailability(table, { provider: 'ghost', model: 'x' }, m(12)), { available: true, reason: 'manual-override:unmanaged' }, '表外未登记 → 手选 override 可用');
+  // ④ outside-window：落在禁用段 → 手选不 override，不可用；段外即恢复
+  assert.deepEqual(api.manualPickAvailability(table, { provider: 'night', model: 'x' }, m(18)), { available: false, reason: 'outside-window' }, '18:00 在禁用段 17:00-09:00 内 → 不可用');
+  assert.deepEqual(api.manualPickAvailability(table, { provider: 'night', model: 'x' }, m(3)), { available: false, reason: 'outside-window' }, '03:00 次日段仍禁用 → 不可用');
+  assert.deepEqual(api.manualPickAvailability(table, { provider: 'night', model: 'x' }, m(12)), { available: true, reason: 'on' }, '12:00 段外 → 可用（禁用段过了即恢复）');
+  // ⑤ invalid-window：时段字段非法 → 不可用，不放行
+  assert.deepEqual(api.manualPickAvailability(table, { provider: 'broken', model: 'x' }, m(12)), { available: false, reason: 'invalid-window' }, '非法段 → 不可用');
+  // ⑥ 空表/无表（开关面缺席）→ 走 switchVerdictOf 的放行路径，reason=unmanaged（与池内候选同口径）
+  assert.deepEqual(api.manualPickAvailability(api.switchTableOf({ apiSwitches: [] }), { provider: 'who' }, m(12)), { available: true, reason: 'unmanaged' }, '空表＝全放行（lead 裁定 2026-12-01）');
+  assert.deepEqual(api.manualPickAvailability(null, { provider: 'who' }, m(12)), { available: true, reason: 'unmanaged' }, '无表＝fail-open 放行');
+  // ⑦ api 缺席：表非空 → 视为未登记 → override 可用（纯函数不抛；入队侧 add 另有 !api?.provider 守卫，不会真入队）
+  assert.deepEqual(api.manualPickAvailability(table, null, m(12)), { available: true, reason: 'manual-override:unmanaged' }, 'api=null 不抛错');
+});
+
 test('M5 taskPoolCandidates: 按任务池顺序输出、过 apiSwitches；关闭/窗外/未登记进 excluded 并带 reason；非法行跳过', () => {
   const mp = modelPoolOf({ apiSwitches: [
     { provider: 'alpha', enabled: true, window: null },
@@ -1481,6 +1542,138 @@ test('N18 行为级·maintainQueue 队列顺序反映全局池顺序: 全局池 
   assert.deepEqual(q.filter((e) => e.available).map((e) => h.keyOf(e)), ['hand::hp', 'beta::m2', 'alpha::m1'], '队列可用项顺序＝手选＋全局池顺序（beta 在 alpha 前）');
   const sources = h.queueSourcesOf(q);
   assert.equal(sources['beta::m2'], 'model-pool'); assert.equal(sources['alpha::m1'], 'model-pool');
+});
+
+// ===== 2026-12-02 用户裁决：「如果手选模型因为进入禁用时段导致的不可用，则手选模型从 api 池中顺位切换下一个。
+// 也就是说，手选模型可以 override 手动取消勾选，但不能 override 禁用时段」 =====
+// 口径：手选项（主对话 request-payload／子代理 leader-slot 与 request-payload／直调）可用性按 manualPickAvailability——
+// disabled、unmanaged → 手选 override，可用；outside-window、invalid-window → 不可用：仍占 all 原位（主对话恒 all[0]）但
+// available=false、reason 可读，不进 items，items 首位自动顺位到池内下一个有效项；手选来源永不进 excludedBySwitch。
+
+/** 本组夹具：总开关 hand 夜间禁用（17:00-09:00），alpha/beta 全天；全局池 normal=[alpha,beta]（手选 hand 默认不在池内）。 */
+const WINDOW_MP = (over = {}) => modelPoolOf({ apiSwitches: [
+  { provider: 'hand', enabled: true, disabledWindows: ['17:00-09:00'] },
+  { provider: 'alpha', enabled: true, disabledWindows: [] },
+  { provider: 'beta', enabled: true, disabledWindows: [] },
+], ...over });
+/** W3 的开关表：alpha 与 zai-coding-cn 夜间禁用、beta 全天。 */
+const W3_SWITCHES = (alpha) => [
+  { provider: 'alpha', ...alpha },
+  { provider: 'beta', enabled: true, disabledWindows: [] },
+  { provider: 'zai-coding-cn', enabled: true, disabledWindows: ['17:00-09:00'] },
+];
+
+test('W1 queuePlanOf 主对话·手选进禁用段 → all[0] 仍为手选但 available=false、reason=outside-window；items[0] 顺位为池内下一个有效项 alpha；手选不进 excludedBySwitch', async () => {
+  await writePool({ 'w1': slotOf({ useSystem: true }) });
+  await writeModelPool(WINDOW_MP());
+  resetState();
+  try {
+    fixedMinute = 18 * 60; // 18:00 落在 hand 的禁用段
+    const plan = h.queuePlanOf(leaderCtxOf('w1', { provider: 'hand', model: 'hp' }));
+    assert.deepEqual(plan.all[0], { api: { provider: 'hand', model: 'hp' }, source: 'request-payload', available: false, reason: 'outside-window' }, '手选仍占 all[0]（主对话恒首位），但 available=false 且带原因');
+    assert.deepEqual(plan.items[0], { api: { provider: 'alpha', model: 'm1' }, source: 'model-pool' }, 'items[0]＝池内下一个有效项（顺位切换下一个）');
+    assert.deepEqual(keysOf(plan.items), ['alpha::m1', 'beta::m2'], '可用项只剩池内候选（按全局池顺序）');
+    assert.deepEqual(plan.excludedBySwitch, [], '手选不在池内 → 不进 excludedBySwitch（手选进禁用段是「暂时不可用」不是「剔除」）');
+    // 对照：手选 provider 同时也在池内（同键）→ 先入的手选项不被池内同键行覆盖，也不会被 add(..., false) 升回 true；去重后仍一条
+    await writeModelPool(WINDOW_MP({ pools: { logic: [], normal: [{ provider: 'hand', model: 'hp' }, { provider: 'alpha', model: 'm1' }, { provider: 'beta', model: 'm2' }], multimodal: [] } }));
+    const dup = h.queuePlanOf(leaderCtxOf('w1', { provider: 'hand', model: 'hp' }));
+    assert.equal(dup.all.length, 3, '同键去重：hand 只占一条');
+    assert.deepEqual(dup.all[0], { api: { provider: 'hand', model: 'hp' }, source: 'request-payload', available: false, reason: 'outside-window' }, '池内同键行（model-pool, false）不覆盖手选项的来源与原因');
+    assert.deepEqual(keysOf(dup.items), ['alpha::m1', 'beta::m2'], 'items 首位仍是池内下一个有效项');
+    assert.deepEqual(dup.excludedBySwitch, [{ provider: 'hand', model: 'hp', source: 'model-pool', reason: 'outside-window' }], '池内那一行按 model-pool 来源记入剔除表；手选来源（request-payload）不在表内');
+    assert.deepEqual(dup.all.slice(1).map((it) => it.reason), [null, null], '有效池内项 reason=null（UI/台账可读：null＝有效无覆盖）');
+  } finally { fixedMinute = null; }
+});
+
+test('W2 queuePlanOf 主对话·手选 provider 被手动取消勾选（disabled）→ 手选 override：items[0] 仍是手选，all[0].reason=manual-override:disabled；未登记（unmanaged）同理', async () => {
+  await writePool({ 'w2': slotOf({ useSystem: true }) });
+  await writeModelPool(WINDOW_MP({ apiSwitches: [
+    { provider: 'hand', enabled: false, disabledWindows: [] },
+    { provider: 'alpha', enabled: true, disabledWindows: [] },
+    { provider: 'beta', enabled: true, disabledWindows: [] },
+  ], pools: { logic: [], normal: [{ provider: 'hand', model: 'hp' }, { provider: 'alpha', model: 'm1' }, { provider: 'beta', model: 'm2' }], multimodal: [] } }));
+  resetState();
+  fixedMinute = 12 * 60;
+  try {
+    const plan = h.queuePlanOf(leaderCtxOf('w2', { provider: 'hand', model: 'hp' }));
+    assert.deepEqual(plan.all[0], { api: { provider: 'hand', model: 'hp' }, source: 'request-payload', available: true, reason: 'manual-override:disabled' }, '取消勾选 → 手选 override，可用，原因可读');
+    assert.deepEqual(plan.items[0], { api: { provider: 'hand', model: 'hp' }, source: 'request-payload' }, 'items[0] 仍是手选');
+    assert.deepEqual(keysOf(plan.items), ['hand::hp', 'alpha::m1', 'beta::m2'], '手选首位＋池内候选');
+    // 未登记（unmanaged）同理 override：手选 ghost 不在开关表
+    await writeModelPool(WINDOW_MP());
+    const unmanaged = h.queuePlanOf(leaderCtxOf('w2', { provider: 'ghost', model: 'g9' }));
+    assert.deepEqual(unmanaged.all[0], { api: { provider: 'ghost', model: 'g9' }, source: 'request-payload', available: true, reason: 'manual-override:unmanaged' }, '表外未登记 → 手选 override，可用');
+    assert.equal(unmanaged.items[0].api.provider, 'ghost', '未登记手选仍首位');
+    assert.ok(!unmanaged.excludedBySwitch.some((e) => e.source === 'request-payload'), '手选来源不进 excludedBySwitch');
+  } finally { fixedMinute = null; }
+});
+
+test('W3 queuePlanOf 子代理·leader-slot 与 request-payload 进禁用段 → 两者皆不可用、不进 items；池内下一个有效项在前；不进 excludedBySwitch；取消勾选仍 override', async () => {
+  await writePool({ 'w3-lead': slotOf({ useSystem: true }) });
+  // 分槽＝alpha（禁用段内）、本请求 payload＝zai-coding-cn（禁用段内）；池 normal=[beta]（两者都不在池内，各自独立验证）
+  await writeModelPool(WINDOW_MP({ apiSwitches: W3_SWITCHES({ enabled: true, disabledWindows: ['17:00-09:00'] }), pools: { logic: [], normal: [{ provider: 'beta', model: 'm2' }], multimodal: [] } }));
+  h.writeState({ mainApis: { 'w3-lead': { provider: 'alpha', model: 'm1', source: 'test', updatedAt: 1, writerSessionId: 'w3-lead' } } });
+  h.saveRegistry([]);
+  const subCtx = () => subCtxOf('w3-sub', 'w3-lead', { provider: 'zai-coding-cn', model: 'glm-5.3' });
+  try {
+    fixedMinute = 18 * 60;
+    const plan = h.queuePlanOf(subCtx());
+    assert.deepEqual(plan.all.find((it) => it.source === 'leader-slot'), { api: { provider: 'alpha', model: 'm1' }, source: 'leader-slot', available: false, reason: 'outside-window' }, 'leader-slot 进禁用段 → 不可用，仍在 all');
+    assert.deepEqual(plan.all.find((it) => it.source === 'request-payload'), { api: { provider: 'zai-coding-cn', model: 'glm-5.3' }, source: 'request-payload', available: false, reason: 'outside-window' }, 'request-payload 进禁用段 → 不可用，仍在 all');
+    assert.deepEqual(plan.items.map((it) => `${it.source}:${it.api.provider}`), ['model-pool:beta'], 'items 只剩池内有效项 beta；两项手选都不进 items');
+    assert.deepEqual(plan.excludedBySwitch, [], '手选来源不进 excludedBySwitch');
+    // 对照①：手选 leader-slot 的 provider 同时在池内（已被池标 outside-window）→ add(..., false) 不会把它升回 true，位置/来源不动
+    const inPoolPools = { logic: [], normal: [{ provider: 'alpha', model: 'm1' }, { provider: 'beta', model: 'm2' }], multimodal: [] };
+    await writeModelPool(WINDOW_MP({ apiSwitches: W3_SWITCHES({ enabled: true, disabledWindows: ['17:00-09:00'] }), pools: inPoolPools }));
+    const inPool = h.queuePlanOf(subCtx());
+    assert.deepEqual(inPool.all[0], { api: { provider: 'alpha', model: 'm1' }, source: 'model-pool', available: false, reason: 'outside-window' }, '池内同键行保持原位原来源，手选 add(..., false) 不升回 true');
+    assert.ok(!inPool.all.some((it) => it.source === 'leader-slot'), '同键去重：不另补 leader-slot 条目');
+    assert.deepEqual(keysOf(inPool.items), ['beta::m2'], 'items 首位仍是池内下一个有效项');
+    assert.deepEqual(inPool.excludedBySwitch, [{ provider: 'alpha', model: 'm1', source: 'model-pool', reason: 'outside-window' }], '只有池内那一行以 model-pool 来源入表');
+    // 对照②：分槽 provider 被手动取消勾选（disabled）→ 手选 override，可用（池内同键行升为可用，来源改写为 leader-slot，位置不动）
+    await writeModelPool(WINDOW_MP({ apiSwitches: W3_SWITCHES({ enabled: false, disabledWindows: [] }), pools: inPoolPools }));
+    const overridden = h.queuePlanOf(subCtx());
+    assert.deepEqual(overridden.all.find((it) => it.source === 'leader-slot'), { api: { provider: 'alpha', model: 'm1' }, source: 'leader-slot', available: true, reason: 'manual-override:disabled' }, 'disabled → 手选 override：升为可用，来源改写为 leader-slot，位置不动');
+    assert.deepEqual(overridden.all[0].source, 'leader-slot', '升级后位置仍在队首（原池内位置）');
+    assert.deepEqual(overridden.items.map((it) => `${it.source}:${it.api.provider}`), ['leader-slot:alpha', 'model-pool:beta'], 'alpha 可用（override），request-payload 进禁用段不入 items');
+  } finally { fixedMinute = null; }
+});
+
+test('W4 禁用段过了之后（nowMinute 变化）→ 手选恢复可用：同一 reqCtx 18:00 顺位 alpha、12:00 手选重回首位；行为级 intercept 18:00 从不发 hand', async () => {
+  await writePool({ 'w4': slotOf({ useSystem: true }) });
+  await writeModelPool(WINDOW_MP());
+  resetState();
+  const ctx = leaderCtxOf('w4', { provider: 'hand', model: 'hp' });
+  try {
+    fixedMinute = 18 * 60;
+    let plan = h.queuePlanOf(ctx);
+    assert.deepEqual(keysOf(plan.items), ['alpha::m1', 'beta::m2'], '18:00：手选在禁用段，可用项从池内顺位');
+    assert.equal(plan.all[0].available, false, '18:00：all[0] 手选 available=false');
+    // maintainQueue 行为级：注册表打标——hand 不可用、不进来源表；队列可用顺序 alpha, beta
+    const qNight = h.maintainQueue(ctx);
+    assert.deepEqual(qNight.filter((e) => e.available).map((e) => h.keyOf(e)), ['alpha::m1', 'beta::m2'], 'maintainQueue 按 all 打标：手选不可用，池内候选顺位');
+    assert.equal(h.queueSourcesOf(qNight)['hand::hp'], undefined, '手选不可用 → 不进来源表');
+    // 禁用段过了：同一 reqCtx 重建即恢复（无缓存，nowMinute 每次现取）
+    fixedMinute = 12 * 60;
+    plan = h.queuePlanOf(ctx);
+    assert.deepEqual(plan.all[0], { api: { provider: 'hand', model: 'hp' }, source: 'request-payload', available: true, reason: null }, '12:00：手选恢复可用，reason=null（无覆盖）');
+    assert.deepEqual(keysOf(plan.items), ['hand::hp', 'alpha::m1', 'beta::m2'], '手选重回首位');
+    const qDay = h.maintainQueue(ctx);
+    assert.deepEqual(qDay.filter((e) => e.available).map((e) => h.keyOf(e)), ['hand::hp', 'alpha::m1', 'beta::m2'], 'maintainQueue 同步恢复：手选回到队首');
+    // 行为级（真实 intercept 循环）：18:00 发手选 hand 的请求 → 一次都不试 hand，直接顺位 alpha 并成功
+    fixedMinute = 18 * 60;
+    h.writeState({ mainApis: {} });
+    const next = (p) => (p.provider === 'alpha' ? iterOfP([okChunkP, stopChunkP]) : rateLimit429);
+    const { sent, out } = await runLeaderSent({ provider: 'hand', model: 'hp', sessionId: 'w4' }, next, 'w4');
+    assert.deepEqual(sent, ['alpha'], `手选在禁用段：直接顺位池内 alpha，hand 一次不发（实际 ${JSON.stringify(sent)}）`);
+    assert.equal(out[out.length - 1].reason.kind, 'stop', '顺位后内容流照常返回');
+    // 对照：12:00 同一手选可用 → 只发 hand（手选可用时池内一次都不碰）
+    fixedMinute = 12 * 60;
+    h.writeState({ mainApis: {} });
+    const nextHand = (p) => (p.provider === 'hand' ? iterOfP([okChunkP, stopChunkP]) : rateLimit429);
+    const day = await runLeaderSent({ provider: 'hand', model: 'hp', sessionId: 'w4' }, nextHand, 'w4');
+    assert.deepEqual(day.sent, ['hand'], `12:00 手选可用：只发 hand（实际 ${JSON.stringify(day.sent)}）`);
+  } finally { fixedMinute = null; }
 });
 
 test('清理: 删除临时目录', () => {
