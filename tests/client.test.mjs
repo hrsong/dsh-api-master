@@ -856,7 +856,7 @@ function modelDialogCells() {
     // 焦点管理（B 席审查高危 #1/#2 修复）：useRef dialogRef(24)、useRef returnFocus(25)；keydown 监听依赖 [open, dirty] 每次重注册
     dialogRef: 24, returnFocus: 25,
     sessionPools: 26, previewSessionId: 27, previewSeat: 28,
-    sliderDrag: 29,
+    sliderDrag: 29, grabbed: 30,
   };
 }
 function renderModelDialog(harness, { open = true } = {}) {
@@ -1009,6 +1009,27 @@ test('模型池面板：池页勾选——不在池勾选追加末尾并置脏�
   const handleA2 = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 a · ma');
   handleA2.p.onKeyDown({ key: 'ArrowUp', altKey: true, preventDefault: () => {} });
   assert.deepEqual(harness.cells[index.pools].value.logic.map((e) => e.provider), ['a', 'b', 'c', 'a'], 'Alt+↑：a·ma 移到 b 之前');
+  // 键盘拖放惯例：Enter 拿起（aria-pressed=true）→ ↓ 移动（跳过未勾选的 c）→ Enter 放下；Esc 也放下
+  tree = renderModelDialog(harness);
+  let handleA3 = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 a · ma');
+  assert.equal(handleA3.p['aria-pressed'], 'false', '未拿起');
+  handleA3.p.onKeyDown({ key: 'Enter', preventDefault: () => {} });
+  assert.deepEqual(harness.cells[index.grabbed].value, { kind: 'logic', index: 0 }, 'Enter 拿起');
+  tree = renderModelDialog(harness);
+  handleA3 = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 a · ma');
+  assert.equal(handleA3.p['aria-pressed'], 'true', '拿起态 aria-pressed=true');
+  assert.equal(handleA3.p.style.cursor, 'grabbing', '拿起态光标');
+  handleA3.p.onKeyDown({ key: 'ArrowDown', preventDefault: () => {} });
+  assert.deepEqual(harness.cells[index.pools].value.logic.map((e) => e.provider), ['b', 'a', 'c', 'a'], '拿起后 ↓ 移到 b 之后（无需 Alt）');
+  assert.deepEqual(harness.cells[index.grabbed].value, { kind: 'logic', index: 1 }, '拿起态跟随新位置');
+  findNode(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 a · ma').p.onKeyDown({ key: 'ArrowDown', preventDefault: () => {} });
+  assert.deepEqual(harness.cells[index.pools].value.logic.map((e) => e.provider), ['b', 'c', 'a', 'a'], '再 ↓ 跳过未勾选的 c，落到 a·ma2 之后');
+  findNode(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 a · ma').p.onKeyDown({ key: 'Escape', preventDefault: () => {} });
+  assert.equal(harness.cells[index.grabbed].value, null, 'Esc 放下');
+  // 放下后无 Alt 的方向键不动作
+  const before2 = harness.cells[index.pools].value;
+  findNode(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 a · ma').p.onKeyDown({ key: 'ArrowUp', altKey: false, preventDefault: () => {} });
+  assert.equal(harness.cells[index.pools].value, before2, '放下后 ↓ 不动');
 });
 
 test('模型池面板：空态——providers 为空且无池行 → 池页与总开关页均显示「当前没有已注册的 API」；models 为空的 provider 显示「（无模型）」且不可勾', () => {
