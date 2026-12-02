@@ -1201,8 +1201,9 @@ test('总开关页段标签：起止为可手输文本框（用户裁决 2026-12
   assert.equal(start.p.type, 'text', 'type=text（非 time/timepicker，HH:MM 直输）');
   assert.equal(start.p.value, '02:00', '起点值从段数据算（formatMinute，不从滑块像素反推）');
   assert.equal(end.p.value, '06:00');
-  assert.equal(start.p['aria-label'], 'p1 禁用段 1 起点', 'aria-label 带 Provider 前缀（与滑块 aria 同惯例，多行可区分）');
-  assert.equal(end.p['aria-label'], 'p1 禁用段 1 终点');
+  assert.equal(start.p['aria-label'], '禁用段 1 起点', 'aria-label 按任务书字面（不带 provider、不带时刻——值由 input 自读，标签不随输入过期）');
+  assert.equal(end.p['aria-label'], '禁用段 1 终点');
+  assert.equal(start.p['data-provider'], 'p1', 'provider 语境走 data-provider 供定位');
   assert.equal(start.p.inputMode, 'text');
   assert.equal(start.p.size, 5);
   assert.equal(start.p.style.width, '52px');
