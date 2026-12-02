@@ -1,0 +1,113 @@
+# DESIGN — api-master 设计总纲
+
+> 本文档从在役代码反写（HEAD `a198721`），每节带函数名锚；裁决的逐字原话集中在 docs/DECISIONS.md。
+
+## 1. 分层架构
+
+三层：**面板（lib/client.js）→ 服务端（lib/index.js＋三个 store）→ 钩子（lib/adapter/plugin-shell.mjs → hook-core.mjs）**。
+- 面板只走 HTTP 端点 `/api/api-master/api`，判定函数在客户端镜像一份（面板不能 import 服务端模块，`lib/client.js:66`）。
+- 服务端持有三 store：poolStore（会话池）、modelPoolStore（全局池）、presetTaskMapStore（映射），apply 内装配
+  （`lib/index.js:601-655`）；钩子与面板同进程，池数据经 `setPoolReader` 进程内直读（`lib/adapter/plugin-shell.mjs:397`），
+  跨仓文件契约已废除（`lib/adapter/api-pool.mjs:1-9`）。
+- 钩子壳只做三件事：桥接 `llm/stream` waterfall 到核心 `intercept`（`makeNextAdapter`，`plugin-shell.mjs:71`）、
+  订阅 `session/event` `model/selection` 镜像 leader 手选（`attachSignalSubscription`，`plugin-shell.mjs:316`）、注入
+  poolReader；核心静态 import（放弃热加载，用户裁决 4，`plugin-shell.mjs:42`）。
+
+## 2. 队列模型（全量＋available 标记）
+
+注册表 `loadRegistry()` 载入全部流经 API；`maintainQueue`（`hook-core.mjs:1396-1431`）四步：
+①全置 `available=false`（:1398）→ ②按 `queuePlanOf` 计划（身份编排＋来源标注 request-payload/leader-slot/allowlist/
+model-current/legacy-state）对**全量**逐项打标记（:1400-1410）→ ③leader 跳过允许清单（:1418）→ ④可用项按计划
+优先级排序、恒 false 项保持注册表原序垫底（:1420-1429）。**队列＝全量＋有效/无效标记**（用户裁决 2026-12-02，
+commit `3456c02`）：不可用项不参与尝试但留在队列里可观测；大循环只试 `available=true` 项（`hook-core.mjs:2018-2019`）。
+可用性判定链：任务池条目 `taskPoolEntries`（池页勾选 false＝占位不进队列，reason='pool-unchecked'）→ 总开关
+`switchVerdictOf` → 会话池 `poolAllowsCandidate`，被剔除项分别记 `excludedBySwitch`/`excludedByPool`
+（`api-pool.mjs:374-397`）。
+
+## 3. 三条触发（任一依赖变化立即 continue）
+
+等待循环 `waitForQueueChange`（`hook-core.mjs:1939-1972`）把 5 分钟轮间等待切成 3 秒段（`LOOP_WAIT_SEGMENT_MS`，
+`hook-core.mjs:474`），每段依次查三条触发：
+1. **bumpConfig store 写入**：poolStore/modelPoolStore/presetTaskMapStore 每次写成功即 `bumpConfig`（`lib/pool.mjs:263,280`；
+   `lib/model-pool.mjs:721,833`），版本号 +1 唤醒全部 `sleepConfigSignal` 等待者（`lib/config-signal.mjs:25-61`）；
+   用户裁决原话「任何一个依赖项发生变化，都必须触发 continue」（config-signal.mjs:2）。
+2. **W1 分槽比对**：`syncMainApiOnWait`（`hook-core.mjs:1857-1928`）leader 侧取宿主 `model.current()` 与在跑路由/分槽
+   比对，不同则刷新在跑路由＋按 'model-current' 写槽＋置 changed（:1877-1891）；子代理侧观察 leader 会话同口径落槽
+   （:1910-1923）。
+3. **B′ 失明世界退化**：`sessionModelCurrentOf` 不可达（服务缺席/抛错/thenable 归一 null）时，R1 实时比对与队列签名
+   全盲——订阅镜像写下的分槽是唯一活信号，读槽与在跑基线不同即采纳槽值唤醒（`hook-core.mjs:1893-1907`；
+   根因报告 `.worktrees/verify-head/reports/HANDPICK_SWITCH_NOWAKE_ROOTCAUSE.md`，修复 commit `d0618c0`）。
+
+段末重建队列比对可用键签名（`queueSignatureOf`，键＋来源双要素）与 leader 分槽键，任一变化即提前结束等待
+（`hook-core.mjs:1959-1965`）；5 分钟总时长（`LOOP_WAIT_MS`，用户亲定）不变。
+
+## 4. 会话池 API 粒度匹配
+
+- 勾选键＝`provider::model`（与全局池 keyOf 同形）；匹配＝精确 API 键 ∨ 裸 provider（旧 provider 级行值向后兼容）：
+  `sessionPoolAllows`（`api-pool.mjs:115-119`）。服务端 `sessionAllowSetOf` 行值原样入集、name 只是显示标签
+  （:76-93）；客户端镜像同规则（`lib/client.js` sessionPoolAllows）。
+- 旧数据兼容三态：旧行原样保留（validate 不强转，`lib/pool.mjs:46-48`）；面板旧行＝组头级勾选＋标注
+  「（旧版 provider 级，保存后转换为逐 API 勾选）」，用户点组头即固化（`lib/client.js:31-34`）；QA 实测
+  G-1 转换保留数据（`VERIFY_SESSIONPOOL_API.md` A5，修复 commit `d23ca30`）。
+
+## 5. 继承链
+
+**全局普通池 → 主对话 → 团队席 → 任务席**（用户裁决 2026-12-02）：`sessionAllowSetOf`（`api-pool.mjs:71-82`）——
+`useSystem=true` → null（不限制＝由全局池兜底）；团队席未单独配置 → 取 main；任务席未单独配置 → 取**团队席有效列**
+（QA SG-2 发现「面板与路由两套口径」，路由级修复 commit `a775a68`，判别用例见
+`reports/PROD_DEV_SEPARATION_20261130/GATE0_APIMASTER_A775A68.md` §3.1）。存储层镜像 `resolveEffectiveApis`
+（`lib/pool.mjs:97-100`）；面板「主对话默认继承全局普通池」＝useSystem 时主对话列镜像全局普通池条目（`lib/client.js:30`）。
+
+## 6. disabledWindows 禁用段语义
+
+- 每段 `"HH:MM-HH:MM"`，**起点含、终点不含**；终点可写 24:00（当日结束）；**允许 start>end 跨零点**
+  （"22:00-06:00"＝22:00 起至次日 06:00 前）；start===end 零长段拒绝（`lib/model-pool.mjs:126-131` validateTimeSegment）。
+- 可多段、可重叠，写盘前 `mergeDisabledSegments` 归一合并；空数组/缺省＝全天可用（`lib/model-pool.mjs:16-24`）。
+- 判定 `switchTimeVerdict` 委托同一函数（请求路径与面板预览不分叉）；非法时段判不可用（防偷跑，commit `1ff8015`）；
+  旧字段 `window` 只读兼容一版，取补集转禁用段（`lib/model-pool.mjs:19-21`）。
+
+## 7. 手选两层规则
+
+- 来源 leader-slot / request-payload 为手选豁免面（`api-pool.mjs:47-49`）：跳过任务池与会话池过滤。
+- 对总开关只 override `disabled`（手动取消勾选）与 `unmanaged`（表外未登记），**不 override 禁用时段**：
+  `manualPickAvailability`（`api-pool.mjs:307-312`）——outside-window/invalid-window → available=false 顺位下一个；
+  override 命中以 `manual-override:<原因>` 透传可观测。
+- API 级覆盖在 `apiSwitchVerdictOf`（`api-pool.mjs:345-354`）先过 provider 总闸、再查 `apiEntryOf`
+  （inherit=false 才用自己的 enabled/disabledWindows）；手选同样受「总闸关 → 全不可用」约束（总闸不可 override）。
+
+## 8. IMAGE_OFFLOAD 放回宿主机制
+
+死链根因＝钩子把 `IMAGE_OFFLOAD_REQUIRED` 当普通失败吞进大循环无限换 API，宿主 dsh-compaction-image-offload 的
+request-error handler 永不触发、图永不标 offloaded，每次重发从原始 payload 带图永远超预算
+（`.worktrees/verify-head/reports/image_offload_residue_rootcause.md` §结论 3）。修复（commit `c98bf0b`）：
+`handleDisallowed` 轮内命中 image 类错误且未被用户打断时，直接 `errorFinishStream(r.err, signal)` 放回宿主——
+agent-loop 走 request-error → image-offload 剔图打标 → retry → 图已脱标收敛；failure 必须透传原始 r.err
+（`offloadImages` 字段不能丢，宿主 :142 判 void 则不剔图）（`hook-core.mjs:2052-2061`）。
+
+## 9. requestApiOverride 与 getter 口径
+
+`reqCtx.requestApi` 不是冻结常量，而是 `defineRequestApiGetter` 挂的惰性访问器（`hook-core.mjs:2193-2203`）：
+- get 口径：lead＝`sessionModelCurrentOf()`（实时选择恒优先，R1）→ `requestApiOverride`（等待段采纳值，W3 残余形态
+  兜底）→ 本请求 payload；非 lead＝`requestApiOverride ?? payload`。
+- set 口径＝只记 `this.requestApiOverride`（W1/W3 采纳通道，`hook-core.mjs:2202`）；`resolveMainApiForQueue` 对 lead
+  且有采纳值时首跳取采纳值（:1173-1176）。
+- R4 约束：payload 基线每次现取 `pickApi(reqCtx?.payload)`、不经 getter（否则与 model.current() 比对恒等、R1 覆盖
+  永不发生）——这正是 W1② 死代码教训的机制根源（docs/INCIDENTS.md 第 5 行）。
+
+## 10. 身份与 preset 映射
+
+- 身份标识：`identityKeyOf`（`api-pool.mjs:146-150`）——团队角色名覆盖 preset 名；payload 无标记时回落此函数；
+  标记行 `[api-master:identity <key>]` 由 `appendIdentityMark` 追加在发送拷贝 messages[0] 末尾、经
+  `identityKeyFromPayload`（:170）读回。
+- 任务类型：`taskKindOf`（:241-247）——请求带 image 块 → multimodal（身份优先、带图改走多模态）；否则
+  `presetTaskMap[identityKey]`；未命中 → normal。队列维护每次现读映射表与全局池（用户裁决 2026-12-01
+  「每次队列维护时重新读取生成」，:24）。
+
+## 11. 杀开关
+
+三层判定，任一命中即停用且零副作用：
+①HTTP 端点 `createKillswitch`（`lib/index.js:152-165`）：env `API_MASTER_DISABLE==='1'` 或标志文件
+`disableMarkerPath` 存在（实时 stat，异常按不存在）；②钩子入口第一判（`hook-core.mjs:2154-2173`）：同名 env＋
+标志文件，旧名 `LLM_PRE_SEND_DISABLE`/`~/.dsh_llm_pre_send_disable` 兼容一版（命中打 WARN）；③钩子总闸服务
+`hooksKillswitch.isDisabled('api-master')`（旧键 'llm-pre-send' 兼容，`plugin-shell.mjs:280-293`）。
+命中时端点全方法 403、钩子直通原生流，不读不写任何存储。

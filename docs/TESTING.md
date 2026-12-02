@@ -1,0 +1,62 @@
+# TESTING — api-master 测试指南
+
+## 1. 单测：npm test 十套件与计数基线
+
+`npm test` 串行跑十个套件（`package.json:22`），零外部依赖（node:test 直跑、不启宿主）：
+
+| # | 套件 | 覆盖 |
+| --- | --- | --- |
+| 1 | `tests/pool.test.mjs` | 会话池存储：schema 拒非法、sessionId 分槽隔离、原子写（模拟 rename 失败）、继承 resolve、pool.clear、内存回载、写互斥合并、pool.list |
+| 2 | `tests/model-pool.test.mjs` | 全局池存储：apiSwitches CRUD/禁用段校验合并（旧 window 兼容读）、三池结构、顺序保持、关 provider 三池全排除、allowedModels 映射、presetTaskMap |
+| 3 | `tests/api.test.mjs` | API 分发：未知 method/缺参 400、12 方法正路、allowedModels 三源与写回降级、杀开关 403 零副作用 |
+| 4 | `tests/config-signal.test.mjs` | 配置变更信号：bump 唤醒、去抖、与 signal 正交 |
+| 5 | `tests/client.test.mjs` | 客户端渲染：槽位注册、六选项卡、三法拉取/保存出口、池纯函数镜像 |
+| 6 | `tests/client-activation.test.mjs` | inject=["slots"] → cordis fiber ACTIVE |
+| 7 | `tests/adapter/api-pool.test.mjs` | 判定链：switchVerdictOf/apiSwitchVerdictOf/manualPickAvailability/sessionAllowSetOf/sessionPoolAllows/taskKindOf |
+| 8 | `tests/adapter/plugin-shell.test.mjs` | 壳：next 适配、防重入、钩子总闸、事件订阅镜像 |
+| 9 | `tests/adapter/no-retry-append.test.mjs` | 不向会话日志 append 重试提示的不变式 |
+| 10 | `tests/adapter/memory-guard.test.mjs` | dsh-memory-guard 包 |
+
+**计数基线演进（全绿口径）**：`305`（`d0618c0`，2026-12-02 15:2x 闸零档 GATE0_APIMASTER_D0618C0.md）→ `313`
+（`efb6952`，VERIFY_SESSIONPOOL_API.md B13，日志 verify-sessionpool/npm-test-b13.log）→ **当前基线 `321`**
+（HEAD `a198721` 及其后；以本仓 `npm test` 实跑复核为准）。只增不减：新增行为必须带新用例，改口径先改测试。
+
+## 2. test:core（钩子核心）
+
+`npm run test:core` ＝ `node tests/adapter/hook-core.test.mjs`（`package.json:23`）。**已知外观问题**：全部用例
+全绿后进程可能因泄漏句柄不退出（表现为命令行挂住、无新输出）。**判别法**：日志末尾出现收尾用例
+「清理: 还原持久件与假 profile」的 `✔`（`tests/adapter/hook-core.test.mjs:2208`）即全过，可安全 Ctrl-C 终止；
+summary 行 `pass 0 fail` 为准，不因进程不退出判败。该外观须按「泄漏句柄」另行排查，不在测试内掩盖。
+
+## 3. test:isolated（隔离家目录）
+
+`npm run test:isolated` ＝ `pwsh -NoProfile -File scripts/test-isolated.ps1`（`package.json:24`）：把家目录重定向到
+临时目录再跑，**根治测试与生产写同一份状态文件**（钩子停用标志/registry/state 的读写都在临时 home 内）。
+跑测试的默认姿势：改动 lib 后先 `npm run test:isolated` 再跑 `npm test`。适配器测试已内置家目录重定向
+（commit `7fb743b`，隔离真实 `~/.dsh` 下的钩子停用标志）。
+
+## 4. plugtest 行为级全链（实装前置闸零）
+
+一切插件（新增/升级/配置变更）先在专用测试 profile 完成全链验证，全过才准入 web profile 实装四闸
+（rev-073；裁决原文 docs/DECISIONS.md D11）：
+
+1. **隔离环境**：plugtest profile 用隔离 home（如 `home-3081`）＋**独立端口**（3081；生产 3080 不进测试），
+   测试环境不设在役端口、不写在役状态。
+2. **全链项**：启动无激活错误（日志无 `failed to import`/`did not activate`）→ 插件加载（`__DSH_BOOT__.entries`
+   取到 `@local/api-master` 并核对下发 client 特征串/SHA256＝被测 commit）→ 界面注册（槽位渲染）→ 端点应答
+   （`POST /api/api-master/api` 信封 `{method, params}`）→ 一次冒烟（最小无害请求）。
+3. **证据档四要素**（rev-075）：命令（可复跑）、输出（会话/进程级摘录）、台账行（plugtest 专属 evidence 路径与
+   行号）、判读（PASS 判据对照）。「插件加载」验收＝**以新进程加载新副本后的行为级冒烟**，直调函数不算全链。
+4. **行为级口径**（rev-100）：未过 e2e 的产物只能标「未验证」，不得报「完成/可用」；等价路径（单测绿、静态检查、
+   日志零命中）不构成 e2e 通过。
+
+## 5. 报告模板（指向既有先例）
+
+报告落 `reports/`，模板与先例（均在 `.worktrees/verify-head/reports/`）：
+- `VERIFY_SESSIONPOOL_API.md`——功能验证标准形：§0 版本基线核验（先证「测的是新代码」）→ §1 测试总表
+  （项/结论/判据事实/证据锚）→ §2 函数级证据形态说明。
+- `VERIFY_INHERIT.md`——先报缺项（对方尚不能直接用的东西）表＋判别性用例设计。
+- `VERIFY_FIXES.md` / `VERIFY_FIXES_R2.md`——修复复测：失败场景完整复现＋五场景对照＋特征串 PRESENT/ABSENT 核验。
+- 根因报告（只读排查）：`HANDPICK_SWITCH_NOWAKE_ROOTCAUSE.md`（版本基线先行＋静态链路逐项判定＋宿主侧判定）。
+- 行为级交互方法基准：headless Edge + CDP（`Input.dispatchMouseEvent/dispatchKeyEvent` 真实输入、
+  `Runtime.evaluate` 读 DOM、`Page.javascriptDialogOpening` 同步应答原生 confirm）。
