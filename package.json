@@ -1,15 +1,22 @@
 {
-  "name": "@local/api-master",
-  "version": "0.1.0",
-  "private": true,
+  "name": "dsh-api-master",
+  "version": "1.0.0",
+  "private": false,
   "type": "module",
-  "description": "每对话专属 API 权限池（第一阶段：面板＋按会话存储）。服务端：POST /api/api-master/api 四方法（pool.get/pool.set/providers.list/pool.clear），存储 ~/.dsh_rule_api_master_pools.json 按 sessionId 分槽＋写临时文件 rename 原子替换＋进程内内存 map＋写互斥；providers.list 走宿主 llm 服务（listProviders join listConfigurableProviders，ctx.get 动态解析不前置注入）。客户端：conversation.input.right 槽「API 池」入口按钮（非系统默认时带小徽标）＋ conversation.input.overlay 槽 Modal 面板（使用系统值开关灰显、团队席/任务席单独配置、三列勾选表、继承列只读镜像、保存/重置/取消）。生效口径：当前版本仅提供设置面板与按会话存储，路由使用为后续迭代，保存不改变实际请求的 provider/model。杀开关：API_MASTER_DISABLE=1 或 ~/.dsh/api-master.disabled → 端点全 403 零副作用。",
+  "description": "DSH 插件：每对话专属 API 权限池＋全局模型池（三任务池/总开关两层/时段禁用/拖动排序）＋agent 类型映射＋llm/stream 队列路由钩子。零外部依赖（Node ≥ 20，仅 node: 内置模块）。",
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
     "./client": "./lib/client.js",
     "./package.json": "./package.json"
   },
+  "files": [
+    "lib/",
+    "docs/",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
   "dsh": {
     "client": {
       "inject": [
@@ -24,7 +31,7 @@
     "test:isolated": "pwsh -NoProfile -File scripts/test-isolated.ps1"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "license": "MIT",
   "author": "hrsong <hrsong@pmo.ac.cn>"
