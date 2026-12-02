@@ -1564,6 +1564,7 @@ test('模型池弹层：六选项卡结构（tablist＋tabpanel，mapping 插在
   const pickerOff = findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-picker');
   assert.match(texts(pickerOff).join(''), /宿主未提供候选列表/, 'presets.list 不可用时下拉只含提示项');
   assert.equal(pickerOff.c.filter((n) => typeName(n.t) === 'option').length, 1, '无候选时只有占位项');
+  assert.equal(pickerOff.p.style.maxWidth, 'none', '无候选时放开 maxWidth：唯一提示项自然宽度 246px > 180px，不放开会被截断');
   const kindSelect = findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-add-kind');
   assert.ok(kindSelect, 'mapping 页添加行带类型下拉');
   assert.equal(typeName(kindSelect.t), 'select');
@@ -1623,6 +1624,7 @@ test('Preset 映射节：打开弹层拉 presetTaskMap.get＋presets.list 回填
   const opts = picker.c.filter((n) => typeName(n.t) === 'option');
   assert.deepEqual(opts.map((o) => o.p.value), ['', 'reviewer', 'builder'], '候选列全部已注册 preset（含已映射的，首项为占位）');
   assert.equal(texts(opts[0]).join(''), '— 选 agentPreset —', '占位文案为短句（MP.select maxWidth 180px 内完整显示，不再截成「agentPre…」）');
+  assert.equal(picker.p.style.maxWidth, '180px', '有候选时沿用 MP.select 的 maxWidth 180px 上限（占位短句自然宽度 141px 在限内）');
   assert.deepEqual(opts.slice(1).map((o) => o.p.disabled === true), [true, false], '已映射的 reviewer 禁选、未映射的 builder 可选');
   assert.match(texts(opts[1]).join(''), /reviewer（已归逻辑型）/, '已映射项标注归属类型');
 });
