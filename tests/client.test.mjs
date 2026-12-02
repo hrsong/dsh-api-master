@@ -269,6 +269,19 @@ test('initEditState：存储槽位覆盖勾选态；新键失配建 stale 行标
   assert.deepEqual(state.groups, [{ provider: 'p1', main: true, team: false, task: true, touched: false, stale: false }, { provider: 'gone-provider', main: true, team: false, task: false, touched: false, stale: true }], '旧裸 provider 级行归组头（p1 正常、gone-provider 标 stale），不落组内行');
 });
 
+test('G-2 全空旧行建组：{name:"p1", main:"", team:"", task:""} → groups 出现 p1（touched=false 三列全不勾）；新格式全空行（name=显示标签）不误建组', () => {
+  const stored = {
+    useSystem: true, configureTeam: false, configureTask: false,
+    apis: [
+      { name: 'p1', main: '', team: '', task: '' },            // 旧 provider 级行三列全空（QA G-2 形态：name=provider id）
+      { name: 'P One · m1', main: '', team: '', task: '' }     // 新格式全空行（name=显示标签，无 :: 但非 provider id）
+    ]
+  };
+  const state = api.initEditState(stored, [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }, { id: 'm2' }] }]);
+  assert.deepEqual(state.groups, [{ provider: 'p1', main: false, team: false, task: false, touched: false, stale: false }], '全空旧行建组给 UI 入口（G-2）；新格式全空行不误建组');
+  assert.equal(state.rows.length, 2, '清单两行正常建；全空旧行不落组内行');
+});
+
 /* ---------- ⑤ 入口按钮渲染与徽标 ---------- */
 
 test('按钮渲染：ghost Button＋「API 池」文本＋data 标记；默认无徽标', () => {
@@ -337,11 +350,14 @@ function renderDialogOnce(harness, sessionId = 'session-abcd1234', { open = true
 }
 
 /** 把面板 state 直接摆到「已解锁＋两行数据」形态（cells 索引见组件 hook 序）。
- *  2026-12-02 粒度改 API：rows 行键 name=`provider::model`；尾部追加 groups(12)＝旧 provider 级行。 */
+ *  2026-12-02 粒度改 API：rows 行键 name=`provider::model`；尾部追加 groups(12)＝旧 provider 级行。
+ *  QA B10/SG-a11y（2026-12-02）：尾部追加焦点设施 useRef dialogRef(15)/returnFocus(16)＋焦点管理 useEffect(17，
+ *  依赖 [open])——新增 hook 一律追加在尾部以保既有索引。 */
 function dialogCells(harness) {
   return {
     life: 0, open: 2, loading: 3, error: 4, useSystem: 5, configureTeam: 6, configureTask: 7, rows: 8, busy: 9, toast: 10,
-    globalNormal: 11, groups: 12
+    globalNormal: 11, groups: 12,
+    dialogRef: 15, returnFocus: 16 // 焦点管理（照 ModelPoolDialog 同形态）：useRef ×2，焦点 effect 为 effects[3]
   };
 }
 
@@ -436,7 +452,7 @@ test('打开面板：surface.setOpen(true) → portal 浮层出现；拉取 effe
   const harness = createHookHarness();
   renderDialogOnce(harness, 'session-abcd1234', { open: false });
   const effects = activeEffects(harness);
-  assert.equal(effects.length, 3, 'useLife＋订阅＋拉取三个 effect');
+  assert.equal(effects.length, 4, 'useLife＋订阅＋拉取＋焦点管理四个 effect');
   const surface = api.surfaceFor('session-abcd1234');
   const originalFetch = globalThis.fetch;
   const fetchBox = makeFetch({
@@ -2224,6 +2240,143 @@ test('方向键切换选项卡后焦点跟随到新选项卡按钮', () => {
   assert.equal(focusedTarget, 'normal', '焦点跟随到新选项卡（修复前焦点滞留在 tabIndex=-1 的旧按钮）');
 });
 
+/* ---------- 会话池面板焦点管理（QA B10/SG-a11y，2026-12-02 补齐到模型池面板同标准） ---------- */
+
+/** 会话池面板焦点 effect 测试台（照 runFocusEffect 形态）：预设 dialogRef cell，替换 document 为可控替身。 */
+function runPoolFocusEffect(harness, dialogEl, activeEl, sessionId = 'session-abcd1234') {
+  const index = dialogCells(harness);
+  harness.cells[index.open] = { value: true };
+  harness.cells[index.dialogRef] = { value: dialogEl };
+  harness.cells[index.returnFocus] = { value: null };
+  const added = []; const removed = [];
+  const fakeDoc = {
+    activeElement: activeEl,
+    addEventListener: (type, fn, opts) => { added.push({ type, fn, capture: opts === true }); },
+    removeEventListener: (type) => { removed.push(type); },
+  };
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { value: fakeDoc, configurable: true, writable: true });
+  let cleanup = null;
+  try {
+    current = harness; harness.beginRender();
+    api.ApiPoolDialog({ sessionId });
+    for (const fn of activeEffects(harness)) { if (typeof fn === 'function') { const c = fn(); if (typeof c === 'function') cleanup = c; } }
+  } finally {
+    if (origDesc) Object.defineProperty(globalThis, 'document', origDesc); else delete globalThis.document;
+  }
+  return { added, removed, getCleanup: () => cleanup };
+}
+
+test('会话池面板焦点管理：打开登记 capture keydown＋焦点移入首元素；清理移除监听＋还焦原处', () => {
+  const harness = createHookHarness();
+  let focused = null;
+  const first = { focus: () => { focused = 'first'; } };
+  const last = { focus() {} };
+  const dialogEl = {
+    contains: () => true,
+    querySelector: (sel) => (String(sel).includes('data-dsh-api-master') ? null : first),
+    querySelectorAll: () => [first, last],
+    focus() {}
+  };
+  const originReturned = [];
+  const origin = { focus: () => { originReturned.push(true); }, isConnected: true };
+  const r = runPoolFocusEffect(harness, dialogEl, origin);
+  assert.equal(focused, 'first', '打开时焦点移入面板首个可聚焦元素');
+  assert.ok(r.added.some((a) => a.type === 'keydown' && a.capture === true), '登记 document 级 capture 阶段 keydown 监听');
+  assert.equal(typeof r.getCleanup(), 'function', 'effect 返回清理函数');
+  focused = null;
+  // cleanup 里 document.removeEventListener 需要可用的 document 替身（此时 fakeDoc 已还原为真实替身）
+  const fakeDoc3 = { activeElement: null, addEventListener() {}, removeEventListener() {} };
+  const origDesc3 = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { value: fakeDoc3, configurable: true, writable: true });
+  try {
+    r.getCleanup()();
+  } finally {
+    if (origDesc3) Object.defineProperty(globalThis, 'document', origDesc3); else delete globalThis.document;
+  }
+  assert.deepEqual(originReturned, [true], '清理时焦点还回打开前的原元素（键盘用户不丢位置）');
+  assert.equal(typeof r.removed, 'object', '清理函数可执行');
+});
+
+test('会话池面板焦点陷阱：Tab 在末元素拦截并回首元素（不逃逸背景页）；Esc 直关（本面板无脏确认）', () => {
+  const harness = createHookHarness();
+  const index = dialogCells(harness);
+  let focused = null;
+  const first = { focus: () => { focused = 'first'; } };
+  const last = { focus: () => { focused = 'last'; } };
+  const dialogEl = {
+    contains: () => true,
+    querySelector: (sel) => (String(sel).includes('data-dsh-api-master') ? null : first),
+    querySelectorAll: () => [first, last],
+    focus() {}
+  };
+  const r = runPoolFocusEffect(harness, dialogEl, null);
+  focused = null; // 打开时移焦首元素的调用清掉，只看本次按键
+  const keydown = r.added.find((a) => a.type === 'keydown');
+  assert.ok(keydown, '拿到 keydown 监听');
+  // effect 闭包运行时读 globalThis.document.activeElement——fakeDoc 已还原，调用前重新注入
+  const fakeDoc2 = { activeElement: last, addEventListener() {}, removeEventListener() {} };
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { value: fakeDoc2, configurable: true, writable: true });
+  try {
+    let prevented = false;
+    keydown.fn({ key: 'Tab', shiftKey: false, preventDefault: () => { prevented = true; } });
+    assert.equal(prevented, true, 'Tab 在末元素被拦截（QA B10：不再逃逸到背景页）');
+    assert.equal(focused, 'first', '焦点回首元素（陷阱生效）');
+    prevented = false;
+    keydown.fn({ key: 'Escape', preventDefault: () => { prevented = true; } });
+    assert.equal(prevented, true, 'Esc 被拦截');
+    assert.equal(harness.cells[index.open].value, false, 'Esc 关闭面板（close 直关，保持既有无确认行为）');
+  } finally {
+    if (origDesc) Object.defineProperty(globalThis, 'document', origDesc); else delete globalThis.document;
+  }
+});
+
+test('会话池面板方向键：表格内 ↑/↓ 在相邻行间移动焦点（列位对齐）；首/末行拦住焦点不逃逸', () => {
+  const harness = createHookHarness();
+  let focused = null;
+  const r1c1 = { focus: () => { focused = 'r1c1'; } }; const r1c2 = { focus: () => { focused = 'r1c2'; } };
+  const r2c1 = { focus: () => { focused = 'r2c1'; } }; const r2c2 = { focus: () => { focused = 'r2c2'; } };
+  const r3c1 = { focus: () => { focused = 'r3c1'; } };
+  const row1 = { querySelectorAll: () => [r1c1, r1c2] };
+  const row2 = { querySelectorAll: () => [r2c1, r2c2] };
+  const row3 = { querySelectorAll: () => [r3c1] };
+  const table = { querySelectorAll: () => [row1, row2, row3] };
+  const dialogEl = {
+    contains: () => true,
+    querySelector: (sel) => (String(sel).includes('data-dsh-api-master') ? table : r1c1),
+    querySelectorAll: () => [r1c1, r1c2, r2c1, r2c2, r3c1],
+    focus() {}
+  };
+  const r = runPoolFocusEffect(harness, dialogEl, r1c1);
+  const keydown = r.added.find((a) => a.type === 'keydown');
+  assert.ok(keydown, '拿到 keydown 监听');
+  const fakeDoc2 = { activeElement: r1c1, addEventListener() {}, removeEventListener() {} };
+  const origDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'document', { value: fakeDoc2, configurable: true, writable: true });
+  try {
+    let prevented = false;
+    keydown.fn({ key: 'ArrowDown', preventDefault: () => { prevented = true; } });
+    assert.equal(prevented, true, '↓ 被拦截（吃掉默认滚动）');
+    assert.equal(focused, 'r2c1', '↓：行 1 列 1 → 行 2 列 1（列位对齐，焦点不丢失）');
+    focused = null;
+    fakeDoc2.activeElement = r3c1;
+    keydown.fn({ key: 'ArrowDown', preventDefault: () => {} });
+    assert.equal(focused, null, '↓：末行拦住，焦点不逃出表格');
+    fakeDoc2.activeElement = r1c1;
+    keydown.fn({ key: 'ArrowUp', preventDefault: () => {} });
+    assert.equal(focused, null, '↑：首行拦住，焦点不逃出表格');
+    fakeDoc2.activeElement = r2c2;
+    keydown.fn({ key: 'ArrowUp', preventDefault: () => {} });
+    assert.equal(focused, 'r1c2', '↑：行 2 列 2 → 行 1 列 2');
+    fakeDoc2.activeElement = r2c2;
+    keydown.fn({ key: 'ArrowDown', preventDefault: () => {} });
+    assert.equal(focused, 'r3c1', '↓：行 2 列 2 → 行 3（单列行取末个可聚焦元素）');
+  } finally {
+    if (origDesc) Object.defineProperty(globalThis, 'document', origDesc); else delete globalThis.document;
+  }
+});
+
 /* ---------- 会话池继承链（用户裁决 2026-12-02：全局普通池 → 主对话 → 团队席 → 任务席） ---------- */
 
 test('继承链：useSystem=true 时主对话列按 provider::model 镜像全局普通池；团队席镜像主对话；任务席镜像团队席', () => {
@@ -2361,7 +2514,7 @@ test('旧 provider 级行：组头三列勾选框（值=裸 provider）＋旧版
   ] };
   let tree = renderDialogOnce(harness, 'session-abcd1234');
   const head = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'group-head');
-  assert.match(texts(head).join(' '), /旧版 provider 级，保存后转换为逐 API 勾选/, '组头标注旧版提示');
+  assert.match(texts(head).join(' '), /旧版 provider 级，勾选任一列即转换：该 provider 旧勾选全部保留为逐 API 勾选/, '组头标注旧版提示（G-1 口径：转换保留数据）');
   const headMain = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 主对话（旧版 provider 级：该 provider 全部模型）');
   const headTask = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 任务席（旧版 provider 级：该 provider 全部模型）');
   assert.ok(headMain && headTask, '组头三列勾选框（值=裸 provider，语义=该 provider 全部 model）');
@@ -2398,6 +2551,93 @@ test('旧 provider 级行：组头三列勾选框（值=裸 provider）＋旧版
   }
   assert.equal(fetchBox2.calls[0].params.pool.apis.some((r) => r.name === 'p1' && !r.name.includes('·')), false, '固化后不再写旧 provider 级行');
   assert.deepEqual(fetchBox2.calls[0].params.pool.apis.map((r) => r.main), ['', ''], '组内行 main=空串（未勾）');
+});
+
+test('G-1 转换保留数据：旧 {main:p1} 点组头 team → 组内每行 main 固化为 p1::<model> 且 team=点击值；保存旧行消失、main 不丢失', async () => {
+  const harness = createHookHarness();
+  const index = dialogCells(harness);
+  harness.cells[index.useSystem] = { value: false };
+  harness.cells[index.configureTeam] = { value: true };
+  harness.cells[index.rows] = { value: [
+    { name: 'p1::m1', label: 'P One · m1', provider: 'p1', providerLabel: 'P One', model: 'm1', main: false, team: false, task: false, stale: false },
+    { name: 'p1::m2', label: 'P One · m2', provider: 'p1', providerLabel: 'P One', model: 'm2', main: false, team: false, task: false, stale: false },
+  ] };
+  harness.cells[index.groups] = { value: [
+    { provider: 'p1', main: true, team: false, task: false, touched: false, stale: false } // 旧池 {name:'p1', main:'p1'}（QA G-1 形态）
+  ] };
+  let tree = renderDialogOnce(harness, 'session-abcd1234');
+  const head = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'group-head');
+  const headTeam = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 团队席（旧版 provider 级：该 provider 全部模型）');
+  headTeam.p.onChange(true);
+  const rowsState = harness.cells[index.rows].value;
+  assert.deepEqual(rowsState.map((r) => [r.main, r.team]), [[true, true], [true, true]], '点 team 前：旧行 main=true 先全列固化到每行（G-1：main 不丢失），再叠加点击列 team=true');
+  assert.equal(harness.cells[index.groups].value[0].touched, true, '组头标 touched');
+  tree = renderDialogOnce(harness, 'session-abcd1234'); // 重渲染取新闭包
+  const fetchBox = makeFetch({ 'pool.set': { updatedAt: 789 } });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetchBox.fetchImpl;
+  try {
+    findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存').p.onClick();
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.deepEqual(fetchBox.calls[0].params.pool.apis, [
+    { name: 'P One · m1', main: 'p1::m1', team: 'p1::m1', task: '' },
+    { name: 'P One · m2', main: 'p1::m2', team: 'p1::m2', task: '' }
+  ], '保存后：旧裸行消失，逐 API 行保留全部旧勾选（main=p1::<model>）＋本次点击（team=p1::<model>）');
+});
+
+test('G-2 全空旧行 UI 入口：pool.get 全空旧行 → 组头三列框出现（初始全不勾＋标注）；勾 team → 固化语义写逐 API 行', async () => {
+  const harness = createHookHarness();
+  renderDialogOnce(harness, 'session-abcd1234', { open: false });
+  const surface = api.surfaceFor('session-abcd1234');
+  const originalFetch = globalThis.fetch;
+  const fetchBox = makeFetch({
+    'pool.get': { useSystem: false, configureTeam: true, configureTask: false, apis: [{ name: 'p1', main: '', team: '', task: '' }], updatedAt: 1 },
+    'providers.list': [{ id: 'p1', name: 'P One', active: true, configurable: false, models: [{ id: 'm1' }, { id: 'm2' }] }]
+  });
+  globalThis.fetch = fetchBox.fetchImpl;
+  try {
+    activeEffects(harness)[1](); // 订阅
+    surface.setOpen(true); // open 翻 true
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  renderDialogOnce(harness, 'session-abcd1234'); // open=true 渲染登记拉取/焦点 effect
+  globalThis.fetch = fetchBox.fetchImpl;
+  try {
+    activeEffects(harness)[2](); // 拉取 effect
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const loaded = renderDialogOnce(harness, 'session-abcd1234');
+  const head = findNode(loaded, (n) => n.p?.['data-dsh-api-master'] === 'group-head');
+  assert.ok(head, '全空旧行 → 组头出现（修复前无框无标注隐身）');
+  assert.match(texts(head).join(' '), /旧版 provider 级，勾选任一列即转换/, '组头带旧版标注（同修复一文案）');
+  const headMain = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 主对话（旧版 provider 级：该 provider 全部模型）');
+  const headTeam = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 团队席（旧版 provider 级：该 provider 全部模型）');
+  const headTask = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 任务席（旧版 provider 级：该 provider 全部模型）');
+  assert.ok(headMain && headTeam && headTask, '组头三列勾选框齐全');
+  assert.deepEqual([headMain.p.checked, headTeam.p.checked, headTask.p.checked], [false, false, false], '初始全不勾（语义等价保留：不勾＝无权限）');
+  headTeam.p.onChange(true); // 勾任一列＝按修复一的固化语义写入
+  const rowsState = harness.cells[8].value;
+  assert.deepEqual(rowsState.map((r) => [r.main, r.team]), [[false, true], [false, true]], '组内两行 team=点击值（旧行无勾选可固化，仅叠加本次点击）');
+  const savedTree = renderDialogOnce(harness, 'session-abcd1234');
+  const fetchBox2 = makeFetch({ 'pool.set': { updatedAt: 2 } });
+  globalThis.fetch = fetchBox2.fetchImpl;
+  try {
+    findNode(savedTree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存').p.onClick();
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.deepEqual(fetchBox2.calls[0].params.pool.apis, [
+    { name: 'P One · m1', main: '', team: 'p1::m1', task: '' },
+    { name: 'P One · m2', main: '', team: 'p1::m2', task: '' }
+  ], '保存：全空旧行被转换（touched 不写旧行），逐 API 行 team=p1::<model>');
 });
 
 test('生效预览：会话池按 provider::model 精确过滤（同 provider 不同 model 不命中）；旧裸 provider 值命中全部 model', () => {
