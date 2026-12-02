@@ -951,7 +951,7 @@ test('模型池面板渲染：portal 独立浮层（mask＋dialog）；五选项
   assert.equal(bars.length, 2, '每行一条时间条');
   assert.equal(bars[0].p.role, 'img');
   assert.equal(bars[0].p['aria-label'], 'p1 可用时段：全天', '无禁用段 → aria「全天」');
-  assert.equal(bars[0].p.style.backgroundColor, '#3fae6a', '可用底色＝绿（用户 2026-12-02「绿和灰吧」）');
+  assert.equal(bars[0].p.style.backgroundColor, '#1f7a47', '可用底色＝绿 #1f7a47（用户 2026-12-02「绿和灰吧」＋12:06「配色改成明度差更大的」；与禁用灰 #d9d9d9 WCAG 对比 3.78:1，旧 #3fae6a↔#a6a6a6 仅 1.15:1）');
   assert.equal(findAll(switchTree, (n) => n.p?.['data-segment'] !== undefined).length, 0, '无禁用段 → 无灰段');
   assert.equal(findAll(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'slider-handle').length, 0, '无禁用段 → 无滑块');
   assert.equal(findAll(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'add-segment').length, 2, '每行一个「+ 禁用时段」');
@@ -1110,6 +1110,11 @@ test('总开关页时间条：勾选不在表的 provider 即追加；「+ 禁�
   assert.equal(start.p.style.left, `${(120 / 1440) * 100}%`, '滑块中心与段起点同一比例（对齐）');
   assert.equal(end.p.style.left, `${(360 / 1440) * 100}%`, '滑块中心与段终点同一比例');
   assert.equal(start.p.style.border, '2px solid #222', '滑块深色边框，绿/灰两段都对比清晰');
+  // 阴阳配色（用户裁决 2026-12-02 12:06）：手柄两半＝它面朝的那一侧；中缝 1px #222；不再单色白芯
+  const yinYang = (left, right) => `linear-gradient(90deg, ${left} 0 calc(50% - 0.5px), #222 calc(50% - 0.5px) calc(50% + 0.5px), ${right} calc(50% + 0.5px) 100%)`;
+  assert.equal(start.p.style.backgroundColor, undefined, '手柄不再单色白芯（改阴阳 gradient）');
+  assert.equal(start.p.style.backgroundImage, yinYang('#1f7a47', '#d9d9d9'), '起点滑块：左半绿（面朝左侧可用段）右半灰（面朝右侧禁用段）');
+  assert.equal(end.p.style.backgroundImage, yinYang('#d9d9d9', '#1f7a47'), '终点滑块：左半灰右半绿（与起点镜像）');
   // 拖起点：pointerdown 落在 03:00（x=180）→ start=180；pointermove 到 04:00 → 240；pointerup 结束
   start.p.onPointerDown(pointerEvent(180));
   assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(180, 360)], '按下即改边界');
@@ -1134,6 +1139,10 @@ test('总开关页时间条：勾选不在表的 provider 即追加；「+ 禁�
   assert.equal(bar2.p['aria-label'], 'p1 可用时段：01:00-22:00', '跨零点禁用段 → 可用 01:00-22:00');
   assert.deepEqual(findAll(bar2, (n) => n.p?.['data-segment'] !== undefined).map((g) => g.p['data-segment']), ['22:00-24:00', '00:00-01:00'], '跨零点拆两段绘制');
   assert.equal(sliderOf(tree, 'p1', 0, 'start').p.style.left, `${(1320 / 1440) * 100}%`, '起点滑块在 22:00');
+  assert.equal(sliderOf(tree, 'p1', 0, 'end').p.style.left, `${(60 / 1440) * 100}%`, '终点滑块在 01:00（左端块右沿）');
+  // 跨零点段阴阳配色与普通段同一规则：右端块（22:00-24:00）起点滑块左绿右灰；左端块（00:00-01:00）终点滑块左灰右绿
+  assert.equal(sliderOf(tree, 'p1', 0, 'start').p.style.backgroundImage, yinYang('#1f7a47', '#d9d9d9'), '跨零点·起点滑块：左半绿右半灰');
+  assert.equal(sliderOf(tree, 'p1', 0, 'end').p.style.backgroundImage, yinYang('#d9d9d9', '#1f7a47'), '跨零点·终点滑块：左半灰右半绿');
   // 段标签与 ×：删段 → []
   const chip = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-chip');
   assert.match(texts(chip).join(''), /禁用段 1 22:00-01:00/, '段标签文案');
