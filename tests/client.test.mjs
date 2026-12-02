@@ -160,7 +160,6 @@ test('factory 产出 apply 与可复用的导出面；inject=["slots"]（super-m
   assert.equal(typeof api.initModelPoolState, 'function');
   assert.equal(typeof api.expandPoolList, 'function', '池数组全量展开（固定位置构建，用户裁决 2026-12-02 20:03）');
   assert.equal(typeof api.poolViewRows, 'function');
-  assert.equal(typeof api.poolViewGroups, 'function', '池页 provider 分块（用户裁决 2026-12-02 20:03）');
   assert.equal(typeof api.addPresetMapping, 'function', 'Preset 映射纯函数导出');
   assert.equal(typeof api.buildPresetTaskMapPayload, 'function');
   assert.equal(api.API_PATH, '/api/api-master/api');
@@ -602,7 +601,7 @@ test('模型池：initModelPoolState——无存储无 allowed → 空默认；�
   // provider 清单外 → 标 stale（已配即保留）
   const stale = api.initModelPoolState(stored, null, [{ id: 'other', name: 'Other' }]);
   assert.equal(stale.apiSwitches[0].stale, true);
-  // 全量展开（用户裁决 2026-12-02 20:03）：存储条目在前保序，缺失组合按 provider 分块追加（enabled:false）
+  // 全量展开（用户裁决 2026-12-02 20:03）：存储条目在前保序，缺失组合按 providers 序追加（enabled:false）
   const expanded = api.initModelPoolState(
     { apiSwitches: [], pools: { logic: [{ provider: 'pa', model: 'ma2' }], normal: [], multimodal: [] } },
     { source: 'none', enabled: false, allowedModels: [] },
@@ -613,7 +612,7 @@ test('模型池：initModelPoolState——无存储无 allowed → 空默认；�
     { provider: 'pb', model: 'mb1', enabled: false },
     { provider: 'pb', model: 'mb2', enabled: false },
     { provider: 'pa', model: 'ma1', enabled: false },
-  ], '存储在前；缺失组合按 provider 分块追加（pb 组整块在 pa 组前——providers 序），组内按 models 序');
+  ], '存储在前；缺失组合按 providers 序追加（pb 先于 pa），组内按 models 序');
 });
 
 test('模型池：buildModelPoolPayload——disabledWindows 段对象归一后格式化成串（合并/排序）、剥离 stale、不再写 window；池只保留 provider/model', () => {
@@ -740,7 +739,7 @@ test('模型池：addPoolEntry——追加末尾（复合键重复拒绝、空�
   assert.equal(api.addPoolEntry(base, 'nope', { provider: 'c', model: 'm-c' }), base, '未知 kind 原引用');
 });
 
-test('模型池：poolViewRows——行序＝数组序（固定位置，用户裁决 2026-12-02 20:03）；未注册组合防御性按 provider 分块追加尾部；「无模型」行；stale 保留', () => {
+test('模型池：poolViewRows——行序＝数组序（固定位置，用户裁决 2026-12-02 20:03）；未注册组合防御性按 providers 序追加尾部；「无模型」行；stale 保留', () => {
   const providers = [
     { id: 'pb', name: 'PB', models: [{ id: 'mb2' }, { id: 'mb1' }] },
     { id: 'pa', name: 'PA', models: [{ id: 'ma1' }, { id: 'ma2' }] },
@@ -756,7 +755,7 @@ test('模型池：poolViewRows——行序＝数组序（固定位置，用户�
   const rows = api.poolViewRows(pools, 'logic', providers);
   assert.deepEqual(rows.map((r) => `${r.provider}·${r.model}:${r.checked ? 1 : 0}:${r.poolIndex}`), [
     'pa·ma2:1:0', 'pb·mb2:0:1', 'pf·mf1:1:2', 'pz·mz:1:3',   // 行序＝数组序（勾选态不参与排序）
-    'pb·mb1:0:-1', 'pa·ma1:0:-1',                             // 防御性兜底：不在数组的已注册组合按 provider 分块追加（pb 组在 pa 组前）
+    'pb·mb1:0:-1', 'pa·ma1:0:-1',                             // 防御性兜底：不在数组的已注册组合按 providers 序追加（pb 先于 pa）
     'pe·:0:-1',                                               // 无模型行在尾部
   ], '行序＝pools[kind] 数组序；勾选/取消不改变行位置');
   assert.equal(rows[6].noModel, true, 'pe 无模型且无条目 → noModel 行');
@@ -765,10 +764,10 @@ test('模型池：poolViewRows——行序＝数组序（固定位置，用户�
   assert.deepEqual(api.poolViewRows({ logic: [], normal: [], multimodal: [] }, 'logic', []), [], 'providers 空 → 无行（面板显示空态）');
   assert.deepEqual(api.poolViewRows(pools, 'normal', providers).map((r) => `${r.provider}·${r.model}:${r.checked ? 1 : 0}`), [
     'pb·mb2:0', 'pb·mb1:0', 'pa·ma1:0', 'pa·ma2:0', 'pe·:0', 'pf·:0',
-  ], '池为空 → 已注册组合全未勾选，按 provider 分块兜底（providers 序 pb 组在 pa 组前；组内 models 序 ma1<ma2）；pe/pf 均无模型行');
+  ], '池为空 → 已注册组合全未勾选，按 providers 序兜底（pb 先于 pa；组内 models 序 ma1<ma2）；pe/pf 均无模型行');
 });
 
-test('模型池：expandPoolList——存储条目在前保序保 enabled；缺失组合按 provider 分块追加（providers 序、组内 models 序）；去重与非法剥除', () => {
+test('模型池：expandPoolList——存储条目在前保序保 enabled；缺失组合按 providers 序追加（组内 models 序）；去重与非法剥除', () => {
   const providers = [
     { id: 'pb', models: [{ id: 'mb2' }, { id: 'mb1' }] },
     { id: 'pa', models: [{ id: 'ma1' }, { id: 'ma2' }] },
@@ -787,7 +786,7 @@ test('模型池：expandPoolList——存储条目在前保序保 enabled；缺�
     { provider: 'pz', model: 'mz', enabled: true },
     { provider: 'pb', model: 'mb1', enabled: false },
     { provider: 'pa', model: 'ma1', enabled: false },
-  ], '存储在前（保序保 enabled、非法剥除、重复去重、stale 原位保留）＋缺失组合按 provider 分块追加（pb 组整块在 pa 组前）；已有组合不重复追加；空 models 的 pe 不追加');
+  ], '存储在前（保序保 enabled、非法剥除、重复去重、stale 原位保留）＋缺失组合按 providers 序追加（pb 先于 pa）；已有组合不重复追加；空 models 的 pe 不追加');
   assert.deepEqual(api.expandPoolList([], providers).filter((e) => e.provider === 'pe'), [], '无 models 的 provider 不产生行');
   assert.deepEqual(api.expandPoolList([{ provider: 'a', model: 'm1' }, { provider: 'a', model: 'm1', enabled: false }], []), [
     { provider: 'a', model: 'm1', enabled: true },
@@ -795,21 +794,24 @@ test('模型池：expandPoolList——存储条目在前保序保 enabled；缺�
   assert.deepEqual(api.expandPoolList(null, []), [], '非数组输入 → 空数组');
 });
 
-test('模型池：poolViewGroups——组头出现顺序＝该组首行在 rows 中的位置；拖动跨 provider 后块序重排（用户裁决 2026-12-02 20:03）', () => {
+test('模型池：平铺行序——行序＝数组序（未勾行原位不沉底）；跨 provider 拖动改变数组序（用户裁决 2026-12-02 22:38「全局池不能按 provider 聚类分块，因为要能够给 api 排顺序」）', () => {
   const providers = [
     { id: 'pa', models: [{ id: 'ma1' }, { id: 'ma2' }] },
     { id: 'pb', models: [{ id: 'mb1' }] },
   ];
   const pools = { logic: api.expandPoolList([{ provider: 'pa', model: 'ma1' }], providers), normal: [], multimodal: [] };
-  let groups = api.poolViewGroups(api.poolViewRows(pools, 'logic', providers));
-  assert.deepEqual(groups.map((g) => g.provider), ['pa', 'pb'], 'pa 组首行在下标 0 → pa 块在前');
-  assert.deepEqual(groups[0].rows.map((r) => r.model), ['ma1', 'ma2'], 'pa 组含数组内 2 行');
-  assert.deepEqual(groups[1].rows.map((r) => r.model), ['mb1'], 'pb 组 1 行');
-  // 跨 provider 拖动：把 pb·mb1（下标 2）拖到 pa·ma1（下标 0）前 → 数组序变，块序随首行位置重排
+  let rows = api.poolViewRows(pools, 'logic', providers);
+  assert.deepEqual(rows.map((r) => `${r.provider}·${r.model}`), ['pa·ma1', 'pa·ma2', 'pb·mb1'], '平铺行序＝数组序：无组头概念，行按数组次序一线排开');
+  assert.deepEqual(rows.map((r) => (r.checked ? 1 : 0)), [1, 0, 0], '已勾/未勾混排：未勾行原位展示、不沉底');
+  // 跨 provider 拖动：把 pb·mb1（数组下标 2）拖到 pa·ma1（下标 0）之前 → 数组序真实改变，行跨 provider 交错
   const dragged = api.dropPoolEntry(pools, 'logic', 2, 0);
-  groups = api.poolViewGroups(api.poolViewRows(dragged, 'logic', providers));
-  assert.deepEqual(groups.map((g) => g.provider), ['pb', 'pa'], 'pb 行拖到数组首 → pb 块整体提前（行仍各归其 provider 块）');
-  assert.deepEqual(groups[1].rows.map((r) => r.model), ['ma1', 'ma2'], 'pa 组内部相对顺序不变（行永不换块，除非真拖过去）');
+  assert.deepEqual(dragged.logic.map((e) => `${e.provider}·${e.model}:${e.enabled !== false ? 1 : 0}`), ['pb·mb1:0', 'pa·ma1:1', 'pa·ma2:0'], 'dropPoolEntry 产出跨 provider 新数组序：pb 行插到 pa 行之前（无块约束）');
+  rows = api.poolViewRows(dragged, 'logic', providers);
+  assert.deepEqual(rows.map((r) => `${r.provider}·${r.model}`), ['pb·mb1', 'pa·ma1', 'pa·ma2'], '平铺行序＝拖后数组序：pb 行真实排在 pa 行前（组头废除，不再按 provider 聚块）');
+  // 再拖：pa·ma2（下标 2）到数组首 → 三行 pa-pb-pa 交错，未勾行在最前（勾选态与位置解耦）
+  const interlaced = api.dropPoolEntry(dragged, 'logic', 2, 0);
+  rows = api.poolViewRows(interlaced, 'logic', providers);
+  assert.deepEqual(rows.map((r) => `${r.provider}·${r.model}:${r.checked ? 1 : 0}`), ['pa·ma2:0', 'pb·mb1:0', 'pa·ma1:1'], '三行跨 provider 完全交错（pa-pb-pa）；未勾行原位不沉底');
 });
 
 test('模型池：setPoolEntryChecked——在池原位翻转 enabled（其他行索引不变，用户裁决 2026-12-02 20:03 勾选零移动）、全量数组勾选不追加、空字段拒绝', () => {
@@ -1051,7 +1053,7 @@ function poolRowSummaries(tree) {
   }));
 }
 
-test('模型池面板渲染：portal 独立浮层（mask＋dialog）；六选项卡栏；逻辑型页行序＝数组序＋按 provider 分块组头（兜底行追加尾部）且无添加表单/▲▼；总开关页每 provider 一行带时间条', () => {
+test('模型池面板渲染：portal 独立浮层（mask＋dialog）；六选项卡栏；逻辑型页平铺行序＝数组序（无组头，兜底行追加尾部）且无添加表单/▲▼；总开关页每 provider 一行带时间条', () => {
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.apiSwitches] = { value: [
@@ -1081,19 +1083,16 @@ test('模型池面板渲染：portal 独立浮层（mask＋dialog）；六选项
     assert.match(tabTexts, new RegExp(label), `选项卡栏应含 ${label}`);
   }
   // 默认逻辑型页：行序＝数组序＋兜底尾部（此 harness 直塞未展开数组）——p1·m1（数组内、可拖、手柄 aria 正确）在前，
-  // p1·m1b / p2·m2 为防御性兜底行（poolIndex=-1，不可拖）；按 provider 分块（用户裁决 2026-12-02 20:03）
+  // p1·m1b / p2·m2 为防御性兜底行（poolIndex=-1，不可拖）；平铺无组头（用户裁决 2026-12-02 22:38）
   const logicTexts = texts(tree).join(' ');
   assert.match(logicTexts, /逻辑型任务/, '默认页显示逻辑型池');
   assert.match(logicTexts, /已勾选 1 \/ 共 3 项/, '计数：已勾选 1 / 共 3');
   assert.doesNotMatch(logicTexts, /未勾选项灰显在下方/, '「未勾选项灰显在下方」旧分组文案已废除');
   const heads = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'pool-group-head');
-  assert.deepEqual(heads.map((h) => h.p['data-provider']), ['p1', 'p2'], '组头按 provider 分块：p1 组（首行在下标 0）在前');
-  assert.ok(texts(heads[0]).join('').includes('2 项（1 启用）'), 'p1 组头右侧计数「2 项（1 启用）」');
-  assert.ok(texts(heads[1]).join('').includes('1 项（0 启用）'), 'p2 组头右侧计数「1 项（0 启用）」');
-  assert.equal(heads[0].p.draggable, undefined, '组头不可拖');
-  assert.equal(findNode(heads[0], (n) => n.p?.type === 'checkbox'), undefined, '组头无勾选框');
+  assert.equal(heads.length, 0, '组头废除（用户裁决 2026-12-02 22:38）：平铺列表无「provider 名＋N 项（M 启用）」组头行');
+  assert.doesNotMatch(logicTexts, /项（\d 启用）/, '组头计数文案「N 项（M 启用）」不再出现');
   const rows = poolRowSummaries(tree);
-  assert.deepEqual(rows.map((r) => r.key), ['p1·m1', 'p1·m1b', 'p2·m2'], '三行＝数组序＋兜底（provider 分块追加）');
+  assert.deepEqual(rows.map((r) => r.key), ['p1·m1', 'p1·m1b', 'p2·m2'], '三行＝平铺数组序（数组行在前，兜底行按 providers 序追加尾部）');
   assert.deepEqual(rows.map((r) => r.checked), [true, false, false]);
   assert.deepEqual(rows.map((r) => r.draggable), [true, false, false], '数组行可拖；兜底行（不在数组）不可拖');
   assert.equal(rows[0].handle, '拖动排序 p1 · m1', '手柄 aria-label＝「拖动排序 <provider> · <model>」');
@@ -1149,8 +1148,8 @@ test('模型池面板：池页勾选——在池原位翻转（行位置零移�
   harness.cells[index.dirty] = { value: false };
   let tree = renderModelDialog(harness);
   let rows = poolRowSummaries(tree);
-  assert.deepEqual(rows.map((r) => r.key), ['a·ma', 'a·ma2', 'b·mb', 'c·mc'], '文档序＝分组序：数组行 a·ma/b·mb/c·mc 按数组序，兜底 a·ma2 聚进 a 组（呈现层按 provider 分块，勾选态不影响位置）');
-  assert.deepEqual(rows.map((r) => r.draggable), [true, false, true, true], '数组行全部可拖（含未勾选 b·mb）；兜底行（不在数组）不可拖');
+  assert.deepEqual(rows.map((r) => r.key), ['a·ma', 'b·mb', 'c·mc', 'a·ma2'], '文档序＝数组序平铺：数组行 a·ma/b·mb/c·mc 按数组序，兜底 a·ma2 追加尾部（组头废除，不再聚回 a 组）');
+  assert.deepEqual(rows.map((r) => r.draggable), [true, true, true, false], '数组行全部可拖（含未勾选 b·mb）；兜底行 a·ma2（不在数组）不可拖');
   // 勾选不在池的 a·ma2 → 追加末尾 enabled:true，置脏（行序不变）
   rows.find((r) => r.key === 'a·ma2').checkbox.p.onChange({ target: { checked: true } });
   assert.deepEqual(harness.cells[index.pools].value.logic, [{ provider: 'a', model: 'ma' }, { provider: 'b', model: 'mb', enabled: false }, { provider: 'c', model: 'mc' }, { provider: 'a', model: 'ma2', enabled: true }], '追加到末尾');
@@ -1158,7 +1157,7 @@ test('模型池面板：池页勾选——在池原位翻转（行位置零移�
   // 取消在池的 c·mc（数组 index 2）→ enabled=false，数组与行序都不变
   tree = renderModelDialog(harness);
   rows = poolRowSummaries(tree);
-  assert.deepEqual(rows.map((r) => r.key), ['a·ma', 'a·ma2', 'b·mb', 'c·mc'], '勾选 a·ma2 后行序不变（零移动）');
+  assert.deepEqual(rows.map((r) => r.key), ['a·ma', 'b·mb', 'c·mc', 'a·ma2'], '勾选 a·ma2 后行序不变（零移动；a·ma2 勾选后入数组仍占原位尾部）');
   rows.find((r) => r.key === 'c·mc').checkbox.p.onChange({ target: { checked: false } });
   assert.deepEqual(harness.cells[index.pools].value.logic.map((e) => `${e.provider}:${e.enabled}`), ['a:undefined', 'b:false', 'c:false', 'a:true'], '取消置 false 不删行、原位翻转');
   // 重新勾选 b·mb → 原位（第 2 位）
