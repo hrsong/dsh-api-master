@@ -1557,7 +1557,6 @@ test('模型池弹层：六选项卡结构（tablist＋tabpanel，mapping 插在
   assert.equal(texts(empty).join(''), '尚无映射；未列出的 agent 按普通任务处理', '空态文案按任务书字面');
   assert.equal(findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-unloaded'), undefined, '已加载不显示未加载提示');
   assert.equal(findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-notice'), undefined, '无提示时不渲染 notice');
-  assert.equal(findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-notice-top'), undefined, '无提示时不渲染页顶 notice');
   const input = findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-name-input');
   assert.ok(input, '缺 preset 名输入框');
   assert.equal(input.p.type, 'text');
@@ -1623,11 +1622,12 @@ test('Preset 映射节：打开弹层拉 presetTaskMap.get＋presets.list 回填
   assert.ok(picker, 'source=host → 有候选下拉');
   const opts = picker.c.filter((n) => typeName(n.t) === 'option');
   assert.deepEqual(opts.map((o) => o.p.value), ['', 'reviewer', 'builder'], '候选列全部已注册 preset（含已映射的，首项为占位）');
+  assert.equal(texts(opts[0]).join(''), '— 选 agentPreset —', '占位文案为短句（MP.select maxWidth 180px 内完整显示，不再截成「agentPre…」）');
   assert.deepEqual(opts.slice(1).map((o) => o.p.disabled === true), [true, false], '已映射的 reviewer 禁选、未映射的 builder 可选');
   assert.match(texts(opts[1]).join(''), /reviewer（已归逻辑型）/, '已映射项标注归属类型');
 });
 
-test('Preset 映射节：添加——空名与重复名被拒并就地 role=alert 提示且同步显示在页顶（map 不变、不算改动）；合法名 trim 后入表（类型＝类型下拉默认逻辑型）、提示与输入清空', () => {
+test('Preset 映射节：添加——空名与重复名被拒并就地 role=alert 提示（全树只渲染一处，在添加行下方；map 不变、不算改动）；合法名 trim 后入表（类型＝类型下拉默认逻辑型）、提示与输入清空', () => {
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.presetLoaded] = { value: true };
@@ -1641,13 +1641,12 @@ test('Preset 映射节：添加——空名与重复名被拒并就地 role=aler
   assert.ok(notice, '空名 → 就地提示');
   assert.equal(notice.p.role, 'alert');
   assert.match(texts(notice).join(''), /不能为空/);
-  const noticeTop = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-notice-top');
-  assert.ok(noticeTop, '页顶同步显示同一条提示');
-  assert.equal(noticeTop.p.role, 'alert');
-  assert.equal(texts(noticeTop).join(''), texts(notice).join(''), '页顶与就地提示同文');
+  // 提示只渲染一处（添加行下方原件）：页顶副本 preset-map-notice-top 已删，读屏不再把同一条 alert 播报两次
   const section = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map');
-  assert.equal(section.c.indexOf(noticeTop), 2, '页顶提示紧跟标题与说明之后（卡片第 3 个子节点）');
-  assert.ok(section.c.indexOf(noticeTop) < section.c.indexOf(findAll(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-row')[0]), '页顶提示位于映射行之前');
+  const noticeText = texts(notice).join('');
+  assert.equal(findAll(tree, (n) => n.p?.role === 'alert' && texts(n).join('') === noticeText).length, 1, '同文 role=alert 全树只渲染一处');
+  assert.equal(section.c.includes(notice), true, '提示渲染在映射卡片内');
+  assert.equal(section.c.indexOf(notice), section.c.length - 1, '提示是卡片最后一个子节点（添加行下方）');
   assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic' }, '空名拒绝：map 不变');
   // 重复名（带首尾空白也应识别为重复）
   harness.cells[index.presetAddName] = { value: '  reviewer  ' };
@@ -1667,7 +1666,6 @@ test('Preset 映射节：添加——空名与重复名被拒并就地 role=aler
   assert.equal(harness.cells[index.presetAddName].value, '', '输入框清空');
   tree = renderModelDialog(harness);
   assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-notice'), undefined, '提示清空');
-  assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-notice-top'), undefined, '页顶提示同步清空');
   assert.deepEqual(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-row').map((r) => r.p['data-preset']), ['builder', 'reviewer'], '映射页按名序（builder < reviewer），不再按插入序');
 });
 
