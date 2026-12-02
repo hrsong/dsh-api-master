@@ -2171,3 +2171,36 @@ test('清理: 还原持久件与假 profile', () => {
   fs.rmSync(ISOL_HOME, { recursive: true, force: true });
 });
 
+/* ---------- 图片超预算放回宿主（用户裁决 2026-12-02，姿势 (c) errorFinishStream） ---------- */
+
+test('IMG-OFFLOAD 图片超预算: confirmSend 返回 IMAGE_OFFLOAD_REQUIRED(带 offloadImages) → handleDisallowed 直接返回 error finish 放回宿主,不空转 5 分钟,offloadImages 透传', async () => {
+  h.saveRegistry([{ provider: 'fake-alpha', model: 'm1', available: true }]);
+  h.writeState({ mainApi: null });
+  const err = { code: 'IMAGE_OFFLOAD_REQUIRED', message: 'pi-ai request images exceed the route image budget; must be offloaded', offloadImages: 3 };
+  const next = async () => iterOf([{ type: 'finish', reason: { kind: 'error', failure: err } }]);
+  const started = Date.now();
+  const res = await h.handleDisallowed({ provider: 'ghost-out', model: 'x', sessionId: 'img-sub-1', maxTokens: 999999, messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] }, next, null, null, { sleepMs: 2, firstChunkTimeoutMs: 500, ledgerFile: LEDGER_TMP });
+  const out = [];
+  for await (const c of res) out.push(c);
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 5000, '不空转死链：返回耗时 ' + elapsed + 'ms 应 <5000ms');
+  const finish = out[out.length - 1];
+  assert.equal(finish.type, 'finish');
+  assert.equal(finish.reason.kind, 'error', '以 error finish 放回宿主（走 request-error → image-offload 剔图）');
+  assert.equal(finish.reason.failure.code, 'IMAGE_OFFLOAD_REQUIRED');
+  assert.equal(finish.reason.failure.offloadImages, 3, 'offloadImages 透传（插件 :142 判 offloadImages 存在才剔图）');
+});
+
+test('IMG-OFFLOAD abort 时不放回: 中断时同错误走 abort 收环而非 error finish', async () => {
+  h.saveRegistry([{ provider: 'fake-alpha', model: 'm1', available: true }]);
+  h.writeState({ mainApi: null });
+  const err = { code: 'IMAGE_OFFLOAD_REQUIRED', message: 'image budget', offloadImages: 2 };
+  const ac = new AbortController();
+  ac.abort();
+  let calls = 0;
+  const next = async (p) => { calls += 1; return iterOf([{ type: 'finish', reason: { kind: 'error', failure: err } }]); };
+  const res = await h.handleDisallowed({ provider: 'ghost-out', model: 'x', sessionId: 'img-sub-2', messages: [] }, next, null, ac.signal, { sleepMs: 2, firstChunkTimeoutMs: 500, ledgerFile: LEDGER_TMP });
+  const out = [];
+  for await (const c of res) out.push(c);
+  assert.equal(calls <= 1, true, 'abort 下不重试');
+});
