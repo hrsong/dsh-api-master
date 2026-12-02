@@ -1,4 +1,4 @@
-# @local/api-master — 全局模型池 ＋ 每对话 API 权限池 ＋ LLM 请求前置钩子（三合一插件）
+# dsh-api-master (v1.0.0) — 全局模型池 ＋ 每对话 API 权限池 ＋ LLM 请求前置钩子（三合一插件）
 
 DSH 宿主侧插件：面板管理「全局三类任务池 ＋ API 总开关 ＋ agent 类型映射」，按会话配置「本对话 API 权限」，
 并在 `llm/stream` 注入点做候选计算、自动换 API 重试与配置变更即时响应（原 dsh-llm-pre-send 已并入，见 §9）。
