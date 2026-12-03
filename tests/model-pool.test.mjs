@@ -208,9 +208,9 @@ test('computeCandidates：关闭 apiSwitches 某 provider 后，三个池的候�
   assert.deepEqual(result.multimodal.excluded, [{ provider: 'deepseek-official', reason: 'disabled' }]);
 });
 
-test('computeCandidates：时段窗过滤——时段内保留、时段外排除；留空＝全天；未纳管 provider 不可用（reason=unmanaged）', () => {
-  // 2026-12-01 用户裁决「全局池决定的是顺序和可用」（lead 推定「没登记的 provider 不再默认放行」，用户未反对）：
-  // 旧断言「未纳管 provider 放行」作废，改为表外 provider 从候选剔除并记 reason='unmanaged'，与钩子侧 switchVerdictOf 同口径。
+test('computeCandidates：时段窗过滤——时段内保留、时段外排除；留空＝全天；表外 provider 自动可用（2026-12-03 裁决：旧 reason=unmanaged 剔除作废）', () => {
+  // 2026-12-03 用户裁决「所有勾选直接反映状态」取代 2026-12-01「表非空时表外不可用」：表外 provider 视为
+  // enabled:true 且无禁用段 → 保留；仅表内 enabled:false / 禁用段内 才剔除。
   const mp = {
     apiSwitches: [
       { provider: 'a', enabled: true, window: '09:00-18:00' },
@@ -220,11 +220,11 @@ test('computeCandidates：时段窗过滤——时段内保留、时段外排除
     pools: { logic: [{ provider: 'a', model: 'm1' }, { provider: 'b', model: 'm2' }, { provider: 'c', model: 'm3' }, { provider: 'free', model: 'm4' }], normal: [], multimodal: [] },
   };
   const noon = computeCandidates(mp, { nowMinute: 12 * 60 });
-  assert.deepEqual(noon.logic.rows, [{ provider: 'a', model: 'm1' }, { provider: 'b', model: 'm2' }], '09-18 内保留、22-06 外排除、未纳管 free 不可用');
-  assert.deepEqual(noon.logic.excluded, [{ provider: 'c', reason: 'outside-window' }, { provider: 'free', reason: 'unmanaged' }], '窗外记 outside-window、表外记 unmanaged，按池顺序');
+  assert.deepEqual(noon.logic.rows, [{ provider: 'a', model: 'm1' }, { provider: 'b', model: 'm2' }, { provider: 'free', model: 'm4' }], '09-18 内保留、22-06 外排除、表外 free 自动可用');
+  assert.deepEqual(noon.logic.excluded, [{ provider: 'c', reason: 'outside-window' }], '窗外记 outside-window，表外 free 不再进 excluded，按池顺序');
   const night = computeCandidates(mp, { nowMinute: 23 * 60 + 30 });
-  assert.deepEqual(night.logic.rows, [{ provider: 'b', model: 'm2' }, { provider: 'c', model: 'm3' }], '跨午夜 22:00-06:00 在 23:30 命中；free 仍未纳管不落');
-  assert.deepEqual(night.logic.excluded, [{ provider: 'a', reason: 'outside-window' }, { provider: 'free', reason: 'unmanaged' }], '夜里 a 窗外记 outside-window、c 回窗内、free 仍未纳管');
+  assert.deepEqual(night.logic.rows, [{ provider: 'b', model: 'm2' }, { provider: 'c', model: 'm3' }, { provider: 'free', model: 'm4' }], '跨午夜 22:00-06:00 在 23:30 命中；表外 free 可用');
+  assert.deepEqual(night.logic.excluded, [{ provider: 'a', reason: 'outside-window' }], '夜里 a 窗外记 outside-window、c 回窗内、free 表外可用');
   // 表为空或缺省 → 全放行（lead 裁定 2026-12-01：避免新用户未登记即无候选）；excluded 为空
   const noSwitch = computeCandidates({ apiSwitches: [], pools: { logic: [{ provider: 'a', model: 'm1' }], normal: [], multimodal: [] } }, { nowMinute: 12 * 60 });
   assert.deepEqual(noSwitch.logic.rows, [{ provider: 'a', model: 'm1' }], '空开关表＝全放行，池内候选保留');
@@ -233,10 +233,10 @@ test('computeCandidates：时段窗过滤——时段内保留、时段外排除
   const noField = computeCandidates({ pools: { logic: [{ provider: 'a', model: 'm1' }], normal: [], multimodal: [] } }, { nowMinute: 12 * 60 });
   assert.deepEqual(noField.logic.rows, [{ provider: 'a', model: 'm1' }], 'apiSwitches 字段缺失＝空表全放行');
   assert.deepEqual(noField.logic.excluded, [], 'apiSwitches 字段缺失 excluded 为空');
-  // 表非空但只登记了 a，候选却是 b → b 不可用（与空表放行明确区分）
+  // 表只登记 a 但池里还有 b → 表外 b 自动可用（2026-12-03 裁决；旧口径 b unmanaged 剔除作废）
   const onlyA = computeCandidates({ apiSwitches: [{ provider: 'a', enabled: true, window: null }], pools: { logic: [{ provider: 'a', model: 'm1' }, { provider: 'b', model: 'm2' }], normal: [], multimodal: [] } }, { nowMinute: 12 * 60 });
-  assert.deepEqual(onlyA.logic.rows, [{ provider: 'a', model: 'm1' }], '表非空：登记放行，表外 b 不可用');
-  assert.deepEqual(onlyA.logic.excluded, [{ provider: 'b', reason: 'unmanaged' }], '表非空：表外 b 记 unmanaged');
+  assert.deepEqual(onlyA.logic.rows, [{ provider: 'a', model: 'm1' }, { provider: 'b', model: 'm2' }], '表非空：登记放行，表外 b 自动可用');
+  assert.deepEqual(onlyA.logic.excluded, [], '表外 b 不再记 unmanaged');
 });
 
 test('isSwitchActive：enabled=false 恒不可用；window=null 恒可用；起止相等＝全天', () => {

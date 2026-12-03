@@ -628,6 +628,58 @@ test('模型池：initModelPoolState——无存储无 allowed → 空默认；�
   ], '存储在前；缺失组合按 providers 序追加（pb 先于 pa），组内按 models 序，自动追加默认启用（用户 2026-12-03 裁决：系统自动调整）');
 });
 
+test('模型池：initModelPoolState 不自动登记（用户 2026-12-03 三原则②「没有存储事实就不该有勾选框」）——编辑态只反映存储；未登记 provider 不进开关表（判层表外自动可用）', () => {
+  const providers = [{ id: 'anthropic' }, { id: 'openai' }, { id: 'ustc' }, { id: 'zhipu' }];
+  const allowed = { source: 'none', enabled: false, allowedModels: [] };
+  // 生产实爆的输入：存储 apiSwitches 空（总开关页无登记行）+ providers 4 家 → 编辑态保持空，不把 providers 写进开关表
+  const auto = api.initModelPoolState(null, allowed, providers);
+  assert.deepEqual(auto.apiSwitches, [], '存储空 → 编辑态空（判层表外自动可用，无需登记）');
+  // 存储只登记 ustc(false) → 编辑态只有这一条（原样），不补其余三家
+  const one = api.initModelPoolState(
+    { apiSwitches: [{ provider: 'ustc', enabled: false, disabledWindows: [] }], pools: { logic: [], normal: [], multimodal: [] } },
+    allowed, providers,
+  );
+  assert.deepEqual(one.apiSwitches.map((s) => `${s.provider}:${s.enabled}`), ['ustc:false'], '只反映存储登记条目，不自动补未登记 provider');
+  // providers 空 → 编辑态空
+  assert.deepEqual(api.initModelPoolState(null, allowed, []).apiSwitches, [], 'providers 空 → 无条目');
+  // providers 外已失效 stored 条目保留标 stale（不删，用户已配即保留——既有语义不动）
+  const staleMixed = api.initModelPoolState(
+    { apiSwitches: [{ provider: 'dead', enabled: true, disabledWindows: [] }], pools: { logic: [], normal: [], multimodal: [] } },
+    allowed, [{ id: 'live' }],
+  );
+  assert.equal(staleMixed.apiSwitches[0].stale, true, 'providers 外既有条目保留标 stale');
+});
+
+test('模型池：保存零写回＋只写已登记∪本次勾/取消条目（用户 2026-12-03 三原则③）——打开不动→保存逐字节一致；未登记 provider 绝不进 payload（不写死 false）', () => {
+  const providers = [{ id: 'anthropic' }, { id: 'openai' }, { id: 'ustc' }, { id: 'zhipu' }];
+  const allowed = { source: 'none', enabled: false, allowedModels: [] };
+  const emptyPools = { logic: [], normal: [], multimodal: [] };
+  const stored = { apiSwitches: [{ provider: 'ustc', enabled: false, disabledWindows: [] }], pools: emptyPools };
+  const open = api.initModelPoolState(stored, allowed, providers);
+  // ① 打开面板不动 → 保存：payload 只含存储条目，逐字节一致（零写入；未登记三家不落盘）
+  const untouched = api.buildModelPoolPayload(open, providers);
+  assert.deepEqual(untouched.apiSwitches, stored.apiSwitches, '未动面板保存 → apiSwitches 逐字节一致（零写回）');
+  assert.deepEqual(untouched.apiSwitches, [{ provider: 'ustc', enabled: false, disabledWindows: [] }], '未登记 anthropic/openai/zhipu 不进 payload（绝不以 enabled:false 写死）');
+  // ② 用户显式勾 openai（登记 enabled:true）→ 只追加这一条，其余行原样
+  const toggled = api.setApiSwitchChecked(open.apiSwitches, 'openai', true);
+  const payload = api.buildModelPoolPayload({ apiSwitches: toggled, pools: open.pools }, providers);
+  assert.deepEqual(payload.apiSwitches, [
+    { provider: 'ustc', enabled: false, disabledWindows: [] },
+    { provider: 'openai', enabled: true, disabledWindows: [] },
+  ], '勾选→登记 enabled:true；既有 false 不翻回；未勾的 zhipu/anthropic 仍不落盘');
+  // ③ 幂等：打开→保存→打开→保存多轮，集合与 enabled 值稳定无漂移（零写回用户痛点回归）
+  const round = (sp) => api.buildModelPoolPayload(api.initModelPoolState(sp, allowed, providers), providers);
+  const r1 = round(stored);
+  const r2 = round({ apiSwitches: r1.apiSwitches, pools: emptyPools });
+  const r3 = round({ apiSwitches: r2.apiSwitches, pools: emptyPools });
+  assert.deepEqual(r2, r1, '不动面板：第 2 轮与第 1 轮一致');
+  assert.deepEqual(r3, r1, '不动面板：第 3 轮与第 1 轮一致（无漂移）');
+  const t1 = round({ apiSwitches: payload.apiSwitches, pools: emptyPools });
+  const t2 = round({ apiSwitches: t1.apiSwitches, pools: emptyPools });
+  assert.deepEqual(t1.apiSwitches, payload.apiSwitches, '勾选写入后第 1 轮往返稳定');
+  assert.deepEqual(t2.apiSwitches, payload.apiSwitches, '勾选写入后第 2 轮往返稳定（无漂移）');
+});
+
 test('模型池：buildModelPoolPayload——disabledWindows 段对象归一后格式化成串（合并/排序）、剥离 stale、不再写 window；池只保留 provider/model', () => {
   const payload = api.buildModelPoolPayload({
     apiSwitches: [
@@ -938,7 +990,7 @@ test('模型池：exportAllowedModelsFromPool 导出普通池为 allowedModels�
   assert.deepEqual(api.exportAllowedModelsFromPool([]), []);
 });
 
-test('模型池：apiSwitchState 只读徽标四态（on/off/window/unmanaged）——disabledWindows 口径', () => {
+test('模型池：apiSwitchState 只读徽标三态（on/off/window）——disabledWindows 口径；表外自动可用（2026-12-03 裁决）', () => {
   const rows = [
     { provider: 'on', enabled: true, disabledWindows: [] },
     { provider: 'off', enabled: false, disabledWindows: [] },
@@ -950,7 +1002,7 @@ test('模型池：apiSwitchState 只读徽标四态（on/off/window/unmanaged）
   assert.equal(api.apiSwitchState(rows, 'win', now), 'window', '落在禁用段 → 非时段');
   assert.equal(api.apiSwitchState([...rows, { provider: 'win2', enabled: true, disabledWindows: [{ start: 1080, end: 1200 }] }], 'win2', now), 'on', '18:00-20:00 禁用，12:00 可用');
   assert.equal(api.apiSwitchState([...rows, { provider: 'win3', enabled: true, disabledWindows: ['22:00-06:00'] }], 'win3', now), 'on', '字串形态也能判');
-  assert.equal(api.apiSwitchState(rows, 'nope', now), 'unmanaged', '未被总开关登记→“未纳管”');
+  assert.equal(api.apiSwitchState(rows, 'nope', now), 'on', '表外未登记→自动可用（2026-12-03 裁决，旧 unmanaged 不可用作废）');
   // 空表＝全放行（与服务端 computeCandidates 同口径）：一个开关都没登记时所有 provider 视为可用。
   // 若不这样，预览页会显示「该类任务当前无可用 API」，而真实路由是全放行，两个结论相反。
   assert.equal(api.apiSwitchState([], 'anything', now), 'on', '空开关表→全部可用');
@@ -1278,7 +1330,28 @@ function boundAlertOf(tree, provider, index, side) {
   return findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-bound-alert' && n.p['data-provider'] === provider && n.p['data-index'] === index && n.p['data-side'] === side)[0];
 }
 
-test('总开关页时间条：勾选不在表的 provider 即追加；「+ 禁用时段」加 02:00-06:00 段（两滑块 role=slider 含时刻 aria、灰段、aria 文案）；拖滑块改边界；键盘可调；× 删段', () => {
+test('总开关页：未登记 provider 行显示「未登记（自动可用）」徽标、不渲染勾选框（用户 2026-12-03 三原则②）', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.activeTab] = { value: 'switches' };
+  harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One' }, { id: 'p2', name: 'P Two' }] };
+  harness.cells[index.apiSwitches] = { value: [{ provider: 'p1', enabled: true, disabledWindows: [] }] };
+  harness.cells[index.dirty] = { value: false };
+  const tree = renderModelDialog(harness);
+  const rows = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-row');
+  assert.deepEqual(rows.map((r) => r.p['data-provider']), ['p1', 'p2'], '仍逐 provider 一行完整展示');
+  assert.equal(rows[0].p['data-unregistered'], undefined, 'p1 已登记 → 非未登记态');
+  assert.equal(rows[1].p['data-unregistered'], 'true', 'p2 未登记 → 标未登记');
+  const badges = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-unregistered-badge');
+  assert.equal(badges.length, 1, '只有未登记的 p2 带徽标');
+  assert.match(texts(badges[0]).join(''), /未登记（自动可用）/, '徽标文案点明自动可用');
+  const checks = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-checkbox');
+  assert.deepEqual(checks.map((c) => c.p['aria-label']), ['p1 可用性'], '未登记行不渲染勾选框（只有 p1）');
+  assert.deepEqual(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar').length, 1, '未登记行无时间条（无存储禁用段可配）');
+  assert.equal(harness.cells[index.dirty].value, false, '渲染未登记行不改 apiSwitches、不置脏');
+});
+
+test('总开关页时间条：未登记 p2 无勾选框、登记 p1 取消→翻转「+ 禁用时段」加 02:00-06:00 段（两滑块 role=slider 含时刻 aria、灰段、aria 文案）；拖滑块改边界；键盘可调；× 删段', () => {
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.activeTab] = { value: 'switches' };
@@ -1286,15 +1359,15 @@ test('总开关页时间条：勾选不在表的 provider 即追加；「+ 禁�
   harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One' }, { id: 'p2', name: 'P Two' }] };
   harness.cells[index.dirty] = { value: false };
   let tree = renderModelDialog(harness);
-  // 勾选不在表的 p2 → 追加 {enabled:true, disabledWindows:[]}
+  // 未登记 p2 行不渲染勾选框（用户 2026-12-03 三原则②），显示「未登记（自动可用）」徽标；p1 已登记才有勾选框
   const checks = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-checkbox');
-  checks[1].p.onChange({ target: { checked: true } });
-  assert.deepEqual(harness.cells[index.apiSwitches].value[1], { provider: 'p2', enabled: true, disabledWindows: [] }, '不在表勾选 → 追加');
-  assert.equal(harness.cells[index.dirty].value, true);
+  assert.deepEqual(checks.map((c) => c.p['aria-label']), ['p1 可用性'], '未登记 p2 不渲染勾选框（仅 p1 有）');
+  assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-unregistered-badge').length, 1, '未登记 p2 显示自动可用徽标');
+  assert.equal(harness.cells[index.dirty].value, false, '打开不动不改 apiSwitches、不置脏');
   // 取消在表的 p1 → enabled:false（禁用段不动）
-  tree = renderModelDialog(harness);
-  findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-checkbox')[0].p.onChange({ target: { checked: false } });
+  checks[0].p.onChange({ target: { checked: false } });
   assert.deepEqual(harness.cells[index.apiSwitches].value[0], { provider: 'p1', enabled: false, disabledWindows: [] }, '在表取消 → 翻转');
+  assert.equal(harness.cells[index.dirty].value, true);
   findAll(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'switch-checkbox')[0].p.onChange({ target: { checked: true } });
   // + 禁用时段 → 默认 02:00-06:00
   tree = renderModelDialog(harness);
@@ -2187,7 +2260,7 @@ test('Preset 映射纯函数：addPresetMapping/setPresetMappingKind/removePrese
   assert.deepEqual(api.initPresetCandidates({ source: 'host', presets: 'not-array' }), { source: 'unavailable', list: [] }, 'presets 非数组 → 不可用');
 });
 
-test('生效预览：空开关表→全部可用（与服务端 computeCandidates 同口径）；关闭项与未登记项从预览消失；空池出告警', () => {
+test('生效预览：空开关表→全部可用（与服务端 computeCandidates 同口径）；表内关闭项消失、表外自动可用；空池出告警', () => {
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.activeTab] = { value: 'preview' };
@@ -2207,7 +2280,7 @@ test('生效预览：空开关表→全部可用（与服务端 computeCandidate
   assert.equal(emptyAlert.p.role, 'alert');
   assert.match(texts(emptyAlert).join(''), /无可用 API/);
   assert.equal(findAll(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row').length, 1, '空表→多模态一条可用');
-  // 乙态：表非空且 p2 关闭、p3 未登记 → 逻辑型只剩 p1、多模态归零
+  // 乙态：表内 p2 关闭、p3 未登记 → 逻辑型只剩 p1；表外 p3 自动可用（2026-12-03 裁决），多模态仍一条
   harness.cells[index.apiSwitches] = { value: [
     { provider: 'p1', enabled: true, disabledWindows: [] },
     { provider: 'p2', enabled: false, disabledWindows: [] },
@@ -2215,10 +2288,11 @@ test('生效预览：空开关表→全部可用（与服务端 computeCandidate
   tree = renderModelDialog(harness);
   cards = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preview-card');
   const logicRows = findAll(cards[0], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row');
-  assert.equal(logicRows.length, 1, '关闭的 p2 从预览消失');
+  assert.equal(logicRows.length, 1, '表内关闭的 p2 从预览消失');
   assert.match(texts(logicRows[0]).join(' '), /p1/, '保留的可用项是 p1');
-  assert.equal(findAll(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row').length, 0, '表非空时未登记的 p3 不可用');
-  assert.ok(findNode(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-empty'), '多模态归零→告警');
+  assert.equal(findAll(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row').length, 1, '表外未登记的 p3 自动可用（不再被剔除）');
+  assert.match(texts(findAll(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row')[0]).join(' '), /p3/, '多模态保留 p3');
+  assert.equal(findNode(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-empty'), undefined, 'p3 可用 → 多模态无空告警');
 });
 
 test('易用性：改动后底部出现未保存提示；有脏改动时取消需确认；保存成功后 dirty 复位', async () => {
