@@ -879,6 +879,12 @@ test('池读 yml（用户 2026-12-03 裁决）：providers.list 的模型目录�
   assert.deepEqual(r2.json.data.find((p) => p.id === 'zai-coding-cn').models.map((m) => m.id), ['glm-5.4', 'glm-5.3'], 'yml 加模型 → 即时收录（读的是状态）');
   // 另一条目的 providers 块不被误读
   assert.equal(r.json.data.some((p) => p.id === 'fake'), false, '非 llm-pi-ai 条目的 providers 不读');
+  // 源 B（宿主 allowedModels）不得复活 yml 已删的模型（3082 实爆：yml 删 glm-5.3-flash 但宿主策略仍列它）
+  const svcB = (n) => (n === 'llm' ? llm : n === 'credentials' ? { describe: async () => ({ configured: true }) } : n === 'subagentModelSelection' ? { current: () => ({ enabled: true, allowedModels: [{ provider: 'zai-coding-cn', model: 'glm-5.3-flash' }, { provider: 'newprov', model: 'from-policy' }] }) } : undefined);
+  const hB = makeHandler({ statePath: path.join(dir, 'pools-b.json'), profileYmlPath: yml, getService: svcB, credentialRefs: { 'zai-coding-cn': { kind: 'api-key', ref: 'Z' }, ustc: { kind: 'api-key', ref: 'U' }, newprov: { kind: 'api-key', ref: 'N' } } });
+  const rB = (await call(hB.handler, { method: 'providers.list', params: {} })).json.data;
+  assert.deepEqual(rB.find((p) => p.id === 'zai-coding-cn').models.map((m) => m.id), ['glm-5.4', 'glm-5.3'], 'zai 目录来自 yml → 源 B 的 glm-5.3-flash 不复活');
+  assert.deepEqual(rB.find((p) => p.id === 'newprov').models.map((m) => m.id).sort(), ['from-policy', 'host-only-model'], 'newprov 目录来自宿主 → 源 B 照并（宿主 UI 加的模型进池）');
   resetConfigSignalForTest();
 });
 
