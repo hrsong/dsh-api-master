@@ -836,7 +836,7 @@ test('模型池：poolViewRows——行序＝数组序（固定位置，用户�
   ], '池为空 → 已注册组合全未勾选，按 providers 序兜底（pb 先于 pa；组内 models 序 ma1<ma2）；pe/pf 均无模型行');
 });
 
-test('模型池：expandPoolList——存储条目在前保序保 enabled；缺失组合按 providers 序追加（组内 models 序）；去重与非法剥除', () => {
+test('模型池：expandPoolList——存储条目在前保序保 enabled；缺失组合按 providers 序追加；去重与非法剥除；宿主已删模型自动移除（2026-12-03 裁决）', () => {
   const providers = [
     { id: 'pb', models: [{ id: 'mb2' }, { id: 'mb1' }] },
     { id: 'pa', models: [{ id: 'ma1' }, { id: 'ma2' }] },
@@ -847,7 +847,8 @@ test('模型池：expandPoolList——存储条目在前保序保 enabled；缺�
     { provider: 'pb', model: 'mb2', enabled: false }, // enabled:false 保留
     { provider: '', model: 'x' },                 // 非法：空 provider → 剥除
     { provider: 'pa', model: 'ma2' },             // 重复复合键 → 去重（首个保留）
-    { provider: 'pz', model: 'mz' },              // providers 外 stale 条目 → 原位保留（不丢数据）
+    { provider: 'pz', model: 'mz' },              // providers 外（目录不可得）→ 保留（防误删；宿主不可达时不能判已删）
+    { provider: 'pa', model: 'ma-gone' },         // provider 在清单且 models 已知，但不含 ma-gone → 自动移除
   ];
   assert.deepEqual(api.expandPoolList(stored, providers), [
     { provider: 'pa', model: 'ma2', enabled: true },
@@ -855,8 +856,16 @@ test('模型池：expandPoolList——存储条目在前保序保 enabled；缺�
     { provider: 'pz', model: 'mz', enabled: true },
     { provider: 'pb', model: 'mb1', enabled: true },
     { provider: 'pa', model: 'ma1', enabled: true },
-  ], '存储在前（保序保 enabled、非法剥除、重复去重、stale 原位保留）＋缺失组合按 providers 序追加（pb 先于 pa），自动追加默认启用（用户 2026-12-03 裁决：系统自动调整配置）；已有组合不重复追加；空 models 的 pe 不追加');
+  ], '存储在前（保序保 enabled、非法剥除、重复去重）＋宿主目录已知且不含的 model 自动移除（ma-gone）＋清单外/目录不可得的保留（pz）＋缺失组合按 providers 序追加（pb 先于 pa）；已有组合不重复追加；空 models 的 pe 不追加');
   assert.deepEqual(api.expandPoolList([], providers).filter((e) => e.provider === 'pe'), [], '无 models 的 provider 不产生行');
+  // providers 未知/空（宿主不可达、首开无数据）→ 保留全部存储条目，防误删用户配置
+  assert.deepEqual(api.expandPoolList([{ provider: 'pz', model: 'mz' }, { provider: 'a', model: 'm1' }], []), [
+    { provider: 'pz', model: 'mz', enabled: true }, { provider: 'a', model: 'm1', enabled: true },
+  ], 'providers 空 → 不剔除（无依据判 stale，防误删）');
+  // provider 在清单但未带 models 字段（宿主未返回该 provider 目录）→ 其存储条目保留，不误判已删
+  assert.deepEqual(api.expandPoolList([{ provider: 'px', model: 'mx', enabled: false }], [{ id: 'px', name: 'PX' }]), [
+    { provider: 'px', model: 'mx', enabled: false },
+  ], 'provider 缺 models 字段 → 目录不可得，保留（防误删）');
   assert.deepEqual(api.expandPoolList([{ provider: 'a', model: 'm1' }, { provider: 'a', model: 'm1', enabled: false }], []), [
     { provider: 'a', model: 'm1', enabled: true },
   ], '存储内重复复合键去重（首个保留——服务端 normalize 同拒重复路由）');
