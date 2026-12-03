@@ -799,20 +799,19 @@ test('系统库删模型 → 磁盘池死条目自动清洗（用户 2026-12-03 
   } };
   const w = await call(handler, { method: 'modelPool.set', params: dead });
   assert.equal(w.json.data.saved, true, '前置：池落盘');
-  // 首拉：建基线哈希（不触发清洗）
-  await call(handler, { method: 'providers.list', params: {} });
-  let pool = (await call(handler, { method: 'modelPool.get', params: {} })).json.data;
-  assert.deepEqual(pool.pools.logic.map((e) => `${e.provider}::${e.model}`), ['zai::glm-4.6v', 'zai::glm-5.3', 'zai::glm-5.4', 'ustc::v4'], '基线拉取不动池（死条目尚在——系统库未变）');
-  // 宿主删掉 zai 的 glm-4.6v 与 glm-5.3（同一次变更，两条）
+  // 真实场景（宿主重启后系统库已是删过的状态，哈希不变化）：首拉即对账清洗——清洗看状态不看变化事件
   box.llm.setModels('zai', ['glm-5.4']);
   await call(handler, { method: 'providers.list', params: {} });
-  pool = (await call(handler, { method: 'modelPool.get', params: {} })).json.data;
+  let pool = (await call(handler, { method: 'modelPool.get', params: {} })).json.data;
   const keysOf = (k) => pool.pools[k].map((e) => `${e.provider}::${e.model}`);
-  assert.deepEqual(keysOf('logic'), ['zai::glm-5.4', 'ustc::v4'], 'logic 池：两条死条目（glm-4.6v/glm-5.3）同次清洗，存活条目保序');
+  assert.deepEqual(keysOf('logic'), ['zai::glm-5.4', 'ustc::v4'], 'logic 池：两条死条目（glm-4.6v/glm-5.3）首拉即清洗，存活条目保序');
   assert.deepEqual(keysOf('normal'), ['ustc::v4'], 'normal 池：死条目清洗');
   assert.deepEqual(keysOf('multimodal'), ['zai::glm-5.4'], 'multimodal 池：死条目清洗');
+  // 再拉一次：幂等（无死条目不回写，池不变）
+  await call(handler, { method: 'providers.list', params: {} });
+  pool = (await call(handler, { method: 'modelPool.get', params: {} })).json.data;
+  assert.deepEqual(keysOf('logic'), ['zai::glm-5.4', 'ustc::v4'], '再拉幂等，池稳定');
   // 系统库整体不可得（providers 空）→ 目录不可得，不清洗（防误删）
-  box.llm.setModels('ustc', ['v4']);
   const before = (await call(handler, { method: 'modelPool.get', params: {} })).json.data.pools;
   box.llm.listProviders = () => []; // 模拟宿主目录不可得
   await call(handler, { method: 'providers.list', params: {} });
