@@ -786,6 +786,41 @@ test('providers-changed 兜底：两次 providers.list 返回集相同 → versi
   resetConfigSignalForTest();
 });
 
+test('系统库删模型 → 磁盘池死条目自动清洗（用户 2026-12-03 裁决「宿主删模型→池同步移除」，治本在状态源）：providers.list 检测到目录变化时剔除三池里系统库已无的条目并回写；目录不可得时不动', async () => {
+  resetConfigSignalForTest();
+  const statePath = path.join(tmpDir(), 'prune-pools.json');
+  const box = makeMutableLlm([{ id: 'zai', models: ['glm-4.6v', 'glm-5.3', 'glm-5.4'] }, { id: 'ustc', models: ['v4'] }]);
+  const { handler } = makeHandler({ statePath, getService: box.getService });
+  // 先落一份含 zai 三模型的池（三池都有），作为「用户此前配置」
+  const dead = { apiSwitches: [], pools: {
+    logic: [{ provider: 'zai', model: 'glm-4.6v' }, { provider: 'zai', model: 'glm-5.3' }, { provider: 'zai', model: 'glm-5.4' }, { provider: 'ustc', model: 'v4' }],
+    normal: [{ provider: 'zai', model: 'glm-5.3' }, { provider: 'ustc', model: 'v4' }],
+    multimodal: [{ provider: 'zai', model: 'glm-4.6v' }, { provider: 'zai', model: 'glm-5.4' }],
+  } };
+  const w = await call(handler, { method: 'modelPool.set', params: dead });
+  assert.equal(w.json.data.saved, true, '前置：池落盘');
+  // 首拉：建基线哈希（不触发清洗）
+  await call(handler, { method: 'providers.list', params: {} });
+  let pool = (await call(handler, { method: 'modelPool.get', params: {} })).json.data;
+  assert.deepEqual(pool.pools.logic.map((e) => `${e.provider}::${e.model}`), ['zai::glm-4.6v', 'zai::glm-5.3', 'zai::glm-5.4', 'ustc::v4'], '基线拉取不动池（死条目尚在——系统库未变）');
+  // 宿主删掉 zai 的 glm-4.6v 与 glm-5.3（同一次变更，两条）
+  box.llm.setModels('zai', ['glm-5.4']);
+  await call(handler, { method: 'providers.list', params: {} });
+  pool = (await call(handler, { method: 'modelPool.get', params: {} })).json.data;
+  const keysOf = (k) => pool.pools[k].map((e) => `${e.provider}::${e.model}`);
+  assert.deepEqual(keysOf('logic'), ['zai::glm-5.4', 'ustc::v4'], 'logic 池：两条死条目（glm-4.6v/glm-5.3）同次清洗，存活条目保序');
+  assert.deepEqual(keysOf('normal'), ['ustc::v4'], 'normal 池：死条目清洗');
+  assert.deepEqual(keysOf('multimodal'), ['zai::glm-5.4'], 'multimodal 池：死条目清洗');
+  // 系统库整体不可得（providers 空）→ 目录不可得，不清洗（防误删）
+  box.llm.setModels('ustc', ['v4']);
+  const before = (await call(handler, { method: 'modelPool.get', params: {} })).json.data.pools;
+  box.llm.listProviders = () => []; // 模拟宿主目录不可得
+  await call(handler, { method: 'providers.list', params: {} });
+  const after = (await call(handler, { method: 'modelPool.get', params: {} })).json.data.pools;
+  assert.deepEqual(after, before, '系统库不可得 → 池原样不动（防误删）');
+  resetConfigSignalForTest();
+});
+
 test('apply：订阅宿主 llm/adapters-updated → 触发即 bumpConfig(adapters-updated)；dispose 反注册（再触发不 bump）；ctx.on 缺席静默跳过不抛', () => {
   resetConfigSignalForTest();
   const listeners = new Map();
