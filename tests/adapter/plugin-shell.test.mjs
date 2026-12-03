@@ -252,7 +252,7 @@ test('②d isHookDisabled 直测：判定器抛错 → fail-open false；主键 
 });
 
 // ———— ③ 核心改路由返回替换流 ————
-test('③ 改路由（R1 model.current 覆盖→队外首候选）：替换流经 ctx.get(llm).stream 自调、真 next 零调用、宿主消费到替换流', async () => {
+test('③ 改路由（R1 model.current 覆盖＋payload 有近期失败记忆→队外首候选）：替换流经 ctx.get(llm).stream 自调、真 next 零调用、宿主消费到替换流', async () => {
   const { adapter } = makeAdapter('a3');
   const { ctx, calls, invoke } = makeCtx({
     sessions: { list: () => [{ id: 's3', header: { id: 's3', delegationDepth: 0 } }] },
@@ -260,6 +260,9 @@ test('③ 改路由（R1 model.current 覆盖→队外首候选）：替换流�
   });
   const att = adapter.attach(ctx, { ledgerPath: LEDGER_OF() });
   try {
+    // 陈旧 payload 语义保留（A-1 防烧死 API，UDG-6 同款甄别）：p1/m1 有近期失败记忆 → 不按手选直发，
+    // 改路由重写到 model.current 的 p9/m9。无此记忆则 payload 手选强制直通（见 ③b，2026-12-03 裁决）。
+    core.recordApiFailure({ provider: 'p1', model: 'm1' }, { code: 'rate_limit', brief: 'seed-429' });
     const options = { provider: 'p1', model: 'm1', sessionId: 's3', messages: [{ role: 'user', content: 'q' }] };
     Object.freeze(options); // 模拟宿主深度冻结入口对象
     const next = makeNext();
@@ -274,6 +277,28 @@ test('③ 改路由（R1 model.current 覆盖→队外首候选）：替换流�
     assert.equal(sent.sessionId, 's3');
     assert.notEqual(sent, options, '展开成新对象，不动冻结原对象');
     assert.equal(options.provider, 'p1');
+  } finally { att.dispose(); core.recordApiSuccess({ provider: 'p1', model: 'm1' }); }
+});
+// ———— ③b 手选强制直通（2026-12-03 最高优先级裁决，UDG-5 同源效果） ————
+test('③b 手选强制可用（R1 覆盖但 payload 无近期失败记忆）：payload 手选经真 next 直发、llm.stream 零自调', async () => {
+  const { adapter } = makeAdapter('a3b');
+  const { ctx, calls, invoke } = makeCtx({
+    sessions: { list: () => [{ id: 's3b', header: { id: 's3b', delegationDepth: 0 } }] },
+    agents: { get: () => ({ model: { current: () => ({ provider: 'p9', model: 'm9' }) } }) },
+  });
+  const att = adapter.attach(ctx, { ledgerPath: LEDGER_OF() });
+  try {
+    // 与 ③ 唯一差异＝无失败记忆：payload p1/m1 是用户当下手选 → 强制直发，宿主 current 不得劫持
+    const options = { provider: 'p1', model: 'm1', sessionId: 's3b', messages: [{ role: 'user', content: 'q' }] };
+    const next = makeNext();
+    const chunks = await collect(invoke(options, next));
+    assert.deepEqual(chunks, [okChunk, stopChunk], '手选直发正常完成');
+    assert.equal(next.calls, 1, '真 next 恰一次（手选直发）');
+    assert.equal(calls.llmStreams.length, 0, '无改路由自调（手选不被劫持）');
+    // 适配层契约（plugin-shell.mjs:79 F1）：核心直发原请求 → 适配器无参调真 next＝透传原请求。
+    // 原请求即冻结的 p1/m1 手选——无参形态＋零自调 ⇒ 出网的唯一请求就是手选。
+    assert.equal(next.payloads.length, 1, '真 next 恰被调一次');
+    assert.equal(next.payloads[0], undefined, '无参形态＝透传原请求（原请求＝手选 p1/m1，F1 契约）');
   } finally { att.dispose(); }
 });
 

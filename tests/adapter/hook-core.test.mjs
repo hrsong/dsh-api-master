@@ -2284,3 +2284,91 @@ test('UDG-3 手选行 reason=outside-window（禁用时段）→ 拦截（手选
 test('UDG-4 手选不在队列 → false（队外请求，走处理循环）', () => {
   assert.equal(h.manualRowHit([{ api: { provider: 'other', model: 'x' }, available: true }], { provider: 'ustc-ping', model: 'deepseek-v4-flash' }), false, '队外判定不变');
 });
+/* ---------- UDG 既定效果组 v2（2026-12-03 用户令「测试的目的是检验既定效果」） ----------
+ * 与 UDG-1~4（叶子函数）的本质区别：本组从 h.intercept 真实入口驱动，断言用户可见行为——
+ * 「手选 X → 请求发往 X」「刚失败旧 API → 不直通」「面板停用 → 钩子真停」。
+ * 判据：实现完全重写但行为符合裁决时仍须绿；断言一律对用户可观测结果（next 收到的 provider、
+ * 标志文件存在性），不对内部函数形态。槽位写入断言仅用于证明 lead 路径真实走到（防假通过）。
+ */
+test('UDG-5 既定效果：手选 ustc-ping（宿主 current=glm-team 冲突）→ 首发必须是 ustc-ping', async () => {
+  writeFixture([
+    { provider: 'ustc-ping', model: 'deepseek-v4-flash' },
+    { provider: 'glm-team', model: 'glm-5.3-flash' },
+  ]);
+  h.saveRegistry([]);
+  const apiMod = await import('../../lib/adapter/api-pool.mjs');
+  const prevReader = apiMod.getPoolReader();
+  apiMod.setPoolReader(null); // 池缺席 fail-open：队列行来自登记 fixture，两家均可用
+  fs.rmSync(LEDGER_TMP, { force: true });
+  try {
+    // 生产冲突形态复刻：宿主 model.current() 返回 glm-team（R1 次级正源），payload 手选 ustc-ping
+    const rt = { ctx: { get: (n) => {
+      if (n === 'sessions') return { list: () => [{ id: 'udg5-lead', header: { id: 'udg5-lead' } }] };
+      if (n === 'agents') return { get: (id) => ({ model: { current: () => ({ provider: 'glm-team', model: 'glm-5.3-flash' }) } }) };
+      return undefined;
+    } } };
+    const sent = [];
+    const next = async (p) => { sent.push(`${p.provider}::${p.model}`); return iterOf([okChunk, stopChunk]); };
+    const res = await h.intercept({ provider: 'ustc-ping', model: 'deepseek-v4-flash', sessionId: 'udg5-lead' }, next, rt, null, { sleepMs: 5, firstChunkTimeoutMs: 200, ledgerFile: LEDGER_TMP, preLoopDelayMs: 0 });
+    const out = [];
+    for await (const c of res) out.push(c);
+    assert.deepEqual(out, [okChunk, stopChunk], '手选请求正常完成');
+    // 钉子①：冲突必须真实发生（R1 采纳 current=glm-team 落 switch-followed 台账行）——防「无冲突假绿」
+    const ledgerText = fs.existsSync(LEDGER_TMP) ? fs.readFileSync(LEDGER_TMP, 'utf8') : '';
+    assert.ok(ledgerText.includes('switch-followed') && ledgerText.includes('glm-team'), '前置冲突真发生：R1 采纳 glm-team 已落 switch-followed 台账（无此行＝本测没测到冲突路径）');
+    // 既定效果断言：首发＝手选
+    assert.ok(sent.length >= 1, '请求已真实发出');
+    assert.equal(sent[0], 'ustc-ping::deepseek-v4-flash', `既定效果：首发必须是手选 API（实际 ${sent[0]}）——宿主 current 不得劫持手选`);
+    const st = h.readState();
+    assert.equal(st?.lastWinners?.['udg5-lead']?.provider, 'ustc-ping', 'lead 路径佐证：胜出记忆记下手选 API（A-2 仅 lead 可写，防 teammate 假通过）');
+  } finally {
+    apiMod.setPoolReader(prevReader);
+    h.writeState({});
+  }
+});
+test('UDG-6 既定效果：payload 是刚失败的旧 API（有失败记忆）→ 不直通，循环切到宿主 current 可用 API', async () => {
+  writeFixture([
+    { provider: 'ustc-ping', model: 'deepseek-v4-flash' },
+    { provider: 'glm-team', model: 'glm-5.3-flash' },
+  ]);
+  h.saveRegistry([]);
+  const apiMod = await import('../../lib/adapter/api-pool.mjs');
+  const prevReader = apiMod.getPoolReader();
+  apiMod.setPoolReader(null);
+  fs.rmSync(LEDGER_TMP, { force: true });
+  try {
+    const rt = { ctx: { get: (n) => {
+      if (n === 'sessions') return { list: () => [{ id: 'udg6-lead', header: { id: 'udg6-lead' } }] };
+      if (n === 'agents') return { get: (id) => ({ model: { current: () => ({ provider: 'glm-team', model: 'glm-5.3-flash' }) } }) };
+      return undefined;
+    } } };
+    h.recordApiFailure({ provider: 'ustc-ping', model: 'deepseek-v4-flash' }, { code: 'rate_limit', brief: '429' }); // 刚失败记忆 → 陈旧 payload
+    const sent = [];
+    const next = async (p) => { sent.push(`${p.provider}::${p.model}`); return iterOf([okChunk, stopChunk]); };
+    const res = await h.intercept({ provider: 'ustc-ping', model: 'deepseek-v4-flash', sessionId: 'udg6-lead' }, next, rt, null, { sleepMs: 5, firstChunkTimeoutMs: 200, ledgerFile: LEDGER_TMP, preLoopDelayMs: 0 });
+    for await (const c of res) {} // 走完循环
+    const ledgerText = fs.existsSync(LEDGER_TMP) ? fs.readFileSync(LEDGER_TMP, 'utf8') : '';
+    assert.ok(ledgerText.includes('switch-followed'), '前置冲突真发生：R1 采纳已落台账');
+    assert.ok(sent.length >= 1, '循环已发出请求');
+    assert.equal(sent[0], 'glm-team::glm-5.3-flash', `既定效果：刚失败旧 API 不直通（首发 ${sent[0]}）——A-1 防烧死 API 语义保留`);
+  } finally {
+    apiMod.setPoolReader(prevReader);
+    h.writeState({});
+    h.recordApiSuccess({ provider: 'ustc-ping', model: 'deepseek-v4-flash' }); // 清失败记忆防泄漏到后续用例
+  }
+});
+test('UDG-7 既定效果：面板写的停用标志（配置注入路径）→ 钩子真实停用；删除即恢复', () => {
+  const tmp = path.join(os.tmpdir(), `api-master-udg7-${process.pid}.disabled`);
+  fs.rmSync(tmp, { force: true });
+  h.setDisableMarkerPath(tmp);
+  try {
+    assert.equal(h.emergencyStopReason(), '', '无标志 → 未停用');
+    fs.writeFileSync(tmp, new Date().toISOString(), 'utf8');
+    assert.equal(h.emergencyStopReason(), `flag:${tmp}`, '既定效果：面板写的同一标志文件 → 钩子停用（修双路径分裂）');
+    fs.rmSync(tmp, { force: true });
+    assert.equal(h.emergencyStopReason(), '', '删除标志 → 钩子恢复');
+  } finally {
+    fs.rmSync(tmp, { force: true });
+    h.setDisableMarkerPath('');
+  }
+});
