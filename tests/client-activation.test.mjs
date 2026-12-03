@@ -22,7 +22,7 @@ async function loadClientDefinition() {
   globalThis.document = { documentElement: { dataset: {} } };
   await import(CLIENT + '?t=' + Date.now());
   assert.ok(captured, 'client.js 未调用 __ModuleLoader__.load');
-  assert.equal(captured.id, '@local/api-master');
+  assert.equal(captured.id, 'dsh-api-master');
   assert.equal(typeof captured.factory, 'function');
   return captured;
 }

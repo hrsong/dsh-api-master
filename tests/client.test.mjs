@@ -153,9 +153,9 @@ const flush = async (rounds = 4) => {
 
 /* ---------- ① 加载样板与导出面 ---------- */
 
-test('load 被调用一次，id 为 @local/api-master 且 factory 是函数', () => {
+test('load 被调用一次，id 为 dsh-api-master 且 factory 是函数（发布化改名后与 yml Loader row 同名）', () => {
   assert.equal(loads.length, 1);
-  assert.equal(loaded.id, '@local/api-master');
+  assert.equal(loaded.id, 'dsh-api-master');
   assert.equal(typeof loaded.factory, 'function');
 });
 
