@@ -175,7 +175,7 @@ test('factory 产出 apply 与可复用的导出面；inject=["slots"]（super-m
   assert.equal(typeof api.addPresetMapping, 'function', 'Preset 映射纯函数导出');
   assert.equal(typeof api.buildPresetTaskMapPayload, 'function');
   assert.equal(api.API_PATH, '/api/api-master/api');
-  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'pool.list', 'modelPool.get', 'modelPool.set', 'allowedModels.get', 'allowedModels.set', 'presetTaskMap.get', 'presetTaskMap.set', 'presets.list', 'killswitch.get', 'killswitch.set']);
+  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'pool.list', 'modelPool.get', 'modelPool.set', 'allowedModels.get', 'allowedModels.set', 'presetTaskMap.get', 'presetTaskMap.set', 'presets.list', 'killswitch.get', 'killswitch.set', 'config.version']);
 });
 
 /* ---------- ② 三槽注册＋激活标记 ---------- */
@@ -372,7 +372,8 @@ function dialogCells(harness) {
     life: 0, open: 2, loading: 3, error: 4, useSystem: 5, configureTeam: 6, configureTask: 7, rows: 8, busy: 9, toast: 10,
     globalNormal: 11, groups: 12,
     dialogRef: 15, returnFocus: 16, // 焦点管理（照 ModelPoolDialog 同形态）：useRef ×2，焦点 effect 为 effects[3]
-    runtimeProviders: 18 // 2026-12-03：刷新模型清单时重拉的 providers（保存滤 stale 键依据）；hook 序追加在组件末尾
+    runtimeProviders: 19, // 2026-12-03：刷新模型清单时重拉的 providers（保存滤 stale 键依据）；hook 序追加在组件末尾
+    catalogVersionRef: 20 // 2026-12-03 模型库跟随：上次见过的 config.version（useRef，尾部追加保索引）
   };
 }
 
@@ -1109,6 +1110,7 @@ function modelDialogCells() {
     sliderDrag: 29, grabbed: 30, boundDrafts: 31,
     expandedOverrides: 32, // 总开关 provider 块折叠覆盖（用户手动展开/折叠偏好，2026-12-02 追加裁决）
     killDisabled: 33, killBusy: 34, // 停用插件开关镜像＋set 在途（2026-12-03 追加，尾部保索引）
+    catalogVersionRef: 35, catalogStale: 36, // 2026-12-03 模型库跟随：上次见过的 config.version（useRef）＋ dirty 暂缓提示（useState）
   };
 }
 function renderModelDialog(harness, { open = true } = {}) {
@@ -1742,14 +1744,16 @@ test('模型池面板：打开时并行拉 modelPool.get＋allowedModels.get＋p
     globalThis.fetch = originalFetch;
   }
   const index = modelDialogCells();
-  assert.deepEqual(fetchBox.calls.map((c) => c.method), ['killswitch.get', 'modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list', 'pool.list'], '打开拉七法（含停用插件开关状态 killswitch.get）');
-  assert.deepEqual(fetchBox.calls[4].params, {}, 'presetTaskMap.get 无参数');
+  // 2026-12-03 模型库跟随：打开另拉一次 config.version 作基线（轮询 effect 注册时即发），不计入「七法」序列
+  assert.deepEqual(fetchBox.calls.map((c) => c.method).filter((m) => m !== 'config.version'), ['killswitch.get', 'modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list', 'pool.list'], '打开拉七法（含停用插件开关状态 killswitch.get）');
+  assert.equal(fetchBox.calls.filter((c) => c.method === 'config.version').length, 1, '打开拉一次 config.version 作轮询基线');
+  assert.deepEqual(fetchBox.calls.find((c) => c.method === 'presetTaskMap.get').params, {}, 'presetTaskMap.get 无参数');
   assert.deepEqual(harness.cells[index.pools].value.normal, [{ provider: 'pA', model: 'mA', enabled: true }], 'allowedModels 覆盖普通池（expandPoolList 展开：缺省勾选）');
   assert.equal(harness.cells[index.apiSwitches].value[0].enabled, true);
   assert.equal(harness.cells[index.allowedRevision].value, 3, '保留宿主 revision 供写回 expectedRevision');
   assert.equal(harness.cells[index.presetLoaded].value, true, 'presetTaskMap.get 成功 → presetLoaded');
   assert.equal(harness.cells[index.killDisabled].value, false, 'killswitch.get disabled:false → 开关镜像未停用');
-  assert.equal(fetchBox.calls[1].init.body, '{"method":"modelPool.get","params":{}}');
+  assert.equal(fetchBox.calls.find((c) => c.method === 'modelPool.get').init.body, '{"method":"modelPool.get","params":{}}');
 });
 
 test('模型池面板：打开拉 killswitch.get disabled:true → 停用镜像置位（横幅＋开关勾选；控件照常不禁用）', async () => {
@@ -2064,7 +2068,8 @@ test('Preset 映射节：打开弹层拉 presetTaskMap.get＋presets.list 回填
     'pool.list': { ok: true, data: [] },
   });
   await runEffects(harness, box);
-  assert.deepEqual(box.calls.map((c) => c.method), ['killswitch.get', 'modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list', 'pool.list'], '打开拉七法（含 killswitch.get）');
+  assert.deepEqual(box.calls.map((c) => c.method).filter((m) => m !== 'config.version'), ['killswitch.get', 'modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list', 'pool.list'], '打开拉七法（含 killswitch.get）');
+  assert.equal(box.calls.filter((c) => c.method === 'config.version').length, 1, '打开拉一次 config.version 作轮询基线');
   const index = modelDialogCells();
   assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic', writer: 'logic' }, '回填并归一（键 trim；非法值/空键剔除）');
   assert.equal(harness.cells[index.presetLoaded].value, true);
@@ -2953,4 +2958,257 @@ test('生效预览：会话池按 provider::model 精确过滤（同 provider �
   const rows = findAll(cards[0], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row');
   assert.deepEqual(rows.map((r) => texts(r).join(' ')).map((t) => t.includes('p1 · m1') ? 'p1·m1' : t.includes('p1 · m2') ? 'p1·m2' : 'p2·m2'),
     ['p1·m1', 'p2·m2'], 'p1::m1 精确命中、p1::m2 同 provider 不同 model 不命中、p2::m2 靠旧裸 provider 值命中');
+});
+
+/* ---------- ⑪ 模型库跟随（2026-12-03 用户令「系统模型库变化后模型池第一时间获悉并跟随」） ---------- */
+
+/** 带可控版本号的 fetch 替身：box.version 由测试改；`config.version` 按 box.version 应答；
+ *  `providers.list` 按 box.providers 应答并计数（box.providersCalls）；其余方法走 base 应答（缺省 ok:false）。
+ *  调用全部记入 calls（含 method），供断言「版本不变不调 providers.list」。 */
+function makeFetchVersioned(box, base = {}) {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ url, init, method: body.method, params: body.params });
+    let payload;
+    if (body.method === 'config.version') {
+      payload = { ok: true, data: { version: box.version, bumpedAt: '2026-12-03T00:00:00.000Z', lastSource: 'adapters-updated' } };
+    } else if (body.method === 'providers.list') {
+      box.providersCalls = (box.providersCalls ?? 0) + 1;
+      payload = { ok: true, data: box.providers };
+    } else if (body.method in base) {
+      const r = base[body.method];
+      payload = { ok: r.ok === true, data: r.data, error: r.error };
+    } else {
+      payload = { ok: false, error: 'unknown method' };
+    }
+    return { json: async () => payload };
+  };
+  return { calls, fetchImpl };
+}
+
+/** 记录型 setInterval 替身：返回 {__fakeInterval, fn, ms}（与文件头 stub 同形）并把句柄收进 arr，供测试手动驱动 fn。 */
+function captureIntervals(arr) {
+  return (fn, ms) => { const h = { __fakeInterval: true, fn, ms }; arr.push(h); return h; };
+}
+
+const MODEL_POOL_BASE = {
+  'killswitch.get': { ok: true, data: { disabled: false, markerPath: 'C:/x/api-master.disabled' } },
+  'modelPool.get': { ok: true, data: { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } } },
+  'allowedModels.get': { ok: true, data: { source: 'none', enabled: false, allowedModels: [] } },
+  'presetTaskMap.get': { ok: true, data: { map: {}, taskKinds: ['logic', 'normal', 'multimodal'] } },
+  'presets.list': { ok: true, data: { source: 'unavailable', presets: [] } },
+  'pool.list': { ok: true, data: [] },
+};
+
+test('模型库跟随（模型池）：打开时取 config.version 基线 1 次；轮询间隔 3000ms；版本不变不调 providers.list；版本变化调一次 providers.list 并跟随新清单', async () => {
+  const harness = createHookHarness();
+  renderModelDialog(harness, { open: true });
+  const index = modelDialogCells();
+  const box = { version: 7, providers: [{ id: 'p1', models: [{ id: 'm1' }] }], providersCalls: 0 };
+  const fx = makeFetchVersioned(box, MODEL_POOL_BASE);
+  const intervals = [];
+  const originalFetch = globalThis.fetch;
+  const originalSetInterval = globalThis.setInterval;
+  globalThis.fetch = fx.fetchImpl;
+  globalThis.setInterval = captureIntervals(intervals);
+  try {
+    activeEffects(harness).forEach((fn, i) => { if (i !== 0) { try { fn(); } catch {} } });
+    await flush();
+    assert.equal(fx.calls.filter((c) => c.method === 'config.version').length, 1, '打开：基线拉 1 次 config.version');
+    assert.equal(box.providersCalls, 1, '打开：providers.list 1 次（打开拉取）');
+    assert.equal(harness.cells[index.catalogVersionRef].current, 7, '基线版本记入 ref');
+    assert.equal(intervals.length, 1, '面板只注册一个轮询 interval');
+    assert.equal(intervals[0].ms, 3000, '轮询间隔 3000ms（版本号轻轮询）');
+    // 版本不变：驱动一次轮询 → 只多一次 config.version，providers.list 不动
+    await intervals[0].fn();
+    await flush();
+    assert.equal(fx.calls.filter((c) => c.method === 'config.version').length, 2, '轮询拉 1 次 config.version');
+    assert.equal(box.providersCalls, 1, '版本不变 → 不调 providers.list');
+    // 版本变化（宿主模型库加了 m2）：驱动一次轮询 → providers.list +1，池跟随新清单
+    box.version = 8;
+    box.providers = [{ id: 'p1', models: [{ id: 'm1' }, { id: 'm2' }] }];
+    await intervals[0].fn();
+    await flush();
+    assert.equal(box.providersCalls, 2, '版本变化 → 重拉 providers.list 一次');
+    assert.equal(harness.cells[index.catalogVersionRef].current, 8, 'ref 更新到新版本');
+    assert.deepEqual(harness.cells[index.providers].value[0].models.map((m) => m.id), ['m1', 'm2'], 'providers 清单跟随');
+    assert.ok(harness.cells[index.pools].value.logic.some((e) => e.provider === 'p1' && e.model === 'm2'), '新增模型 m2 追加进逻辑型池（expandPoolList 尾部补缺）');
+    assert.equal(harness.cells[index.dirty].value, false, '自动跟随不置脏');
+    // 再驱动一次（版本未再变）→ 不再重拉
+    await intervals[0].fn();
+    await flush();
+    assert.equal(box.providersCalls, 2, '版本稳定后不再重拉');
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.setInterval = originalSetInterval;
+  }
+});
+
+test('模型库跟随（模型池）dirty 守卫：有未保存改动时版本变化 → 跳过自动重拉、显示「模型库已变化」提示；手动「刷新模型清单」→ 重拉＋清提示＋记新基线', async () => {
+  const harness = createHookHarness();
+  renderModelDialog(harness, { open: true });
+  const index = modelDialogCells();
+  const box = { version: 3, providers: [{ id: 'p1', models: [{ id: 'm1' }] }], providersCalls: 0 };
+  const fx = makeFetchVersioned(box, MODEL_POOL_BASE);
+  const intervals = [];
+  const originalFetch = globalThis.fetch;
+  const originalSetInterval = globalThis.setInterval;
+  globalThis.fetch = fx.fetchImpl;
+  globalThis.setInterval = captureIntervals(intervals);
+  try {
+    activeEffects(harness).forEach((fn, i) => { if (i !== 0) { try { fn(); } catch {} } });
+    await flush();
+    assert.equal(harness.cells[index.catalogVersionRef].current, 3, '基线');
+    // 用户改了池（置脏）→ effect 依赖 dirty 重注册：重新渲染后再跑一遍 effect（模拟 React 依赖变化重注册）
+    harness.cells[index.dirty] = { value: true };
+    renderModelDialog(harness, { open: true });
+    intervals.length = 0;
+    activeEffects(harness).forEach((fn, i) => { if (i !== 0) { try { fn(); } catch {} } });
+    await flush();
+    assert.equal(intervals.length, 1, 'dirty 翻转后轮询 effect 重注册');
+    // 版本变化 → 轮询 → 跳过重拉、置 stale
+    box.version = 4;
+    box.providers = [{ id: 'p1', models: [{ id: 'm1' }, { id: 'm2' }] }];
+    const before = box.providersCalls;
+    await intervals[0].fn();
+    await flush();
+    assert.equal(box.providersCalls, before, 'dirty=true → 不自动重拉 providers.list');
+    assert.equal(harness.cells[index.catalogStale].value, true, '置 catalogStale');
+    assert.equal(harness.cells[index.catalogVersionRef].current, 3, 'ref 不前进（仍指向待跟随的旧版本）');
+    const tree = renderModelDialog(harness, { open: true });
+    const hint = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'catalog-stale-hint');
+    assert.ok(hint, 'footer 渲染 catalog-stale-hint');
+    assert.match(texts(hint).join(''), /模型库已变化，保存或放弃当前编辑后刷新/, '提示文案');
+    assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'dirty-hint') !== undefined, true, 'dirty-hint 同屏共存');
+    // 手动「刷新模型清单」（用户显式动作，不受 dirty 守卫限制）→ 重拉 providers.list ＋ config.version ＋ 清 stale
+    const refreshBtn = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'refresh-providers');
+    assert.ok(refreshBtn, '刷新按钮存在');
+    await refreshBtn.p.onClick();
+    await flush();
+    assert.equal(box.providersCalls, before + 1, '手动刷新 → providers.list +1');
+    assert.equal(harness.cells[index.catalogVersionRef].current, 4, '手动刷新 → 记新基线');
+    assert.equal(harness.cells[index.catalogStale].value, false, '手动刷新 → 清 stale');
+    assert.deepEqual(harness.cells[index.pools].value.logic.map((e) => e.model), ['m1', 'm2'], '手动刷新后池跟随（expandPoolList 保序追加 m2）');
+    const tree2 = renderModelDialog(harness, { open: true });
+    assert.equal(findNode(tree2, (n) => n.p?.['data-dsh-model-pool'] === 'catalog-stale-hint'), undefined, '提示消失');
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.setInterval = originalSetInterval;
+  }
+});
+
+test('模型库跟随（模型池）dirty 回 false 后：下一轮轮询若版本仍不同 → 自动重拉并清 stale', async () => {
+  const harness = createHookHarness();
+  renderModelDialog(harness, { open: true });
+  const index = modelDialogCells();
+  const box = { version: 1, providers: [{ id: 'p1', models: [{ id: 'm1' }] }], providersCalls: 0 };
+  const fx = makeFetchVersioned(box, MODEL_POOL_BASE);
+  const intervals = [];
+  const originalFetch = globalThis.fetch;
+  const originalSetInterval = globalThis.setInterval;
+  globalThis.fetch = fx.fetchImpl;
+  globalThis.setInterval = captureIntervals(intervals);
+  try {
+    activeEffects(harness).forEach((fn, i) => { if (i !== 0) { try { fn(); } catch {} } });
+    await flush();
+    // dirty=true 期间版本变了 → stale
+    harness.cells[index.dirty] = { value: true };
+    renderModelDialog(harness, { open: true });
+    intervals.length = 0;
+    activeEffects(harness).forEach((fn, i) => { if (i !== 0) { try { fn(); } catch {} } });
+    await flush();
+    box.version = 2;
+    await intervals[0].fn();
+    await flush();
+    assert.equal(harness.cells[index.catalogStale].value, true, 'dirty 期间版本变化 → stale');
+    // 用户保存/放弃 → dirty=false → effect 重注册 → 下一轮轮询版本仍 ≠ ref → 自动重拉
+    harness.cells[index.dirty] = { value: false };
+    renderModelDialog(harness, { open: true });
+    intervals.length = 0;
+    activeEffects(harness).forEach((fn, i) => { if (i !== 0) { try { fn(); } catch {} } });
+    await flush();
+    const before = box.providersCalls;
+    await intervals[0].fn();
+    await flush();
+    assert.equal(box.providersCalls, before + 1, 'dirty 回 false → 下一轮自动重拉');
+    assert.equal(harness.cells[index.catalogVersionRef].current, 2, 'ref 前进');
+    assert.equal(harness.cells[index.catalogStale].value, false, 'stale 清掉（重拉即视为已跟上）');
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.setInterval = originalSetInterval;
+  }
+});
+
+test('模型库跟随（会话池）：打开取基线 1 次；轮询 3000ms；版本不变不调 providers.list；版本变化重拉并经 mergeRowsWithProviders 尾部补新行、不动勾选态', async () => {
+  const harness = createHookHarness();
+  const dialog = dialogCells(harness);
+  renderDialogOnce(harness, 'session-abcd1234', { open: true });
+  const box = { version: 5, providers: [{ id: 'p1', models: [{ id: 'm1' }] }], providersCalls: 0 };
+  const base = {
+    'pool.get': { ok: true, data: null },
+    'modelPool.get': { ok: true, data: { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } } },
+  };
+  const fx = makeFetchVersioned(box, base);
+  const intervals = [];
+  const originalFetch = globalThis.fetch;
+  const originalSetInterval = globalThis.setInterval;
+  globalThis.fetch = fx.fetchImpl;
+  globalThis.setInterval = captureIntervals(intervals);
+  try {
+    activeEffects(harness).forEach((fn, i) => { if (i !== 0) { try { fn(); } catch {} } });
+    await flush();
+    assert.equal(fx.calls.filter((c) => c.method === 'config.version').length, 1, '基线 1 次');
+    assert.equal(intervals.length, 1, '一个轮询 interval');
+    assert.equal(intervals[0].ms, 3000, '间隔 3000ms');
+    assert.equal(harness.cells[dialog.catalogVersionRef].current, 5, '基线记入 ref');
+    // 用户勾了 m1（编辑态）——mergeRowsWithProviders 不得覆盖勾选态。只改 cell.value（替换整个 cell 对象会让 setter 写进被丢弃的旧对象）
+    harness.cells[dialog.rows].value = harness.cells[dialog.rows].value.map((r) => (r.name === 'p1::m1' ? { ...r, main: true } : r));
+    await intervals[0].fn();
+    await flush();
+    assert.equal(box.providersCalls, 1, '版本不变 → 不调 providers.list');
+    box.version = 6;
+    box.providers = [{ id: 'p1', models: [{ id: 'm1' }, { id: 'm2' }] }];
+    await intervals[0].fn();
+    await flush();
+    assert.equal(box.providersCalls, 2, '版本变化 → 重拉 1 次');
+    const rows = harness.cells[dialog.rows].value;
+    assert.equal(rows.find((r) => r.name === 'p1::m1').main, true, '既有行勾选态保留');
+    const added = rows.find((r) => r.name === 'p1::m2');
+    assert.ok(added, '新模型 m2 追加为未勾选行');
+    assert.equal(added.main, false, '新行默认未勾');
+    assert.equal(harness.cells[dialog.catalogVersionRef].current, 6, 'ref 更新');
+    assert.deepEqual(harness.cells[dialog.runtimeProviders].value[0].models.map((m) => m.id), ['m1', 'm2'], 'runtimeProviders 跟随（保存滤 stale 键依据同步）');
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.setInterval = originalSetInterval;
+  }
+});
+
+test('模型库跟随：config.version 端点失败（旧版服务端无此方法）→ 轮询静默跳过、不重拉、不报错', async () => {
+  const harness = createHookHarness();
+  renderModelDialog(harness, { open: true });
+  const index = modelDialogCells();
+  const box = { providers: [], providersCalls: 0 };
+  const fx = makeFetchVersioned(box, MODEL_POOL_BASE);
+  // 让 config.version 失败：把 box.version 变成非法 → 改用 raw 替身更直接
+  const raw = makeFetchRaw({ ...MODEL_POOL_BASE, 'providers.list': { ok: true, data: [] }, 'config.version': { ok: false, error: 'unknown method' } });
+  const intervals = [];
+  const originalFetch = globalThis.fetch;
+  const originalSetInterval = globalThis.setInterval;
+  globalThis.fetch = raw.fetchImpl;
+  globalThis.setInterval = captureIntervals(intervals);
+  try {
+    activeEffects(harness).forEach((fn, i) => { if (i !== 0) { try { fn(); } catch {} } });
+    await flush();
+    assert.equal(harness.cells[index.catalogVersionRef].current, null, '基线失败 → ref 仍 null');
+    await intervals[0].fn();
+    await flush();
+    assert.equal(raw.calls.filter((c) => c.method === 'providers.list').length, 1, '失败不触发重拉');
+    assert.equal(harness.cells[index.catalogStale].value, false, '不误置 stale');
+    assert.equal(harness.cells[index.error].value, null, '不写入 error（静默）');
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.setInterval = originalSetInterval;
+  }
 });

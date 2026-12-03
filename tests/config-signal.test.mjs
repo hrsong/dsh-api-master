@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bumpConfig, configVersionNow, sleepConfigSignal, resetConfigSignalForTest } from '../lib/config-signal.mjs';
+import { bumpConfig, configVersionNow, configBumpedAt, configBumpSource, sleepConfigSignal, resetConfigSignalForTest } from '../lib/config-signal.mjs';
 
 test('配置信号：bumpConfig 版本单调递增并唤醒全部等待者', async () => {
   resetConfigSignalForTest();
@@ -71,4 +71,21 @@ test('配置信号：等待者在唤醒或超时后必定从集合移除（无�
   assert.equal(await p, 'config');
   // 再 bump 一次：无等待者也不报错
   assert.doesNotThrow(() => bumpConfig('y'));
+});
+
+test('配置信号（2026-12-03 模型库跟随）：从未 bump → bumpedAt/lastSource 为 null；bump 后记 ISO 时刻与来源标签；reset 清回 null', () => {
+  resetConfigSignalForTest();
+  assert.equal(configBumpedAt(), null, '从未 bump → bumpedAt null');
+  assert.equal(configBumpSource(), null, '从未 bump → lastSource null');
+  const before = Date.now();
+  bumpConfig('adapters-updated');
+  assert.equal(configBumpSource(), 'adapters-updated', '来源标签透出');
+  const at = Date.parse(configBumpedAt());
+  assert.ok(Number.isFinite(at), 'bumpedAt 是可解析的 ISO 串');
+  assert.ok(at >= before - 5 && at <= Date.now() + 5, 'bumpedAt 落在 bump 调用瞬间');
+  bumpConfig('providers-changed');
+  assert.equal(configBumpSource(), 'providers-changed', '后一次覆盖前一次来源');
+  resetConfigSignalForTest();
+  assert.equal(configBumpedAt(), null, 'reset 清回 null');
+  assert.equal(configBumpSource(), null, 'reset 清回 null');
 });

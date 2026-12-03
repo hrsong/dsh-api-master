@@ -12,8 +12,10 @@ import nodeFs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { createApiHandler, createKillswitch, collectProviders, normalizeConfig, resolveCredentialSpec, PROVIDER_CREDENTIAL_MAP, DEEPSEEK_BASE_URL_ENV, API_PATH, DEFAULT_DISABLE_MARKER, createModelPoolStore, DEFAULT_MODEL_POOL_PATH, SUBAGENT_MODEL_SELECTION_NS } from '../lib/index.js';
+import { createApiHandler, createKillswitch, collectProviders, normalizeConfig, resolveCredentialSpec, PROVIDER_CREDENTIAL_MAP, DEEPSEEK_BASE_URL_ENV, API_PATH, DEFAULT_DISABLE_MARKER, createModelPoolStore, DEFAULT_MODEL_POOL_PATH, SUBAGENT_MODEL_SELECTION_NS, apply } from '../lib/index.js';
 import { createPoolStore } from '../lib/pool.mjs';
+import { bumpConfig, configVersionNow, configBumpedAt, configBumpSource, resetConfigSignalForTest } from '../lib/config-signal.mjs';
+import { maybeWarmModelListings, sessionModelCurrentOf } from '../lib/adapter/hook-core.mjs';
 
 function tmpDir() {
   return nodeFs.mkdtempSync(path.join(os.tmpdir(), 'api-master-api-'));
@@ -726,4 +728,174 @@ test('presets.list：服务缺席（presetsSource 返回 undefined）或抛错 �
   const none = createApiHandler({ store, gate, getService: () => null });
   const r3 = await call(none, { method: 'presets.list', params: {} });
   assert.deepEqual(r3.json.data, { source: 'unavailable', presets: [] }, '未注入源 → unavailable');
+});
+
+/* ---------- ⑩ 模型库跟随（2026-12-03 用户令「系统模型库变化后模型池第一时间获悉并跟随」） ---------- */
+
+/** 可变的 llm/credentials mock：`setModels(id, models)` 改清单，模拟 yml 加/删模型后宿主 listModels 的返回变化。
+ *  口径照既有用例（:141-142 / :167）：listProviders 同步返回；listModels async 返回 [{provider, id, name}]。 */
+function makeMutableLlm(initial) {
+  const byProvider = new Map(initial.map((p) => [p.id, [...p.models]]));
+  const llm = {
+    listProviders: () => [...byProvider.keys()].map((id) => ({ id, name: id.toUpperCase() })),
+    listModels: async (providerId) => [...(byProvider.get(providerId) ?? [])].map((id) => ({ provider: providerId, id, name: id })),
+    setModels(providerId, models) { byProvider.set(providerId, [...models]); },
+    listConfigurableProviders: () => [],
+  };
+  const credentials = { describe: async () => ({ configured: true }) };
+  const getService = (n) => (n === 'llm' ? llm : n === 'credentials' ? credentials : undefined);
+  return { llm, getService };
+}
+
+test('config.version：返回 {version, bumpedAt, lastSource}，与 config-signal 模块读数一致；停用态照常 200', async () => {
+  resetConfigSignalForTest();
+  const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json') });
+  const r0 = await call(handler, { method: 'config.version', params: {} });
+  assert.equal(r0.status, 200);
+  assert.deepEqual(r0.json.data, { version: 0, bumpedAt: null, lastSource: null }, '从未 bump：version 0、bumpedAt/lastSource null');
+  bumpConfig('adapters-updated');
+  const r1 = await call(handler, { method: 'config.version', params: {} });
+  assert.equal(r1.json.data.version, 1, 'bump 后 version +1');
+  assert.equal(r1.json.data.lastSource, 'adapters-updated');
+  assert.equal(r1.json.data.bumpedAt, configBumpedAt(), 'bumpedAt 与模块读数一致');
+  assert.equal(typeof r1.json.data.bumpedAt, 'string');
+  resetConfigSignalForTest();
+});
+
+test('providers-changed 兜底：两次 providers.list 返回集相同 → version 不变；返回集变化（加/删 model）→ version +1 且 lastSource=providers-changed；再相同 → 不变', async () => {
+  resetConfigSignalForTest();
+  const box = makeMutableLlm([{ id: 'p1', models: ['m1'] }]);
+  const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: box.getService });
+  const v0 = configVersionNow();
+  const first = await call(handler, { method: 'providers.list', params: {} });
+  assert.equal(first.json.data.length, 1, '首拉：p1 一个 provider');
+  assert.equal(configVersionNow(), v0, '首拉只记基线哈希，不 bump（没有「上次」可比）');
+  const second = await call(handler, { method: 'providers.list', params: {} });
+  assert.deepEqual(second.json.data, first.json.data);
+  assert.equal(configVersionNow(), v0, '同集 → 不 bump');
+  box.llm.setModels('p1', ['m1', 'm2']); // yml 加 model（不换路由，adapters-updated 可能不发）
+  const third = await call(handler, { method: 'providers.list', params: {} });
+  assert.equal(third.json.data[0].models.length, 2, '返回集已含 m2');
+  assert.equal(configVersionNow(), v0 + 1, '返回集变化 → bump 一次');
+  assert.equal(configBumpSource(), 'providers-changed');
+  const fourth = await call(handler, { method: 'providers.list', params: {} });
+  assert.equal(configVersionNow(), v0 + 1, '再同集 → 不再 bump');
+  box.llm.setModels('p1', []); // 删光 model
+  await call(handler, { method: 'providers.list', params: {} });
+  assert.equal(configVersionNow(), v0 + 2, '删 model 同样 bump');
+  resetConfigSignalForTest();
+});
+
+test('apply：订阅宿主 llm/adapters-updated → 触发即 bumpConfig(adapters-updated)；dispose 反注册（再触发不 bump）；ctx.on 缺席静默跳过不抛', () => {
+  resetConfigSignalForTest();
+  const listeners = new Map();
+  const ctx = {
+    on(type, fn) { listeners.set(type, [...(listeners.get(type) ?? []), fn]); return () => { const arr = listeners.get(type) ?? []; const i = arr.indexOf(fn); if (i >= 0) arr.splice(i, 1); }; },
+    get: () => undefined,
+    effect: (execute) => execute(),
+  };
+  const dir = tmpDir();
+  const handle = apply(ctx, {
+    statePath: path.join(dir, 'pools.json'),
+    modelPoolStatePath: path.join(dir, 'mp.json'),
+    presetTaskMapStatePath: path.join(dir, 'ptm.json'),
+    disableMarkerPath: path.join(dir, 'none.marker'),
+    env: {},
+  });
+  const onUpdate = listeners.get('llm/adapters-updated') ?? [];
+  assert.equal(onUpdate.length, 1, '恰好一个 llm/adapters-updated 监听');
+  const handler0 = onUpdate[0];
+  assert.equal(typeof handler0, 'function');
+  const v0 = configVersionNow();
+  handler0();
+  assert.equal(configVersionNow(), v0 + 1, '事件触发 → 版本 +1');
+  assert.equal(configBumpSource(), 'adapters-updated');
+  handle.dispose();
+  assert.equal(listeners.get('llm/adapters-updated')?.length ?? 0, 0, 'dispose 反注册');
+  handler0(); // 旧引用再调（模拟事件总线残留）：反注册后宿主不再派发；即便被直接调用，也只是多一次无害 bump（见下一行断言口径）
+  assert.equal(configVersionNow(), v0 + 2, '直接调旧 handler 仍 bump（版本号机制幂等无害：等待者按版本比对，前端只多拉一次）——反注册的意义是宿主不再派发，不是让旧函数失效');
+  // ctx.on 缺席（裸 ctx）：订阅静默跳过，apply 不抛
+  const bare = apply({ get: () => undefined, effect: (execute) => execute() }, {
+    statePath: path.join(tmpDir(), 'pools-bare.json'),
+    modelPoolStatePath: path.join(tmpDir(), 'mp-bare.json'),
+    presetTaskMapStatePath: path.join(tmpDir(), 'ptm-bare.json'),
+    disableMarkerPath: path.join(tmpDir(), 'none-bare.marker'),
+    env: {},
+  });
+  assert.equal(typeof bare.dispose, 'function', 'ctx.on 缺席 → apply 照常返回句柄');
+  bare.dispose();
+  resetConfigSignalForTest();
+});
+
+/* ---------- ⑪ 模型库增删改 → LLM 调用相关读取随变（lead 追加·用户 2026-12-03「增删改检验 llm 调用时相关信息是否更新」） ----------
+ * 三处读取点逐一验证「实时读、不残留旧缓存」：
+ *   ① hook-core.mjs:501 maybeWarmModelListings 预热读 llm.listModels(id)——只提前加载不进请求路径；
+ *   ② hook-core.mjs:1191 sessionModelCurrentOf 读 agent.model.current()（leader 实时路由）；
+ *   ③ lib/index.js collectProviders（池面板数据源）。既有 providers-changed 用例已覆盖③的增/删/同集；
+ *      本组补「增/删」的预热行为与「改元数据」方向，并显式断言无残留缓存。
+ */
+
+test('模型库增删改·预热（hook-core:501 maybeWarmModelListings）：加 provider → 新 provider 触发预热并读到新模型；删 provider → 不再触发、无残留读取', async () => {
+  // mock llm：listProviders/listModels 由可变数组驱动（模拟 yml 增删 provider）
+  const Mock = () => {
+    const providers = new Map([['p1', ['m1', 'm2']]]);
+    const listModelsCalls = [];
+    return {
+      providers,
+      listModelsCalls,
+      llm: {
+        listProviders: () => [...providers.keys()].map((id) => ({ id })),
+        listModels: async (id) => { listModelsCalls.push(id); return (providers.get(id) ?? []).map((m) => ({ id: m })); },
+      },
+    };
+  };
+  const box = Mock();
+  // 首次：只 p1 → 预热 p1，listModels('p1') 被调
+  maybeWarmModelListings({ ctx: { get: (n) => (n === 'llm' ? box.llm : undefined) } });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(box.listModelsCalls, ['p1'], '加 provider 前只预热 p1');
+  // 加 provider p3 → 再次预热 → p3 触发，读到 p3 的模型
+  box.providers.set('p3', ['m9']);
+  maybeWarmModelListings({ ctx: { get: (n) => (n === 'llm' ? box.llm : undefined) } });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(box.listModelsCalls, ['p1', 'p3'], '加 p3 → 预热补触发 p3 并读 p3 模型');
+  // 删 provider p3（listProviders 不再含 p3）→ 再次预热 → 不再触发 p3，也不对已删 p3 发残留请求
+  box.providers.delete('p3');
+  maybeWarmModelListings({ ctx: { get: (n) => (n === 'llm' ? box.llm : undefined) } });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(box.listModelsCalls, ['p1', 'p3'], '删 p3 → 预热不再触发 p3、无残留读取（warmedProviders 残留 p3 键无害：getter 不再遍历它）');
+});
+
+test('模型库增删改·leader 实时路由（hook-core:1191 sessionModelCurrentOf）：agent.model.current 从 m1 改 m2 → 连续读取返回新值（不缓存旧路由）', () => {
+  // 可变 current：模拟用户在会话级把 model 从 m1 切成 m2（宿主 agents.get(sessionId).model 指向同一对象）
+  const sel = { provider: 'deepseek-official', model: 'm1' };
+  const reqCtx = {
+    identity: { sessionId: 's-lead', kind: 'lead' },
+    rt: { ctx: { get: (n) => (n === 'agents' ? { get: () => ({ model: { current: () => sel } }) } : undefined) } },
+  };
+  const first = sessionModelCurrentOf(reqCtx);
+  assert.deepEqual(first, { provider: 'deepseek-official', model: 'm1' }, '初始路由 m1');
+  sel.model = 'm2'; // 模型库/会话被改写为 m2
+  const second = sessionModelCurrentOf(reqCtx);
+  assert.deepEqual(second, { provider: 'deepseek-official', model: 'm2' }, '改 model → 实时读新值，无旧路由缓存残留');
+  assert.equal(sel.model, 'm2', '宿主侧对象未被读取污染');
+});
+
+test('模型库增删改·池面板数据源（collectProviders）：改 model 元数据（name）→ 返回集含新元数据；再次读取稳定', async () => {
+  // 改模型元数据：listModels 返回的 name 变化（宿主 UI 改名）→ collectProviders 反映新 name
+  const llm = {
+    listProviders: () => [{ id: 'deepseek-official', name: 'DeepSeek' }],
+    listModels: async () => [{ provider: 'deepseek-official', id: 'deepseek-chat', name: 'DeepSeek Chat' }],
+    listConfigurableProviders: () => [],
+  };
+  const credentials = { describe: async () => ({ configured: true }) };
+  const col = (l) => collectProviders(l, { credentials, getService: (n) => (n === 'credentials' ? credentials : n === 'llm' ? l : undefined) });
+  const r1 = await col(llm);
+  assert.equal(r1[0].models[0].name, 'DeepSeek Chat', '初始元数据 name=DeepSeek Chat');
+  // 改元数据：宿主把该模型改名 → 下次实时读取新名
+  llm.listModels = async () => [{ provider: 'deepseek-official', id: 'deepseek-chat', name: 'DeepSeek Chat 改名' }];
+  const r2 = await col(llm);
+  assert.equal(r2[0].models[0].name, 'DeepSeek Chat 改名', '改 model 元数据 → 新 name，无旧元数据缓存残留');
+  const r3 = await col(llm);
+  assert.equal(r3[0].models[0].name, 'DeepSeek Chat 改名', '再次读取仍新值（稳定）');
 });
