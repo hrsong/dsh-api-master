@@ -681,7 +681,7 @@ test('M4d apiSwitchVerdictOf（用户裁决 2026-12-02「provider 分块两层�
   assert.deepEqual(api.manualPickAvailability(table, { provider: 'base', model: 'own-window' }, m(20, 30)), { available: false, reason: 'outside-window' }, '独立自己在禁用段 → 手选不 override，不可用');
 });
 
-test('M4c manualPickAvailability 三态（用户裁决 2026-12-02「手选模型可以 override 手动取消勾选，但不能 override 禁用时段」）: on → 可用；disabled → 可用（manual-override:disabled）；表外 unmanaged → 自动可用（2026-12-03 裁决，不再需要 override）；outside-window / invalid-window → 不可用', () => {
+test('M4c manualPickAvailability 三态（用户裁决 2026-12-02「手选模型可以 override 手动取消勾选，但不能 override 禁用时段」）: on → 可用；disabled → 可用（manual-override:disabled）；表外 unregistered-auto-on → 自动可用（2026-12-03 裁决，不再需要 override）；outside-window / invalid-window → 不可用', () => {
   const table = api.switchTableOf({ apiSwitches: [
     { provider: 'always', enabled: true, disabledWindows: [] },
     { provider: 'off', enabled: false, disabledWindows: [] },
@@ -693,8 +693,8 @@ test('M4c manualPickAvailability 三态（用户裁决 2026-12-02「手选模型
   assert.deepEqual(api.manualPickAvailability(table, { provider: 'always', model: 'x' }, m(12)), { available: true, reason: 'on' }, 'on → 可用');
   // ② disabled：手动取消勾选 → 手选 override，可用，原因带 manual-override 前缀
   assert.deepEqual(api.manualPickAvailability(table, { provider: 'off', model: 'x' }, m(12)), { available: true, reason: 'manual-override:disabled' }, 'disabled → 手选 override 可用');
-  // ③ unmanaged：表外未登记 → 自动可用（2026-12-03 裁决；旧「手选 override 才可用」作废）
-  assert.deepEqual(api.manualPickAvailability(table, { provider: 'ghost', model: 'x' }, m(12)), { available: true, reason: 'unmanaged' }, '表外未登记 → 自动可用');
+  // ③ unregistered-auto-on：表外未登记 → 自动可用（2026-12-03 裁决；旧「手选 override 才可用」作废）
+  assert.deepEqual(api.manualPickAvailability(table, { provider: 'ghost', model: 'x' }, m(12)), { available: true, reason: 'unregistered-auto-on' }, '表外未登记 → 自动可用（reason=unregistered-auto-on）');
   // ④ outside-window：落在禁用段 → 手选不 override，不可用；段外即恢复
   assert.deepEqual(api.manualPickAvailability(table, { provider: 'night', model: 'x' }, m(18)), { available: false, reason: 'outside-window' }, '18:00 在禁用段 17:00-09:00 内 → 不可用');
   assert.deepEqual(api.manualPickAvailability(table, { provider: 'night', model: 'x' }, m(3)), { available: false, reason: 'outside-window' }, '03:00 次日段仍禁用 → 不可用');
@@ -705,7 +705,7 @@ test('M4c manualPickAvailability 三态（用户裁决 2026-12-02「手选模型
   assert.deepEqual(api.manualPickAvailability(api.switchTableOf({ apiSwitches: [] }), { provider: 'who' }, m(12)), { available: true, reason: 'unmanaged' }, '空表＝全放行（lead 裁定 2026-12-01）');
   assert.deepEqual(api.manualPickAvailability(null, { provider: 'who' }, m(12)), { available: true, reason: 'unmanaged' }, '无表＝fail-open 放行');
   // ⑦ api 缺席：表非空 → 视为表外 → 自动可用（纯函数不抛；入队侧 add 另有 !api?.provider 守卫，不会真入队）
-  assert.deepEqual(api.manualPickAvailability(table, null, m(12)), { available: true, reason: 'unmanaged' }, 'api=null 不抛错，表外自动可用');
+  assert.deepEqual(api.manualPickAvailability(table, null, m(12)), { available: true, reason: 'unregistered-auto-on' }, 'api=null 不抛错，表外自动可用（reason=unregistered-auto-on）');
 });
 
 test('M5 taskPoolCandidates: 按任务池顺序输出、过 apiSwitches；关闭/窗外/未登记进 excluded 并带 reason；非法行跳过', () => {

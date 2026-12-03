@@ -41,6 +41,7 @@ import {
   DEFAULT_MODEL_POOL_PATH,
   DEFAULT_PRESET_TASK_MAP_PATH,
   DEFAULT_PRESET_TASK_MAP,
+  BUILTIN_PRESET_TASK_MAP,
   MODEL_POOL_VERSION,
   POOL_KINDS,
   TASK_KINDS,
@@ -328,22 +329,23 @@ test('createPresetTaskMapStore：set 落盘原子写＋内存读；非法不落�
   const dir = tmpDir();
   const p = path.join(dir, 'preset.json');
   const store = createPresetTaskMapStore({ statePath: p, fs: nodeFs });
-  // 2026-12-01 用户裁决「身份标识与全局 API 策略绑定」：文件不存在时的初始值由 {} 改为预填 DEFAULT_PRESET_TASK_MAP（旧断言「未配置返回空映射」作废，见 I13/I14）
-  assert.deepEqual(store.get(), DEFAULT_PRESET_TASK_MAP, '文件不存在 → 预填默认映射');
+  // 2026-12-01 用户裁决「身份标识与全局 API 策略绑定」：文件不存在时的初始值由 {} 改为预填 DEFAULT_PRESET_TASK_MAP；
+  // 2026-12-03「agent 类型内置」：读取侧恒 BUILTIN ∪ 用户数据（缺省补齐），文件不存在时为 BUILTIN∪DEFAULT。
+  assert.deepEqual(store.get(), { ...DEFAULT_PRESET_TASK_MAP, ...BUILTIN_PRESET_TASK_MAP }, '文件不存在 → BUILTIN∪预填默认映射');
   const r = await store.set({ reviewer: 'logic', worker: 'normal' });
   assert.equal(r.ok, true);
-  assert.deepEqual(store.get(), { reviewer: 'logic', worker: 'normal' }, '内存读即新值');
+  assert.deepEqual(store.get(), { ...BUILTIN_PRESET_TASK_MAP, reviewer: 'logic', worker: 'normal' }, '内存读即 BUILTIN∪用户值');
   const onDisk = JSON.parse(nodeFs.readFileSync(p, 'utf8'));
-  assert.deepEqual(onDisk, { version: 1, presetTaskMap: { reviewer: 'logic', worker: 'normal' } }, '落盘形状');
+  assert.deepEqual(onDisk, { version: 1, presetTaskMap: { reviewer: 'logic', worker: 'normal' } }, '落盘形状：用户键原样，无 BUILTIN 键');
   const bad = await store.set({ x: 'nope' });
   assert.equal(bad.ok, false, '非法不落盘');
   assert.deepEqual(JSON.parse(nodeFs.readFileSync(p, 'utf8')).presetTaskMap, { reviewer: 'logic', worker: 'normal' }, '盘上值不变');
   // 回载：另一实例读同一文件
   const store2 = createPresetTaskMapStore({ statePath: p, fs: nodeFs });
-  assert.deepEqual(store2.get(), { reviewer: 'logic', worker: 'normal' }, '新实例从盘回载');
+  assert.deepEqual(store2.get(), { ...BUILTIN_PRESET_TASK_MAP, reviewer: 'logic', worker: 'normal' }, '新实例从盘回载，BUILTIN 补缺');
   // 整表覆盖（删除键）
   await store.set({ worker: 'multimodal' });
-  assert.deepEqual(store.get(), { worker: 'multimodal' }, '整表覆盖：reviewer 键被移除');
+  assert.deepEqual(store.get(), { ...BUILTIN_PRESET_TASK_MAP, worker: 'multimodal' }, '整表覆盖：reviewer 键被移除，BUILTIN 恒在');
   assert.equal(DEFAULT_PRESET_TASK_MAP_PATH.endsWith('.dsh_rule_api_master_preset_task_map.json'), true, '默认路径常量');
 });
 
@@ -366,31 +368,89 @@ test('I13 DEFAULT_PRESET_TASK_MAP（用户 2026-12-01 裁决预填）: 13 键、
   assert.deepEqual(validatePresetTaskMap(DEFAULT_PRESET_TASK_MAP), { ok: true, errors: [] }, '默认映射自身过校验');
 });
 
-test('I14 createPresetTaskMapStore 预填语义: 文件不存在 → 默认映射拷贝且不落盘；文件存在有用户数据 → 不覆盖不合并；文件存在但 {} → {}；坏 JSON → 默认；set 整表覆盖后默认键不残留', async () => {
+test('I14 createPresetTaskMapStore 预填语义: 文件不存在 → BUILTIN∪默认映射拷贝且不落盘；文件存在有用户数据 → 用户值优先＋BUILTIN 补缺；文件存在但 {} → BUILTIN；坏 JSON → BUILTIN∪默认；set 整表覆盖后默认键不残留', async () => {
   const dir = tmpDir();
   const p = path.join(dir, 'ptm-default.json');
   const store = createPresetTaskMapStore({ statePath: p, fs: nodeFs });
   const got = store.get();
-  assert.deepEqual(got, DEFAULT_PRESET_TASK_MAP, '文件不存在 → 预填默认映射');
+  assert.deepEqual(got, { ...DEFAULT_PRESET_TASK_MAP, ...BUILTIN_PRESET_TASK_MAP }, '文件不存在 → BUILTIN∪预填默认映射');
   assert.notEqual(got, DEFAULT_PRESET_TASK_MAP, '返回的是拷贝');
   assert.equal(nodeFs.existsSync(p), false, '预填只是初始值，不落盘');
-  // 文件存在且有用户数据：只认用户数据
-  nodeFs.writeFileSync(p, JSON.stringify({ version: 1, presetTaskMap: { mine: 'logic' } }), 'utf8');
-  assert.deepEqual(createPresetTaskMapStore({ statePath: p, fs: nodeFs }).get(), { mine: 'logic' }, '文件存在 → 用户数据原样，不与默认值合并');
-  // 文件存在但空表：用户清空即空
+  // 文件存在且有用户数据：用户值优先，BUILTIN 补缺（缺省补齐语义）
+  nodeFs.writeFileSync(p, JSON.stringify({ version: 1, presetTaskMap: { mine: 'logic', 'expert-team': 'multimodal' } }), 'utf8');
+  assert.deepEqual(createPresetTaskMapStore({ statePath: p, fs: nodeFs }).get(), { ...BUILTIN_PRESET_TASK_MAP, mine: 'logic', 'expert-team': 'multimodal' }, '用户值优先（expert-team 覆盖 BUILTIN 的 logic→multimodal）；缺失键由 BUILTIN 补');
+  // 文件存在但空表：BUILTIN 仍在（运行时兜底）；DEFAULT 不再注入（文件存在只认用户数据）
   nodeFs.writeFileSync(p, JSON.stringify({ version: 1, presetTaskMap: {} }), 'utf8');
-  assert.deepEqual(createPresetTaskMapStore({ statePath: p, fs: nodeFs }).get(), {}, '文件存在但 {} → {}');
+  assert.deepEqual(createPresetTaskMapStore({ statePath: p, fs: nodeFs }).get(), BUILTIN_PRESET_TASK_MAP, '文件存在但 {} → 仅 BUILTIN 兜底');
   // 坏 JSON：视同不存在
   nodeFs.writeFileSync(p, '{ not json', 'utf8');
-  assert.deepEqual(createPresetTaskMapStore({ statePath: p, fs: nodeFs }).get(), DEFAULT_PRESET_TASK_MAP, '坏 JSON → 默认');
-  // set 整表覆盖：默认键不残留
+  assert.deepEqual(createPresetTaskMapStore({ statePath: p, fs: nodeFs }).get(), { ...DEFAULT_PRESET_TASK_MAP, ...BUILTIN_PRESET_TASK_MAP }, '坏 JSON → BUILTIN∪默认');
+  // set 整表覆盖：默认键不残留、BUILTIN 同值键不落盘但读时补回
   const store3 = createPresetTaskMapStore({ statePath: path.join(dir, 'ptm-3.json'), fs: nodeFs });
   assert.equal((await store3.set({ only: 'normal' })).ok, true);
-  assert.deepEqual(store3.get(), { only: 'normal' }, 'set 整表覆盖：默认键不残留');
-  assert.deepEqual(JSON.parse(nodeFs.readFileSync(path.join(dir, 'ptm-3.json'), 'utf8')).presetTaskMap, { only: 'normal' }, '落盘亦无默认键');
-  // load() 口径一致
+  assert.deepEqual(store3.get(), { ...BUILTIN_PRESET_TASK_MAP, only: 'normal' }, 'set 整表覆盖：默认键不残留，BUILTIN 补缺');
+  assert.deepEqual(JSON.parse(nodeFs.readFileSync(path.join(dir, 'ptm-3.json'), 'utf8')).presetTaskMap, { only: 'normal' }, '落盘亦无默认键/BUILTIN 键');
+  // load() 口径一致（返回原始数据：文件不存在 → 默认映射，不含 BUILTIN 合并）
   const store4 = createPresetTaskMapStore({ statePath: path.join(dir, 'ptm-4.json'), fs: nodeFs });
-  assert.deepEqual(store4.load(), DEFAULT_PRESET_TASK_MAP, 'load() 文件不存在 → 默认');
+  assert.deepEqual(store4.load(), DEFAULT_PRESET_TASK_MAP, 'load() 文件不存在 → 默认（原始数据，合并只在 get()）');
+});
+
+test('BUILTIN_PRESET_TASK_MAP（2026-12-03「agent 类型内置」缺省补齐）: 14 键、值全在 TASK_KINDS、冻结；逻辑型 6 键归 logic、其余归 normal；expert-team-ui/standard 显式 normal', () => {
+  assert.deepEqual(Object.keys(BUILTIN_PRESET_TASK_MAP), [
+    'expert-team', 'expert-team-reviewer', 'expert-team-architect', 'expert-team-qa',
+    'expert-team-pm', 'expert-team-researcher', 'expert-team-backend', 'expert-team-devops',
+    'expert-team-frontend', 'expert-team-dba', 'expert-team-sec', 'expert-team-docs',
+    'expert-team-ui', 'standard',
+  ], '键集与顺序');
+  for (const v of Object.values(BUILTIN_PRESET_TASK_MAP)) assert.ok(TASK_KINDS.includes(v), `值 ${v} 在 TASK_KINDS 内`);
+  assert.equal(Object.isFrozen(BUILTIN_PRESET_TASK_MAP), true, '冻结');
+  assert.deepEqual(validatePresetTaskMap(BUILTIN_PRESET_TASK_MAP), { ok: true, errors: [] }, '内置映射自身过校验');
+  assert.deepEqual(BUILTIN_PRESET_TASK_MAP, {
+    'expert-team': 'logic',
+    'expert-team-reviewer': 'logic',
+    'expert-team-architect': 'logic',
+    'expert-team-qa': 'logic',
+    'expert-team-pm': 'logic',
+    'expert-team-researcher': 'logic',
+    'expert-team-backend': 'normal',
+    'expert-team-devops': 'normal',
+    'expert-team-frontend': 'normal',
+    'expert-team-dba': 'normal',
+    'expert-team-sec': 'normal',
+    'expert-team-docs': 'normal',
+    'expert-team-ui': 'normal',
+    'standard': 'normal',
+  }, '逐键映射（任务书 2026-12-03 二原文）');
+});
+
+test('BUILTIN 写盘语义（2026-12-03「写盘不落 BUILTIN 键；用户改值则落盘显式覆盖」）: set 传全量合并映射 → 同值 BUILTIN 键不落盘、文件干净；用户对 BUILTIN 键改值 → 照常落盘且读时用户值优先', async () => {
+  const dir = tmpDir();
+  const p = path.join(dir, 'ptm-builtin.json');
+  const store = createPresetTaskMapStore({ statePath: p, fs: nodeFs });
+  // 面板全量回写：BUILTIN（全同值）＋用户键 → 盘上只留用户键与显式覆盖
+  const r = await store.set({
+    ...BUILTIN_PRESET_TASK_MAP,
+    'expert-team-ui': 'multimodal', // 用户面板把 expert-team-ui 改为 multimodal（显式覆盖）
+    custom: 'logic',
+  });
+  assert.equal(r.ok, true);
+  const onDisk = JSON.parse(nodeFs.readFileSync(p, 'utf8'));
+  assert.deepEqual(onDisk.presetTaskMap, { 'expert-team-ui': 'multimodal', custom: 'logic' }, '盘上不含 BUILTIN 同值键（expert-team-ui 默认 normal 不落盘），显式覆盖 multimodal 与自定义键落盘');
+  // 读侧：BUILTIN 补缺＋用户显式覆盖优先
+  const got = store.get();
+  assert.equal(got['expert-team'], 'logic', '未覆盖的 BUILTIN 键由运行时补回');
+  assert.equal(got['expert-team-ui'], 'multimodal', '用户显式覆盖优先于 BUILTIN 初值');
+  assert.equal(got.custom, 'logic');
+  // 回载后语义稳定（无漂移）
+  const store2 = createPresetTaskMapStore({ statePath: p, fs: nodeFs });
+  assert.equal(store2.get()['expert-team-ui'], 'multimodal', '回载后显式覆盖仍在');
+  assert.equal(store2.get()['standard'], 'normal', '回载后 BUILTIN 补缺仍在');
+  // 只写 BUILTIN 同值 → 盘上为空映射（仍有 BUILTIN 兜底）
+  const p2 = path.join(dir, 'ptm-builtin2.json');
+  const store3 = createPresetTaskMapStore({ statePath: p2, fs: nodeFs });
+  assert.equal((await store3.set({ ...BUILTIN_PRESET_TASK_MAP })).ok, true);
+  assert.deepEqual(JSON.parse(nodeFs.readFileSync(p2, 'utf8')).presetTaskMap, {}, '纯 BUILTIN 全量回写 → 盘上为空（运行时兜底已有）');
+  assert.deepEqual(store3.get(), BUILTIN_PRESET_TASK_MAP, '盘空 → get() 仍返回 BUILTIN 全套');
 });
 
 test('isSwitchActive 跨零点时段：22:00-08:00 → 23:00 与 03:00 在窗内，12:00 在窗外', () => {

@@ -290,6 +290,54 @@ test('providers.list：llm 缺席 → 空数组（不抛错）；getService 抛�
   assert.deepEqual(second.json.data, []);
 });
 
+test('providers.list：合并源 B——subagentModelSelection.current().allowedModels 并入 models（源 A 没有的才加、重复跳过）；策略 enabled=false 也并入（全集语义）；provider 不在返回集则无行可并', async () => {
+  const llm = {
+    listProviders: () => [{ id: 'deepseek-official', name: 'DeepSeek' }],
+    listModels: async () => [{ id: 'deepseek-chat' }],
+  };
+  const credentials = { describe: async () => ({ configured: true }) };
+  const subSelect = {
+    current: () => ({
+      enabled: false, // 策略关闭也并入：B 是「系统里注册过的模型」全集
+      allowedModels: [
+        { provider: 'deepseek-official', model: 'deepseek-reasoner' }, // 源 A 没有 → 并入
+        { provider: 'deepseek-official', model: 'deepseek-chat' },     // 源 A 已有 → 跳过
+        { provider: 'deepseek-account', model: 'some-account-model' }, // provider 不在返回集 → 无行可并
+      ],
+    }),
+  };
+  const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: (n) => (n === 'llm' ? llm : n === 'credentials' ? credentials : n === 'subagentModelSelection' ? subSelect : undefined) });
+  const { status, json } = await call(handler, { method: 'providers.list', params: {} });
+  assert.equal(status, 200);
+  assert.deepEqual(json.data, [{ id: 'deepseek-official', name: 'DeepSeek', active: true, available: true, configurable: false, models: [{ id: 'deepseek-chat', name: 'deepseek-chat' }, { id: 'deepseek-reasoner', name: 'deepseek-reasoner' }] }], '源 A 模型在前、源 B 新模型并入尾部；重复跳过；enabled=false 仍并入；仅 B 出现的 provider 无行可并');
+});
+
+test('providers.list：源 B 不可达（getService 无 subagentModelSelection/settings）→ 只有源 A，不抛', async () => {
+  const llm = {
+    listProviders: () => [{ id: 'deepseek-official', name: 'DeepSeek' }],
+    listModels: async () => [{ id: 'deepseek-chat' }],
+  };
+  const credentials = { describe: async () => ({ configured: true }) };
+  const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: (n) => (n === 'llm' ? llm : n === 'credentials' ? credentials : undefined) });
+  const { status, json } = await call(handler, { method: 'providers.list', params: {} });
+  assert.equal(status, 200);
+  assert.deepEqual(json.data, [{ id: 'deepseek-official', name: 'DeepSeek', active: true, available: true, configurable: false, models: [{ id: 'deepseek-chat', name: 'deepseek-chat' }] }], '源 B 缺席 → 仅源 A，models 不变');
+});
+
+test('providers.list：源 B 回落 settings.describe（subagentModelSelection.current 抛错/可用性路径 b）——同一 volatile 配置经宿主 settings 命名空间读出', async () => {
+  const llm = {
+    listProviders: () => [{ id: 'deepseek-official', name: 'DeepSeek' }],
+    listModels: async () => [],
+  };
+  const credentials = { describe: async () => ({ configured: true }) };
+  const subSelect = { current: () => { throw new Error('enabled with empty allowed (model-selection-settings.js:112)'); } };
+  const settings = { describe: () => [{ ns: SUBAGENT_MODEL_SELECTION_NS, value: { enabled: true, allowedModels: [{ provider: 'deepseek-official', model: 'from-settings' }] }, revision: 3 }] };
+  const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: (n) => (n === 'llm' ? llm : n === 'credentials' ? credentials : n === 'subagentModelSelection' ? subSelect : n === 'settings' ? settings : undefined) });
+  const { status, json } = await call(handler, { method: 'providers.list', params: {} });
+  assert.equal(status, 200);
+  assert.deepEqual(json.data, [{ id: 'deepseek-official', name: 'DeepSeek', active: true, available: true, configurable: false, models: [{ id: 'from-settings', name: 'from-settings' }] }], 'current() 抛错 → settings.describe 兜底取同 ns 配置');
+});
+
 test('collectProviders：凭据过滤、includeUnavailable、异常 fail-closed（直调口径同端点）', async () => {
   const llm = { listProviders: () => [{ id: 'deepseek-official', name: 'DeepSeek' }], listConfigurableProviders: () => { throw new Error('boom'); } };
   const credentials = { describe: async () => ({ configured: true }) };
