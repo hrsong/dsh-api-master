@@ -820,6 +820,99 @@ test('系统库删模型 → 磁盘池死条目自动清洗（用户 2026-12-03 
   resetConfigSignalForTest();
 });
 
+test('池读 yml（用户 2026-12-03 裁决）：providers.list 的模型目录以 cordis.patch.yml 的 providers.<id>.models 为准；yml 删了的模型即使宿主 listModels 仍返回也不收录；yml 无该 provider 段才回落宿主', async () => {
+  resetConfigSignalForTest();
+  const dir = tmpDir();
+  const yml = path.join(dir, 'cordis.patch.yml');
+  const writeYml = (zaiModels) => nodeFs.writeFileSync(yml, [
+    '- id: agent-default-model',
+    '  name: "@deepseek-ai/dsh-agent-default-model"',
+    '- id: llm-pi-ai',
+    '  name: "@deepseek-ai/dsh-llm-pi-ai"',
+    '  config:',
+    '    providers:',
+    '      zai-coding-cn:',
+    '        models:',
+    ...zaiModels.flatMap((m) => [`          - id: ${m.id}`, `            name: ${m.name}`, '            contextWindow: 1000000']),
+    '        apiKeyEnv: ZAI_CODING_CN_API_KEY',
+    '      ustc:',
+    '        apiKeyEnv: USTC_API_KEY',
+    '        api: openai-completions',
+    '        baseURL: https://api.llm.ustc.edu.cn/',
+    '        models:',
+    '          - id: deepseek-v4-flash',
+    '            name: deepseek-v4-flash',
+    '      newprov:',
+    '        apiKeyEnv: NEWPROV_API_KEY',
+    '- id: subagent',
+    '  name: "@deepseek-ai/dsh-subagent"',
+    '  config:',
+    '    providers:',           // 另一条目的 providers 块——不得被误读
+    '      fake:',
+    '        models:',
+    '          - id: should-not-appear',
+    '    maxDepth: 3',
+  ].join('\n'), 'utf8');
+  // 宿主 listModels 故意「多说」：zai 返回 3 个（含 yml 已删的 glm-5.3-flash），newprov 返回 1 个（yml 无 models 段）
+  const hostCatalog = {
+    'zai-coding-cn': ['glm-5.4', 'glm-5.3-flash', 'glm-4.6v'],
+    'ustc': ['deepseek-v4-flash', 'ghost-model'],
+    'newprov': ['host-only-model'],
+  };
+  const llm = {
+    listProviders: () => Object.keys(hostCatalog).map((id) => ({ id, name: id })),
+    listModels: async (pid) => (hostCatalog[pid] || []).map((id) => ({ provider: pid, id, name: id.toUpperCase() })),
+    listConfigurableProviders: () => [],
+  };
+  const getService = (n) => (n === 'llm' ? llm : n === 'credentials' ? { describe: async () => ({ configured: true }) } : undefined);
+  writeYml([{ id: 'glm-5.4', name: 'GLM-5.4' }]); // 用户在齿轮删了 glm-5.3-flash 与 glm-4.6v → yml 只剩 glm-5.4
+  const { handler } = makeHandler({ statePath: path.join(dir, 'pools.json'), profileYmlPath: yml, getService, credentialRefs: { 'zai-coding-cn': { kind: 'api-key', ref: 'ZAI' }, ustc: { kind: 'api-key', ref: 'U' }, newprov: { kind: 'api-key', ref: 'N' } } });
+  const r = await call(handler, { method: 'providers.list', params: {} });
+  const byId = Object.fromEntries(r.json.data.map((p) => [p.id, p]));
+  assert.deepEqual(byId['zai-coding-cn'].models.map((m) => m.id), ['glm-5.4'], 'zai：只收录 yml 的 glm-5.4——宿主多说的 glm-5.3-flash/glm-4.6v 不收录（用户删了就是删了）');
+  assert.equal(byId['zai-coding-cn'].models[0].name, 'GLM-5.4', 'name 取 yml 的 name');
+  assert.deepEqual(byId.ustc.models.map((m) => m.id), ['deepseek-v4-flash'], 'ustc：yml 为准，宿主的 ghost-model 不收录');
+  assert.deepEqual(byId.newprov.models.map((m) => m.id), ['host-only-model'], 'newprov：yml 无 models 段 → 回落宿主目录');
+  // 用户再加一个模型进 yml → 下次拉取即出现
+  writeYml([{ id: 'glm-5.4', name: 'GLM-5.4' }, { id: 'glm-5.3', name: 'GLM-5.3' }]);
+  const r2 = await call(handler, { method: 'providers.list', params: {} });
+  assert.deepEqual(r2.json.data.find((p) => p.id === 'zai-coding-cn').models.map((m) => m.id), ['glm-5.4', 'glm-5.3'], 'yml 加模型 → 即时收录（读的是状态）');
+  // 另一条目的 providers 块不被误读
+  assert.equal(r.json.data.some((p) => p.id === 'fake'), false, '非 llm-pi-ai 条目的 providers 不读');
+  resetConfigSignalForTest();
+});
+
+test('readProviderModelsFromYml：对生产形态 yml 解析 5 家 provider 的 models（含 name）；文件不可读 → 空 Map', async () => {
+  const { readProviderModelsFromYml } = await import('../lib/index.js');
+  const dir = tmpDir();
+  const yml = path.join(dir, 'cordis.patch.yml');
+  nodeFs.writeFileSync(yml, [
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      zai-coding-cn:',
+    '        models:',
+    '          - id: glm-5.3-flash',
+    '            name: GLM-5.3-Flash',
+    '            input:',
+    '              - text',
+    '          - id: glm-5.4',
+    '            name: GLM-5.4',
+    '        apiKeyEnv: ZAI_CODING_CN_API_KEY',
+    '      ustc:',
+    '        apiKeyEnv: USTC_API_KEY',
+    '        models:',
+    '          - id: deepseek-v4-flash',
+    '      nomodels:',
+    '        apiKeyEnv: X',
+  ].join('\n'), 'utf8');
+  const r = readProviderModelsFromYml(yml);
+  assert.deepEqual(r.get('zai-coding-cn'), [{ id: 'glm-5.3-flash', name: 'GLM-5.3-Flash' }, { id: 'glm-5.4', name: 'GLM-5.4' }], 'input 子块不干扰、apiKeyEnv 后置不截断');
+  assert.deepEqual(r.get('ustc'), [{ id: 'deepseek-v4-flash', name: 'deepseek-v4-flash' }], 'name 缺省取 id');
+  assert.deepEqual(r.get('nomodels'), [], '无 models 段 → 空数组（调用方据此回落宿主）');
+  assert.equal(readProviderModelsFromYml(path.join(dir, 'nope.yml')).size, 0, '文件不可读 → 空 Map');
+});
+
 test('apply：订阅宿主 llm/adapters-updated → 触发即 bumpConfig(adapters-updated)；dispose 反注册（再触发不 bump）；ctx.on 缺席静默跳过不抛', () => {
   resetConfigSignalForTest();
   const listeners = new Map();
