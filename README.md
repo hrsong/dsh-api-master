@@ -42,7 +42,7 @@ DSH 宿主侧插件：面板管理「全局三类任务池 ＋ API 总开关 ＋
 
 | 文件 | 职责 |
 | --- | --- |
-| `lib/index.js` | 服务端入口：HTTP 端点 `POST /api/api-master/api`（12 方法）、config 归一 `normalizeConfig`（:186）、杀开关 `createKillswitch`（:152）、providers 凭据探测 `collectProviders`（:235）、`apply` 装配三 store＋钩子＋路由（:601） |
+| `lib/index.js` | 服务端入口：HTTP 端点 `POST /api/api-master/api`（14 方法）、config 归一 `normalizeConfig`（:186）、杀开关 `createKillswitch`（:152）、providers 凭据探测 `collectProviders`（:235）、`apply` 装配三 store＋钩子＋路由（:601） |
 | `lib/client.js` | 浏览器端面板：六选项卡弹层＋对话池面板＋槽位注册；判定与匹配函数与服务端同口径镜像（面板不能 import 服务端模块） |
 | `lib/pool.mjs` | 会话池存储层：schema 校验 `validatePool`（:51）、继承 `resolveEffectiveApis`（:97）、单文件分槽＋临时文件 rename 原子写＋内存 map；`pool.set/clear` 写成功即 `bumpConfig('sessionPool')`（:263/:280） |
 | `lib/model-pool.mjs` | 全局模型池存储层：apiSwitches（两层 apis）＋三任务池＋presetTaskMap；时段校验 `validateTimeSegment`/`validateTimeWindow`、判定 `isWithinWindow`（:97）/`switchTimeVerdict`、候选 `computeCandidates`（:510）；写入即 `bumpConfig`（:721/:833） |
@@ -53,8 +53,9 @@ DSH 宿主侧插件：面板管理「全局三类任务池 ＋ API 总开关 ＋
 
 ## 4. HTTP API（`POST /api/api-master/api`）
 
-body `{"method":"...","params":{...}}`；成功 200 `{"ok":true,"data":...}`；参数/schema 错 400；杀开关 403；handler 异常 500。
-方法清单（`lib/client.js:106-119` 与服务端一一对应）：
+body `{"method":"...","params":{...}}`；成功 200 `{"ok":true,"data":...}`；参数/schema 错 400；handler 异常 500。
+杀开关停用态**不** 403（2026-12-03 用户定调：停用只停钩子干预，管理面照常）。
+方法清单（`lib/client.js:106-121` 与服务端一一对应）：
 
 | method | 说明 |
 | --- | --- |
@@ -63,6 +64,7 @@ body `{"method":"...","params":{...}}`；成功 200 `{"ok":true,"data":...}`；�
 | `modelPool.get` / `modelPool.set` | 全局模型池（apiSwitches＋三池；schema 校验失败 400 不落盘） |
 | `allowedModels.get` / `allowedModels.set` | 宿主 subagent-model-selection-settings 真源读取/写回（写回不可用 200 如实降级，不伪装） |
 | `presetTaskMap.get` / `presetTaskMap.set` / `presets.list` | agent 类型映射表读/整表覆盖写/宿主 agentPreset 候选 |
+| `killswitch.get` / `killswitch.set` | 杀开关状态读（`{disabled, markerPath}`，实时 stat）/标志文件写删（`{disabled:boolean}`，true 建 false 删；面板「停用插件」开关用，2026-12-03） |
 
 旧字段 `window`（可用时段单串）只读兼容一版：读到取补集转禁用段，写回只用 `disabledWindows`
 （`lib/model-pool.mjs:16-21`）。`pool` 槽位 schema 与旧版 provider 级兼容口径见 `lib/pool.mjs:14-21`。
@@ -88,8 +90,12 @@ WARN 提示手动迁移（`hook-core.mjs:430-437`，迁移记录见 docs/DEPLOYM
 ## 6. 杀开关（紧急停用）
 
 - 环境变量 `API_MASTER_DISABLE=1`，或标志文件存在（`disableMarkerPath`，生产部署配
-  `~/.dsh/data/plugins/api-master/api-master.disabled`）→ HTTP 端点全方法 403、钩子入口直通原生流，零副作用
-  （`lib/index.js:146-165`；钩子入口判定 `lib/adapter/hook-core.mjs:2154-2173`）。恢复＝清变量＋删标志文件，无需重启。
+  `~/.dsh/data/plugins/api-master/api-master.disabled`）→ **钩子入口直通原生流零副作用**
+  （`lib/index.js:146-165`；钩子入口判定 `lib/adapter/hook-core.mjs:2244-2261`）。恢复＝清变量＋删标志文件，无需重启
+  （钩子每请求现读 statSync，切换即时生效）。
+- **端点与管理面在停用态照常工作**（2026-12-03 用户定调「插件 disable 不应该影响 UI 显示」）：
+  数据方法不再 403；面板标题栏「停用插件」开关走 `killswitch.get/set` 读写标志文件，
+  停用时面板顶部红字横幅提示「配置暂不生效」，控件不禁用。env 停用无法经 UI 解除（get 如实反映）。
 - 旧名兼容（钩子入口有实现）：env `LLM_PRE_SEND_DISABLE=1`、旧标志 `~/.dsh_llm_pre_send_disable`，命中打 WARN 同样停用
   （`hook-core.mjs:2161-2173`）。
 - 钩子总闸（第二道）：外部插件 `@local/dsh-hooks-killswitch` 服务 `hooksKillswitch.isDisabled('api-master')`，

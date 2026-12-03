@@ -175,7 +175,7 @@ test('factory 产出 apply 与可复用的导出面；inject=["slots"]（super-m
   assert.equal(typeof api.addPresetMapping, 'function', 'Preset 映射纯函数导出');
   assert.equal(typeof api.buildPresetTaskMapPayload, 'function');
   assert.equal(api.API_PATH, '/api/api-master/api');
-  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'pool.list', 'modelPool.get', 'modelPool.set', 'allowedModels.get', 'allowedModels.set', 'presetTaskMap.get', 'presetTaskMap.set', 'presets.list']);
+  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'pool.list', 'modelPool.get', 'modelPool.set', 'allowedModels.get', 'allowedModels.set', 'presetTaskMap.get', 'presetTaskMap.set', 'presets.list', 'killswitch.get', 'killswitch.set']);
 });
 
 /* ---------- ② 三槽注册＋激活标记 ---------- */
@@ -1105,6 +1105,7 @@ function modelDialogCells() {
     sessionPools: 26, previewSessionId: 27, previewSeat: 28,
     sliderDrag: 29, grabbed: 30, boundDrafts: 31,
     expandedOverrides: 32, // 总开关 provider 块折叠覆盖（用户手动展开/折叠偏好，2026-12-02 追加裁决）
+    killDisabled: 33, killBusy: 34, // 停用插件开关镜像＋set 在途（2026-12-03 追加，尾部保索引）
   };
 }
 function renderModelDialog(harness, { open = true } = {}) {
@@ -1720,6 +1721,7 @@ test('模型池面板：打开时并行拉 modelPool.get＋allowedModels.get＋p
   const effects = activeEffects(harness);
   assert.ok(effects.length >= 3, 'useLife＋订阅＋拉取 effect');
   const fetchBox = makeFetch({
+    'killswitch.get': { disabled: false, markerPath: 'C:/x/api-master.disabled' },
     'modelPool.get': { apiSwitches: [{ provider: 'p1', enabled: true, window: null }], pools: { logic: [], normal: [], multimodal: [] } },
     'allowedModels.get': { source: 'settings', enabled: true, allowedModels: [{ provider: 'pA', model: 'mA' }], revision: 3, writable: true },
     'providers.list': [{ id: 'p1', name: 'P One' }, { id: 'pA', name: 'PA' }],
@@ -1735,13 +1737,120 @@ test('模型池面板：打开时并行拉 modelPool.get＋allowedModels.get＋p
     globalThis.fetch = originalFetch;
   }
   const index = modelDialogCells();
-  assert.deepEqual(fetchBox.calls.map((c) => c.method), ['modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list', 'pool.list'], '打开拉六法（含生效预览用的 pool.list）');
-  assert.deepEqual(fetchBox.calls[3].params, {}, 'presetTaskMap.get 无参数');
+  assert.deepEqual(fetchBox.calls.map((c) => c.method), ['killswitch.get', 'modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list', 'pool.list'], '打开拉七法（含停用插件开关状态 killswitch.get）');
+  assert.deepEqual(fetchBox.calls[4].params, {}, 'presetTaskMap.get 无参数');
   assert.deepEqual(harness.cells[index.pools].value.normal, [{ provider: 'pA', model: 'mA', enabled: true }], 'allowedModels 覆盖普通池（expandPoolList 展开：缺省勾选）');
   assert.equal(harness.cells[index.apiSwitches].value[0].enabled, true);
   assert.equal(harness.cells[index.allowedRevision].value, 3, '保留宿主 revision 供写回 expectedRevision');
   assert.equal(harness.cells[index.presetLoaded].value, true, 'presetTaskMap.get 成功 → presetLoaded');
-  assert.equal(fetchBox.calls[0].init.body, '{"method":"modelPool.get","params":{}}');
+  assert.equal(harness.cells[index.killDisabled].value, false, 'killswitch.get disabled:false → 开关镜像未停用');
+  assert.equal(fetchBox.calls[1].init.body, '{"method":"modelPool.get","params":{}}');
+});
+
+test('模型池面板：打开拉 killswitch.get disabled:true → 停用镜像置位（横幅＋开关勾选；控件照常不禁用）', async () => {
+  const harness = createHookHarness();
+  renderModelDialog(harness, { open: true });
+  const effects = activeEffects(harness);
+  const fetchBox = makeFetch({
+    'killswitch.get': { disabled: true, markerPath: 'C:/x/api-master.disabled' },
+    'modelPool.get': { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } },
+    'allowedModels.get': { source: 'none', enabled: false, allowedModels: [] },
+    'providers.list': [],
+    'presetTaskMap.get': { map: {}, taskKinds: ['logic', 'normal', 'multimodal'] },
+    'presets.list': { source: 'unavailable', presets: [] },
+    'pool.list': [],
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetchBox.fetchImpl;
+  try {
+    effects.forEach((fn, i) => { if (i !== 0) { try { fn(); } catch {} } });
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const index = modelDialogCells();
+  assert.equal(harness.cells[index.killDisabled].value, true, 'killswitch.get disabled:true → 镜像置位');
+  const tree = renderModelDialog(harness);
+  const banner = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'killswitch-banner');
+  assert.ok(banner, '停用态显示横幅');
+  assert.match(texts(banner).join(''), /插件已停用/, '横幅文案');
+  assert.equal(banner.p.role, 'alert');
+  const checkbox = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'killswitch-checkbox');
+  assert.ok(checkbox, '标题栏停用开关存在');
+  assert.equal(checkbox.p.checked, true, '开关勾选＝停用态');
+  const saveButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存');
+  assert.equal(saveButton.p.disabled, false, '停用态控件不禁用（2026-12-03 定调：管理面照常）');
+});
+
+test('停用插件开关：标题栏渲染（正常态未勾、无横幅）；切换发 killswitch.set 并即时镜像＋横幅＋toast；再切回恢复', async () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.open] = { value: true };
+  const tree = renderModelDialog(harness);
+  const toggle = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'killswitch-toggle');
+  assert.ok(toggle, '标题栏停用开关存在');
+  let checkbox = findNode(toggle, (n) => n.p?.['data-dsh-model-pool'] === 'killswitch-checkbox');
+  assert.equal(checkbox.p.checked, false, '正常态未勾');
+  assert.equal(typeof checkbox.p.onChange, 'function');
+  assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'killswitch-banner'), undefined, '正常态无横幅');
+  assert.equal(texts(toggle).join(''), '停用插件', '开关文案');
+
+  // 切换 → killswitch.set {disabled:true} → 镜像置位＋横幅＋toast（即时生效：标志文件由服务端写）
+  const box = makeFetch({ 'killswitch.set': { disabled: true } });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = box.fetchImpl;
+  try {
+    checkbox.p.onChange();
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.deepEqual(box.calls.map((c) => c.method), ['killswitch.set'], '切换发 killswitch.set');
+  assert.deepEqual(box.calls[0].params, { disabled: true }, 'set 参数＝{disabled:true}');
+  assert.equal(harness.cells[index.killDisabled].value, true, 'set 成功 → 镜像置位');
+  assert.equal(harness.cells[index.killBusy].value, false, '请求完成后 killBusy 复位');
+  const treeOn = renderModelDialog(harness);
+  const banner = findNode(treeOn, (n) => n.p?.['data-dsh-model-pool'] === 'killswitch-banner');
+  assert.ok(banner, '停用后显示横幅');
+  assert.match(texts(banner).join(''), /插件已停用/, '横幅文案');
+  checkbox = findNode(treeOn, (n) => n.p?.['data-dsh-model-pool'] === 'killswitch-checkbox');
+  assert.equal(checkbox.p.checked, true, '开关勾选＝停用态');
+  assert.match(texts(findNode(treeOn, (n) => n.p?.['data-dsh-model-pool'] === 'toast')).join(''), /插件已停用/, 'toast 提示停用');
+
+  // 再切回 → killswitch.set {disabled:false} → 镜像复位＋横幅消失＋恢复 toast
+  const box2 = makeFetch({ 'killswitch.set': { disabled: false } });
+  globalThis.fetch = box2.fetchImpl;
+  try {
+    checkbox.p.onChange();
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.deepEqual(box2.calls.map((c) => c.method), ['killswitch.set']);
+  assert.deepEqual(box2.calls[0].params, { disabled: false });
+  assert.equal(harness.cells[index.killDisabled].value, false, '恢复 → 镜像复位');
+  const treeOff = renderModelDialog(harness);
+  assert.equal(findNode(treeOff, (n) => n.p?.['data-dsh-model-pool'] === 'killswitch-banner'), undefined, '恢复后横幅消失');
+  assert.match(texts(findNode(treeOff, (n) => n.p?.['data-dsh-model-pool'] === 'toast')).join(''), /插件已恢复/, 'toast 提示恢复');
+});
+
+test('停用插件开关：killswitch.set 失败 → 不动镜像，error 行如实提示', async () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.open] = { value: true };
+  const tree = renderModelDialog(harness);
+  const checkbox = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'killswitch-checkbox');
+  const failing = async () => ({ json: async () => ({ ok: false, error: 'failed to write disable marker: EACCES' }) });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = failing;
+  try {
+    checkbox.p.onChange();
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(harness.cells[index.killDisabled].value, false, '失败 → 镜像不动');
+  assert.match(String(harness.cells[index.error].value), /停用开关切换失败/, 'error 行如实提示');
 });
 
 test('模型池面板：保存 → 并行 modelPool.set（全量）＋ allowedModels.set（普通池导出写回）；写回降级时 toast 如实提示', async () => {
@@ -1941,6 +2050,7 @@ test('Preset 映射节：打开弹层拉 presetTaskMap.get＋presets.list 回填
   const harness = createHookHarness();
   renderModelDialog(harness, { open: true });
   const box = makeFetchRaw({
+    'killswitch.get': { ok: true, data: { disabled: false, markerPath: 'C:/x/api-master.disabled' } },
     'modelPool.get': { ok: true, data: { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } } },
     'allowedModels.get': { ok: true, data: { source: 'none', enabled: false, allowedModels: [] } },
     'providers.list': { ok: true, data: [] },
@@ -1949,7 +2059,7 @@ test('Preset 映射节：打开弹层拉 presetTaskMap.get＋presets.list 回填
     'pool.list': { ok: true, data: [] },
   });
   await runEffects(harness, box);
-  assert.deepEqual(box.calls.map((c) => c.method), ['modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list', 'pool.list'], '打开拉六法');
+  assert.deepEqual(box.calls.map((c) => c.method), ['killswitch.get', 'modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list', 'pool.list'], '打开拉七法（含 killswitch.get）');
   const index = modelDialogCells();
   assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic', writer: 'logic' }, '回填并归一（键 trim；非法值/空键剔除）');
   assert.equal(harness.cells[index.presetLoaded].value, true);

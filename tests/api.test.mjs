@@ -2,7 +2,8 @@
  * tests/api.test.mjs — 服务端 HTTP handler 单测（node 直跑，不启宿主）
  *
  * 覆盖（任务书 §7）：API 分发（未知 method 400、缺参 400、四方法正路）、服务端杀开关
- * （env API_MASTER_DISABLE=1 或标志文件 → 全方法 403 零副作用）。
+ * （killswitch.get/set 状态读写；2026-12-03 用户定调：停用只停钩子路由干预，端点数据方法照常 200
+ * 可读写，不再 403；钩子直通由 hook-core 侧既有用例覆盖）。
  * handler 直调（Request 构造），全部用临时目录，不触真实 ~。
  */
 import assert from 'node:assert/strict';
@@ -372,34 +373,68 @@ test('handler 内部异常 → 500 且不外抛（store.set 抛错形态）', as
 
 /* ---------- ③ 杀开关 ---------- */
 
-test('杀开关 env API_MASTER_DISABLE=1 → 全部方法 403 零副作用（不建存储文件）', async () => {
+test('杀开关 env API_MASTER_DISABLE=1 → 数据方法照常 200（2026-12-03 定调：停用只停钩子，端点不停）；killswitch.get 如实报 disabled', async () => {
   const dir = tmpDir();
   const statePath = path.join(dir, 'pools.json');
   const { handler } = makeHandler({ env: { API_MASTER_DISABLE: '1' }, statePath });
-  for (const method of ['pool.get', 'pool.set', 'providers.list', 'pool.clear']) {
-    const params = method === 'pool.set' ? { sessionId: 's1', pool: samplePool() } : { sessionId: 's1' };
-    const { status, json } = await call(handler, { method, params });
-    assert.equal(status, 403, `${method} 应 403`);
-    assert.equal(json.ok, false);
-    assert.match(json.error, /disabled/);
-  }
-  assert.equal(nodeFs.existsSync(statePath), false, '零副作用：无写盘');
+  const get = await call(handler, { method: 'pool.get', params: { sessionId: 's1' } });
+  assert.equal(get.status, 200, 'env 停用态 pool.get 仍 200（不再 403）');
+  assert.equal(get.json.ok, true);
+  const ks = await call(handler, { method: 'killswitch.get' });
+  assert.equal(ks.status, 200);
+  assert.equal(ks.json.data.disabled, true, 'env 命中 → disabled:true');
   const { handler: normal } = makeHandler({ env: {}, statePath });
   const ok = await call(normal, { method: 'pool.get', params: { sessionId: 's1' } });
-  assert.equal(ok.status, 200, '对照：无杀开关时同端点 200');
+  assert.equal(ok.status, 200);
+  const ksOff = await call(normal, { method: 'killswitch.get' });
+  assert.equal(ksOff.json.data.disabled, false);
 });
 
-test('杀开关标志文件存在 → 403；删除后恢复 200（fail 面：env 优先）', async () => {
+test('杀开关标志文件存在 → killswitch.get 报 disabled:true；端点照常 200；删标志后恢复 false', async () => {
   const dir = tmpDir();
   const statePath = path.join(dir, 'pools.json');
   const marker = path.join(dir, 'disabled.marker');
   nodeFs.writeFileSync(marker, '', 'utf8');
   const { handler } = makeHandler({ statePath, markerPath: marker });
-  const blocked = await call(handler, { method: 'pool.get', params: { sessionId: 's1' } });
-  assert.equal(blocked.status, 403);
-  nodeFs.unlinkSync(marker);
+  const ks = await call(handler, { method: 'killswitch.get' });
+  assert.equal(ks.json.data.disabled, true);
+  assert.equal(ks.json.data.markerPath, marker, 'get 返回标志路径（前端展示/排障用）');
   const allowed = await call(handler, { method: 'pool.get', params: { sessionId: 's1' } });
-  assert.equal(allowed.status, 200);
+  assert.equal(allowed.status, 200, '停用态数据方法照常 200（管理面不受影响）');
+  nodeFs.unlinkSync(marker);
+  const off = await call(handler, { method: 'killswitch.get' });
+  assert.equal(off.json.data.disabled, false);
+});
+
+test('killswitch.set：true 建标志文件、false 删（幂等）；get 状态同步；非 boolean 400；fs 失败 400 带原因', async () => {
+  const dir = tmpDir();
+  const marker = path.join(dir, 'ks.marker');
+  const { handler } = makeHandler({ statePath: path.join(dir, 'pools.json'), markerPath: marker });
+  const bad = await call(handler, { method: 'killswitch.set', params: { disabled: 'yes' } });
+  assert.equal(bad.status, 400);
+  assert.match(bad.json.error, /requires \{ disabled: boolean \}/);
+  const disable = await call(handler, { method: 'killswitch.set', params: { disabled: true } });
+  assert.equal(disable.status, 200);
+  assert.deepEqual(disable.json.data, { disabled: true });
+  assert.equal(nodeFs.existsSync(marker), true, 'true → 建标志文件');
+  const ksOn = await call(handler, { method: 'killswitch.get' });
+  assert.equal(ksOn.json.data.disabled, true, 'set 后 get 状态同步');
+  // 幂等：再 set true 不抛
+  const again = await call(handler, { method: 'killswitch.set', params: { disabled: true } });
+  assert.equal(again.status, 200);
+  const restore = await call(handler, { method: 'killswitch.set', params: { disabled: false } });
+  assert.equal(restore.status, 200);
+  assert.deepEqual(restore.json.data, { disabled: false });
+  assert.equal(nodeFs.existsSync(marker), false, 'false → 删标志文件');
+  const ksOff = await call(handler, { method: 'killswitch.get' });
+  assert.equal(ksOff.json.data.disabled, false);
+  // fs 失败面：markerPath 指向目录（写必然失败）→ 400 带原因，不伪装成功
+  const dirMarker = path.join(tmpDir(), 'as-directory');
+  nodeFs.mkdirSync(dirMarker);
+  const { handler: broken } = makeHandler({ statePath: path.join(tmpDir(), 'p2.json'), markerPath: dirMarker });
+  const fail = await call(broken, { method: 'killswitch.set', params: { disabled: true } });
+  assert.equal(fail.status, 400);
+  assert.match(fail.json.error, /failed to write disable marker/);
 });
 
 test('createKillswitch：env 精确 ===1 触发，其它值不触发；默认标志路径形态', () => {
@@ -605,17 +640,20 @@ test('allowedModels.set：settings.update 拒绝（抛错）→ written:false �
   assert.equal(dup.status, 400);
 });
 
-test('杀开关覆盖新法：modelPool.get/set、allowedModels.get/set 全 403 零副作用', async () => {
+test('杀开关覆盖新法：modelPool.get/set、allowedModels.get/set 停用态照常 200 可读写（2026-12-03 定调）＋killswitch 状态如实', async () => {
   const dir = tmpDir();
   const modelPoolStatePath = path.join(dir, 'model-pool.json');
   const { handler } = makeHandler({ env: { API_MASTER_DISABLE: '1' }, statePath: path.join(dir, 'pools.json'), modelPoolStatePath });
-  for (const method of ['modelPool.get', 'modelPool.set', 'allowedModels.get', 'allowedModels.set']) {
-    const params = method === 'modelPool.set' ? modelPoolPayload() : method === 'allowedModels.set' ? { allowedModels: [{ provider: 'a', model: 'm' }] } : {};
-    const { status, json } = await call(handler, { method, params });
-    assert.equal(status, 403, `${method} 应 403`);
-    assert.match(json.error, /disabled/);
-  }
-  assert.equal(nodeFs.existsSync(modelPoolStatePath), false, '零副作用：无写盘');
+  const mpGet = await call(handler, { method: 'modelPool.get', params: {} });
+  assert.equal(mpGet.status, 200, 'modelPool.get 停用态 200');
+  const mpSet = await call(handler, { method: 'modelPool.set', params: modelPoolPayload() });
+  assert.equal(mpSet.status, 200, 'modelPool.set 停用态照常写');
+  const amGet = await call(handler, { method: 'allowedModels.get', params: {} });
+  assert.equal(amGet.status, 200, 'allowedModels.get 停用态 200');
+  const amSet = await call(handler, { method: 'allowedModels.set', params: { allowedModels: [{ provider: 'a', model: 'm' }] } });
+  assert.equal(amSet.status, 200, 'allowedModels.set 停用态照常写');
+  const ks = await call(handler, { method: 'killswitch.get' });
+  assert.equal(ks.json.data.disabled, true, '钩子停用态由 killswitch.get 如实反映（拦截由 hook-core 侧既有用例覆盖）');
 });
 
 test('normalizeConfig：modelPoolStatePath 默认与自定义归一；DEFAULT_MODEL_POOL_PATH 导出', () => {
