@@ -888,6 +888,42 @@ test('池读 yml（用户 2026-12-03 裁决）：providers.list 的模型目录�
   resetConfigSignalForTest();
 });
 
+test('会话池清洗（用户 2026-12-04「全局和会话两个池都没有跟随同步」）：齿轮删模型后，全部会话槽位三席位里该 provider::model 键清空；裸 provider 旧行保留；无死键不写', async () => {
+  resetConfigSignalForTest();
+  const statePath = path.join(tmpDir(), 'prune-session-pools.json');
+  const box = makeMutableLlm([{ id: 'zai', models: ['glm-5.4', 'glm-5.3-flash'] }, { id: 'ustc', models: ['v4'] }]);
+  const { handler } = makeHandler({ statePath, getService: box.getService });
+  // 两个会话槽位：S1 三席位都勾了将删的 zai::glm-5.3-flash ＋ 一个裸 provider 旧行；S2 只 team 席勾了它；S3 干净
+  const slot = (apis, useSystem = false) => ({ useSystem, configureTeam: false, configureTask: false, apis });
+  const row = (name, main, team, task) => ({ name, main, team, task });
+  await call(handler, { method: 'pool.set', params: { sessionId: 'sess-0001-prune', pool: slot([
+    row('zai · glm-5.3-flash', 'zai::glm-5.3-flash', 'zai::glm-5.3-flash', 'zai::glm-5.3-flash'),
+    row('zai · glm-5.4', 'zai::glm-5.4', '', 'zai::glm-5.4'),
+    row('ustc（旧版 provider 级）', 'ustc', 'ustc', ''),
+  ]) } });
+  await call(handler, { method: 'pool.set', params: { sessionId: 'sess-0002-prune', pool: slot([
+    row('zai · glm-5.3-flash', '', 'zai::glm-5.3-flash', ''),
+    row('ustc · v4', 'ustc::v4', 'ustc::v4', ''),
+  ]) } });
+  await call(handler, { method: 'pool.set', params: { sessionId: 'sess-0003-clean', pool: slot([row('ustc · v4', 'ustc::v4', '', '')]) } });
+  await call(handler, { method: 'providers.list', params: {} }); // 基线拉取（无死键，不写）
+  const s1Before = (await call(handler, { method: 'pool.get', params: { sessionId: 'sess-0001-prune' } })).json.data;
+  assert.equal(s1Before.apis[0].main, 'zai::glm-5.3-flash', '基线：死键尚在（系统库未变，不动）');
+  // 齿轮删掉 zai 的 glm-5.3-flash
+  box.llm.setModels('zai', ['glm-5.4']);
+  await call(handler, { method: 'providers.list', params: {} });
+  await new Promise((r) => setTimeout(r, 30)); // 会话池 set 是异步
+  const s1 = (await call(handler, { method: 'pool.get', params: { sessionId: 'sess-0001-prune' } })).json.data;
+  assert.deepEqual([s1.apis[0].main, s1.apis[0].team, s1.apis[0].task], ['', '', ''], 'S1：三席位的死键全部清空');
+  assert.deepEqual([s1.apis[1].main, s1.apis[1].task], ['zai::glm-5.4', 'zai::glm-5.4'], 'S1：存活键不动');
+  assert.deepEqual([s1.apis[2].main, s1.apis[2].team], ['ustc', 'ustc'], 'S1：裸 provider 旧行保留（provider 仍在目录）');
+  const s2 = (await call(handler, { method: 'pool.get', params: { sessionId: 'sess-0002-prune' } })).json.data;
+  assert.deepEqual([s2.apis[0].team, s2.apis[1].main], ['', 'ustc::v4'], 'S2：team 席死键清空、存活键不动');
+  const s3 = (await call(handler, { method: 'pool.get', params: { sessionId: 'sess-0003-clean' } })).json.data;
+  assert.deepEqual(s3.apis, [row('ustc · v4', 'ustc::v4', '', '')], 'S3：无死键槽位原样');
+  resetConfigSignalForTest();
+});
+
 test('readProviderModelsFromYml：对生产形态 yml 解析 5 家 provider 的 models（含 name）；文件不可读 → 空 Map', async () => {
   const { readProviderModelsFromYml } = await import('../lib/index.js');
   const dir = tmpDir();
