@@ -127,6 +127,7 @@ plugtest 行为级全链（隔离 home＋独立端口＋四要素证据档）与
 | [docs/DEPLOYMENT.md](<docs/DEPLOYMENT.md>) | 部署运维：冻结副本、D05 入口、杀开关、回滚、迁移、生产实例备忘 |
 | [docs/TESTING.md](<docs/TESTING.md>) | 测试指南：十套件基线、test:core 已知外观、test:isolated、plugtest 流程、报告模板 |
 | [docs/INCIDENTS.md](<docs/INCIDENTS.md>) | 事故与排查索引：现象/根因/修复 commit/详细报告路径 |
+| [docs/RESTART_BAN.md](<docs/RESTART_BAN.md>) | **重启禁令**（用户裁决 2026-12-04）：lead 永久不得重启任何宿主、不得派子代理重启、「批准一次」≠「批准一类」；含四次事故链 |
 
 **pre-send 并入（用户裁决 2026-11-30 A 方案；并入完成于本分支基点 `613d7d8` 之前，`lib/index.js:5-6` 头注）**：
 dsh-llm-pre-send 整体并入本插件，
