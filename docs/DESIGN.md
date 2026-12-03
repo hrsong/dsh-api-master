@@ -1,6 +1,6 @@
 # DESIGN — api-master 设计总纲
 
-> 本文档从在役代码反写（HEAD `a198721`），每节带函数名锚；裁决的逐字原话集中在 docs/DECISIONS.md。
+> 本文档从在役代码反写（HEAD `4ae0c67`），每节带函数名锚；裁决的逐字原话集中在 docs/DECISIONS.md。
 
 ## 1. 分层架构
 
@@ -111,3 +111,24 @@ agent-loop 走 request-error → image-offload 剔图打标 → retry → 图已
 标志文件，旧名 `LLM_PRE_SEND_DISABLE`/`~/.dsh_llm_pre_send_disable` 兼容一版（命中打 WARN）；③钩子总闸服务
 `hooksKillswitch.isDisabled('api-master')`（旧键 'llm-pre-send' 兼容，`plugin-shell.mjs:280-293`）。
 命中时端点全方法 403、钩子直通原生流，不读不写任何存储。
+
+## 12. 模型目录以 yml 为真相源（用户裁决 2026-12-03「池读 yml」）
+
+- **背景**：`providers.list` 早期以宿主 `llm.listModels`（pi-ai 适配器）为模型目录源。pi-ai 装目录自带显式
+  `models` 时本应完全替换（`resolveRouteModels`：`configured.length>0 ? configured : defaults`），但运行时实测
+  （3082）yml 只剩 glm-5.4 仍返回 glm-5.3-flash——宿主目录与 yml 不一致，导致「齿轮删了池里还有」。
+- **修法**：`collectProviders` 的模型目录改为 `readProviderModelsFromYml(profileYmlPath)`（`lib/index.js`）解析
+  `cordis.patch.yml` 的 `llm-pi-ai.config.providers.<id>.models` 为真相；该 provider 在 yml 有**非空** models → 以 yml
+  为准（宿主多说的不收录），yml 无该 provider / models 空 → 回落 `llm.listModels` 宿主目录。
+  `profileYmlPath` 未显式配置时不猜路径（不读 `~/.dsh` 生产 yml——测试/headless 必须与生产隔离）。
+- **边界**：source B（subagent-model-selection-settings allowedModels）对目录来自 yml 的 provider 跳过合并，
+  不复活 yml 已删的模型（D20，4082 实爆第二层根因）；目录来自宿主的照并（保留「宿主 UI 加的模型进池」D15）。
+
+## 13. 池清洗对账（用户裁决 2026-12-03「不要在记录过程，要看状态」）
+
+- `prunePoolAgainstCatalog`（`lib/index.js`）在**每次** `providers.list` 对账时清洗磁盘池：三池里宿主目录
+  （yml 真相源）已知且不含该 model 的条目剔除并回写，有变更才写。
+- **看状态不看过程**：清洗挂在每次对账而非「目录哈希变化」事件——宿主重启后系统库已是删过态、哈希不变，
+  死条目照样要清（首版 `d1cdfd9` 挂在变化上、重启后失效，`5d44458` 修正）。幂等：无死条目不回写。
+- 目录不可得（providers 空 / provider 缺 models 字段）不动池，防误删用户配置。
+- 钩子路由与面板读同一份磁盘池，所以清掉即同时清路由死条目（`modelPool.get` 直接吐磁盘）。

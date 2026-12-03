@@ -18,8 +18,10 @@
 | 10 | `tests/adapter/memory-guard.test.mjs` | dsh-memory-guard 包 |
 
 **计数基线演进（全绿口径）**：`305`（`d0618c0`，2026-12-02 15:2x 闸零档 GATE0_APIMASTER_D0618C0.md）→ `313`
-（`efb6952`，VERIFY_SESSIONPOOL_API.md B13，日志 verify-sessionpool/npm-test-b13.log）→ **当前基线 `321`**
-（HEAD `a198721` 及其后；以本仓 `npm test` 实跑复核为准）。只增不减：新增行为必须带新用例，改口径先改测试。
+（`efb6952`，VERIFY_SESSIONPOOL_API.md B13，日志 verify-sessionpool/npm-test-b13.log）→ `321`（HEAD `a198721` 及其后）→
+**当前基线 `351`**（HEAD `4ae0c67`；从 `321` 起 +30 全部来自 2026-12-03：手选 UDG 组 + 池自动跟随/源 B + 未登记废除 +
+模型库跟随 + yml 源 + 死条目清洗 + 内置目录回归，均随 4c083c8~4ae0c67）。只增不减：新增行为必须带新用例，
+改口径先改测试。以本仓 `npm test` 实跑复核为准。
 
 ## 2. test:core（钩子核心）
 
@@ -50,7 +52,24 @@ summary 行 `pass 0 fail` 为准，不因进程不退出判败。该外观须按
 4. **行为级口径**（rev-100）：未过 e2e 的产物只能标「未验证」，不得报「完成/可用」；等价路径（单测绿、静态检查、
    日志零命中）不构成 e2e 通过。
 
-## 5. 报告模板（指向既有先例）
+## 6. 既定效果测试三大纪律（2026-12-03 教训沉淀）
+
+用户三令五申「测试的目的是检验既定效果」、斥责过「单测绿而用户侧坏」与「没测试就敢放行」。从今日多起事故沉淀三律：
+
+1. **从真实入口断言行为，禁只测叶函数**：hook 侧用 `h.intercept` 真实入口、`plugin-shell` 用真实 `next()`（no-arg 契约）断言
+   「哪个 provider 先发」，并加 pin 断言证明冲突路径真执行过（如 `switch-followed` 台账行）——不是测 `manualRowHit`
+   本身就能算数。
+2. **状态对账闭环，不看过程**：池与系统库的一致性用「状态层对账」（`providers.list` 的 yml 源 vs `modelPool.get` 磁盘）
+   判死条目/缺失双零——不是构造中间态看某一刻。反例：挂在「哈希变化」事件上的清洗，宿主重启后哈希不变就不触发，
+   恰是你报「删了池里还有」的根因（D18）。
+3. **反证（falsify）必做**：新用例须证明它真的会红——临时回退修复→用例转红、恢复→转绿，才不是自证。反证用绝对路径
+   （PowerShell `.NET` 相对路径忽略 `Set-Location`），且断言注入点要对（`Replace` 误替换相邻同名行会产生假反证）。
+
+新测试形态锚（api.test.mjs）：`池读 yml`（yml 删模型宿主仍返回也不收录、加模型下次出现、无 models 回落宿主）、
+`系统库删模型→磁盘池死条目清洗`（两次 providers.list 后三池清洗回写、目录不可得不动）、
+`源 B`（yml 源不复活宿主 allowedModels、宿主源照并）、`readProviderModelsFromYml` 生产形态解析。
+
+## 7. 报告模板（指向既有先例）
 
 报告落 `reports/`，模板与先例（均在 `.worktrees/verify-head/reports/`）：
 - `VERIFY_SESSIONPOOL_API.md`——功能验证标准形：§0 版本基线核验（先证「测的是新代码」）→ §1 测试总表

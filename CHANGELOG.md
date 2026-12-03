@@ -66,6 +66,18 @@
 - 部署动作不产生本仓代码 commit：api-master 生产实装（`a775a68`→`c98bf0b`→`d0618c0` 三轮四闸）记录见
   `reports/PROD_DEV_SEPARATION_20261130/APIMASTER_DEPLOY.md` 与 docs/DEPLOYMENT.md。
 
+## 2026-12-03（模型库真相源＋即时跟随＋死条目清洗）
+
+- `e2b9ad3` fix(providers): 未映射凭据 provider 不再静默消失——收录闸交给宿主 listProviders（D21）。
+- `d0f8d15` fix(manualpick): 手选强制可用全链贯通——四处独立缺陷一次修复＋UDG 既定效果组（D14）。
+- `b757d96` feat(pool): 模型源读全＋agent 类型内置（expert-team 14 键）＋判层表外自动可用 reason 收口（D15）。
+- `aa71b9f` fix(switch): 废除「未登记」差别待遇——所有 provider 自动登记勾选行（D16）。
+- `4c083c8` feat(model-follow): 模型库变更后模型池第一时间跟随——宿事件订阅＋config.version 轮询＋哈希兜底（D17）。
+- `d1cdfd9` fix(pool): 系统库变更时清洗磁盘池死条目（治本状态源；首版挂变化事件）。
+- `5d44458` fix(pool): 清洗改为每次 providers.list 对账——看状态不看变化事件（D18；修 d1cdfd9 重启失效）。
+- `6e01bd0` feat(pool): 模型目录以 yml 为真相源——readProviderModelsFromYml（D19）。
+- `4ae0c67` fix(pool): 源 B 不得复活 yml 已删模型——yml 为真相时跳过源 B 合并（D20）。
+
 ---
 
 ## 0.1.0（2026-11-24，并入前第一阶段，存档）

@@ -60,7 +60,7 @@ body `{"method":"...","params":{...}}`；成功 200 `{"ok":true,"data":...}`；�
 | method | 说明 |
 | --- | --- |
 | `pool.get` / `pool.set` / `pool.clear` / `pool.list` | 会话池槽位读/整槽覆盖写/删（幂等）/列全部已配槽位（生效预览用，`lib/index.js:399`） |
-| `providers.list` | 已注册 provider＋凭据探测 available＋models 目录（三池页数据源；默认只返回可用） |
+| `providers.list` | 已注册 provider＋凭据探测 available＋models 目录（三池页数据源；默认只返回可用）。**models 目录以 yml 为真相**（D19）：`profileYmlPath` 指定时读 `cordis.patch.yml` 的 `llm-pi-ai.config.providers.<id>.models`；yml 有该 provider 非空 models→以 yml 为准（yml 删了的模型宿主仍返回也不收录），yml 无该 provider / models 空→回落宿主 `llm.listModels` 目录。每次调用时对账清洗磁盘池死条目（D18）：三池里宿主目录已知且不含的剔除并回写 |
 | `modelPool.get` / `modelPool.set` | 全局模型池（apiSwitches＋三池；schema 校验失败 400 不落盘） |
 | `allowedModels.get` / `allowedModels.set` | 宿主 subagent-model-selection-settings 真源读取/写回（写回不可用 200 如实降级，不伪装） |
 | `presetTaskMap.get` / `presetTaskMap.set` / `presets.list` | agent 类型映射表读/整表覆盖写/宿主 agentPreset 候选 |
@@ -77,7 +77,7 @@ body `{"method":"...","params":{...}}`；成功 200 `{"ok":true,"data":...}`；�
 | `statePath` | `~/.dsh_rule_api_master_pools.json`（`lib/pool.mjs:34`） | 会话池槽位文件 |
 | `modelPoolStatePath` | `~/.dsh_rule_api_master_model_pools.json`（`lib/model-pool.mjs:37`） | 全局模型池文件 |
 | `presetTaskMapStatePath` | `~/.dsh_rule_api_master_preset_task_map.json`（`lib/model-pool.mjs:619`） | agent 类型映射文件 |
-| `profileYmlPath` | 经 `DSH_HOME`/`DSH_PROFILE` 解析（`lib/index.js:203`） | 活动 profile 的 cordis.patch.yml（allowedModels 兜底＋钩子允许清单） |
+| `profileYmlPath` | 经 `DSH_HOME`/`DSH_PROFILE` 解析（`lib/index.js:203`） | 活动 profile 的 cordis.patch.yml——**模型目录真相源**（D19，读 `llm-pi-ai.config.providers.<id>.models`）＋允许清单兜底＋钩子允许清单 |
 | `disableMarkerPath` | `~/.dsh/api-master.disabled`（`lib/index.js:206`） | 杀开关标志文件 |
 | `credentialRefs` | `{}`（内置表 `PROVIDER_CREDENTIAL_MAP`，`lib/index.js:78-81`） | provider→凭据映射显式覆盖（API key 型 ref / account 型 endpoint） |
 
@@ -111,7 +111,7 @@ WARN 提示手动迁移（`hook-core.mjs:430-437`，迁移记录见 docs/DEPLOYM
 ## 8. 测试快速开始
 
 ```bash
-npm test        # 十套件（基线 321 例全绿；清单与计数演进见 docs/TESTING.md）
+npm test        # 十套件（基线 351 例全绿；清单与计数演进见 docs/TESTING.md）
 npm run test:core       # 钩子核心套件（hook-core.test.mjs）
 npm run test:isolated   # 隔离家目录跑测试（scripts/test-isolated.ps1）
 ```
