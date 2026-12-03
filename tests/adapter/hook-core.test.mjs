@@ -2261,3 +2261,26 @@ test('IMG-OFFLOAD abort 时不放回: 中断时同错误走 abort 收环而非 e
   for await (const c of res) out.push(c);
   assert.equal(calls <= 1, true, 'abort 下不重试');
 });
+
+/* ---------- 用户裁决回归组（UDG·手选强制可用，2026-12-03 最高优先级裁决） ----------
+ * 用户实测：手选 ustc-ping 报「当前 API 不在可用队列（队外请求）」——手选行 available=false 时
+ * 入口队内判定不放行，违反「手选必须可用（除非禁用时段）」。三例锁死 manualRowHit：
+ *   UDG-1 池页未勾选（available=false, reason=pool-unchecked）→ 放行
+ *   UDG-2 总开关 disabled（available=false, reason=disabled）→ 放行
+ *   UDG-3 禁用时段（available=false, reason=outside-window）→ 拦截（进循环顺位）
+ */
+test('UDG-1 手选行 available=false(reason=pool-unchecked) → manualRowHit 放行（手选不因池勾选被拒）', () => {
+  const queue = [{ api: { provider: 'ustc-ping', model: 'deepseek-v4-flash' }, source: 'request-payload', available: false, reason: 'pool-unchecked' }];
+  assert.equal(h.manualRowHit(queue, { provider: 'ustc-ping', model: 'deepseek-v4-flash' }), true, '手选 override 池未勾选（用户最高优先级裁决）');
+});
+test('UDG-2 手选行 reason=disabled（总开关关）→ 放行（手选 override 登记态）', () => {
+  const queue = [{ api: { provider: 'glm-team', model: 'glm-5.4' }, source: 'request-payload', available: false, reason: 'disabled' }];
+  assert.equal(h.manualRowHit(queue, { provider: 'glm-team', model: 'glm-5.4' }), true, '手选 override 总开关 disabled');
+});
+test('UDG-3 手选行 reason=outside-window（禁用时段）→ 拦截（手选不 override 禁用时段）', () => {
+  const queue = [{ api: { provider: 'glm-team', model: 'glm-5.4' }, source: 'request-payload', available: false, reason: 'outside-window' }];
+  assert.equal(h.manualRowHit(queue, { provider: 'glm-team', model: 'glm-5.4' }), false, '禁用时段是手选唯一例外');
+});
+test('UDG-4 手选不在队列 → false（队外请求，走处理循环）', () => {
+  assert.equal(h.manualRowHit([{ api: { provider: 'other', model: 'x' }, available: true }], { provider: 'ustc-ping', model: 'deepseek-v4-flash' }), false, '队外判定不变');
+});
