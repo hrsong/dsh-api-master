@@ -210,8 +210,41 @@ test('providers.list：includeUnavailable=true 调试开关返回全部（附 av
   assert.equal(status, 200);
   assert.deepEqual(json.data, [
     { id: 'deepseek-official', name: 'DeepSeek', active: false, available: false, configurable: false, models: [] },
-    { id: 'some-vendor', name: 'Some Vendor', active: false, available: false, configurable: false, models: [] },
+    // 未映射 provider（2026-12-03 治本裁决）：不再在源头隐藏；未做凭据探测故 available=true（不误报
+    // 「不可用」），收录闸＝宿主目录非空（本替身 llm 无 listModels → 目录空，仅 includeUnavailable 可见）。
+    { id: 'some-vendor', name: 'Some Vendor', active: true, available: true, configurable: false, models: [] },
   ]);
+});
+
+test('providers.list（既定效果·2026-12-03 事故复刻）：credentialRefs 未映射的 provider，宿主 listModels 返回了模型 → 必须收录（不得静默消失）', async () => {
+  // 事故：生产 yml 新增 ustc-lgj provider 但 api-master credentialRefs 未同步 → providers.list 只剩 4 家，
+  // 池里永远没有它。裁决「修」：收录闸交给宿主 listModels（它自带凭据校验），映射未知不再是隐藏理由。
+  const llm = {
+    listProviders: () => [{ id: 'ustc-ping', name: 'ustc-ping' }, { id: 'ustc-lgj', name: 'ustc-lgj' }],
+    listModels: async (provider) => (provider === 'ustc-lgj' ? [{ provider, id: 'deepseek-v4-flash', name: 'deepseek-v4-flash-lgj' }] : [{ provider, id: 'deepseek-v4-flash' }]),
+  };
+  const credentials = { describe: async (ref) => ({ configured: ref === 'USTC_PING_API_KEY', writable: true }) };
+  const { handler } = makeHandler({
+    statePath: path.join(tmpDir(), 'pools.json'),
+    getService: (n) => (n === 'llm' ? llm : n === 'credentials' ? credentials : undefined),
+    credentialRefs: { 'ustc-ping': { kind: 'api-key', ref: 'USTC_PING_API_KEY' } }, // 只映射了 ustc-ping——ustc-lgj 故意不映射
+  });
+  const { status, json } = await call(handler, { method: 'providers.list', params: {} });
+  assert.equal(status, 200);
+  const ids = json.data.map((r) => r.id);
+  assert.ok(ids.includes('ustc-lgj'), `既定效果：未映射但有模型的 provider 必须收录（实际 ${JSON.stringify(ids)}）`);
+  const lgj = json.data.find((r) => r.id === 'ustc-lgj');
+  assert.deepEqual(lgj.models, [{ id: 'deepseek-v4-flash', name: 'deepseek-v4-flash-lgj' }], '模型目录随行带出（池自动跟随的种子）');
+});
+
+test('providers.list（既定效果补面）：未映射 provider 且宿主 listModels 返回空（无凭据/未配置）→ 不收录（交宿主判，不误收）', async () => {
+  const llm = {
+    listProviders: () => [{ id: 'ghost-vendor', name: 'Ghost' }],
+    listModels: async () => [], // 宿主凭据校验失败时 listModels 返回空数组（dsh-llm-pi-ai MISSING_CREDENTIAL 口径）
+  };
+  const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: (n) => (n === 'llm' ? llm : undefined) });
+  const { json } = await call(handler, { method: 'providers.list', params: {} });
+  assert.deepEqual(json.data, [], '无模型的未映射 provider 不出现（不会被池自动跟随收录成空壳行）');
 });
 
 test('providers.list：凭据探测异常 fail-closed 隐藏（不崩、不 500）', async () => {
