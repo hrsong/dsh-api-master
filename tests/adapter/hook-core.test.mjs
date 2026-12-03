@@ -543,9 +543,9 @@ test('F2 首块为 finish+stop 或 block-start: 判成功', async () => {
   assert.equal(out[1].text, 'hello');
 });
 
-test('F3 首块 block-start 后 finish+error（未提交）: 内部重发，调用方零错误', async () => {
+test('F3 首块 block-start 后 finish+error（未提交，网络类）: 内部重发，调用方零错误（B-1 裁决：仅网络类流内重发）', async () => {
   let calls = 0;
-  const failure = { code: 'RATE_LIMIT', status: 429, message: '限额' };
+  const failure = { code: 'ECONNRESET', message: 'socket hang up' };
   const next = async () => {
     calls += 1;
     if (calls === 1) return iterOf([{ type: 'block-start', index: 0, blockType: 'text' }, { type: 'finish', reason: { kind: 'error', failure } }]);
@@ -560,9 +560,9 @@ test('F3 首块 block-start 后 finish+error（未提交）: 内部重发，调�
   assert.ok(!logs.some((l) => l.startsWith('[api-master] 流内失败：')), '未吐错给调用方');
 });
 
-test('F4 text-delta 后 finish+error（v4.4 未提交）: 内部重发接续，调用方零错误', async () => {
+test('F4 text-delta 后 finish+error（未提交，网络类）: 内部重发接续，调用方零错误（B-1 裁决：仅网络类流内重发）', async () => {
   let calls = 0;
-  const failure = { code: 'RATE_LIMIT', status: 429, message: 'boom' };
+  const failure = { code: 'ECONNRESET', message: 'boom' };
   const next = async () => {
     calls += 1;
     if (calls === 1) return iterOf([{ type: 'text-delta', index: 0, text: 'a' }, { type: 'finish', reason: { kind: 'error', failure } }]);
@@ -658,9 +658,9 @@ test('G4 请求 provider 恒入列（v4.15 改判据）: 原队外场景现走�
   assert.ok(calls >= 5, `先吃满队内五次机会再进循环（实际 ${calls} 次）`);
 });
 
-test('F7 reasoning-delta 若干后 finish+error（未提交）: 重发成功', async () => {
+test('F7 reasoning-delta 若干后 finish+error（未提交，网络类）: 重发成功（B-1 裁决：仅网络类流内重发）', async () => {
   let calls = 0;
-  const failure = { code: 'RATE_LIMIT', status: 429, message: 'later' };
+  const failure = { code: 'ETIMEDOUT', message: 'later' };
   const next = async () => {
     calls += 1;
     if (calls === 1) return iterOf([{ type: 'reasoning-delta', index: 0, text: 'think1' }, { type: 'reasoning-delta', index: 0, text: 'think2' }, { type: 'finish', reason: { kind: 'error', failure } }]);
@@ -674,18 +674,31 @@ test('F7 reasoning-delta 若干后 finish+error（未提交）: 重发成功', a
   assert.deepEqual(out.map((c) => c.type), ['text-delta', 'finish'], '旧流 buffer 整条丢弃');
 });
 
-test('F8 重发用尽: ok=false 携带最后一次 failure 并落台账', async () => {
+test('F8 重发用尽（网络类）: ok=false 携带最后一次 failure 并落台账', async () => {
+  let calls = 0;
+  const next = async () => {
+    calls += 1;
+    return iterOf([{ type: 'finish', reason: { kind: 'error', failure: { code: 'ECONNRESET', message: `m${calls}` } } }]);
+  };
+  const r = await h.confirmSend({ provider: 'p', model: 'm' }, next, 200, { api: { provider: 'p', model: 'm' }, rounds: 1, ledgerFile: LEDGER_TMP, streamRetries: 3 });
+  assert.equal(r.ok, false, '重发用尽交给外层');
+  assert.equal(r.err.code, 'ECONNRESET');
+  assert.equal(r.err.message, 'm4', '最后一次 failure');
+  assert.equal(calls, 4, '首发 1 次 + 重发 3 次（网络类保留 Infinity/上限内重发）');
+  assert.ok(!fs.readFileSync(LEDGER_TMP, 'utf8').includes('"event":"stream-error"'), 'stream-error 不再逐条落台账');
+});
+
+test('F8b 确定性/限流类不流内重发（B-1 用户裁决 2026-12-03）: RATE_LIMIT 同一 API 只试 1 次即返回失败交外层换 API', async () => {
   let calls = 0;
   const next = async () => {
     calls += 1;
     return iterOf([{ type: 'finish', reason: { kind: 'error', failure: { code: 'RATE_LIMIT', status: 429, message: `m${calls}` } } }]);
   };
-  const r = await h.confirmSend({ provider: 'p', model: 'm' }, next, 200, { api: { provider: 'p', model: 'm' }, rounds: 1, ledgerFile: LEDGER_TMP, streamRetries: 3 });
-  assert.equal(r.ok, false, '重发用尽交给外层');
+  const r = await h.confirmSend({ provider: 'p', model: 'm' }, next, 200, { api: { provider: 'p', model: 'm' }, rounds: 1, ledgerFile: LEDGER_TMP, streamRetries: 99 });
+  assert.equal(r.ok, false, '限流类立即返回失败（不流内热重发）');
   assert.equal(r.err.code, 'RATE_LIMIT');
-  assert.equal(r.err.message, 'm4', '最后一次 failure');
-  assert.equal(calls, 4, '首发 1 次 + 重发 3 次');
-  assert.ok(!fs.readFileSync(LEDGER_TMP, 'utf8').includes('\"event\":\"stream-error\"'), 'stream-error 不再逐条落台账');
+  assert.equal(calls, 1, '同一 API 只试 1 次（即使 streamRetries 很大也不重发）');
+  assert.equal(r.err.message, 'm1', '携带首次失败');
 });
 
 test('F9 正常 stop 流: buffer 全部按序吐出、无丢失', async () => {

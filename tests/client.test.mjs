@@ -11,6 +11,18 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 
+/* ---------- 定时器隔离（2026-12-03 新增轮询后） ----------
+ * 模型池/会话池面板「打开期间每 30 秒重拉 providers.list」的轮询 effect 用 setInterval；node 测试若不替换会
+ * 挂起真实 interval 句柄导致 runner 永不结束。替换为无真实句柄的 stub（jest fake timers 同形测试隔离法），
+ * 轮询/刷新行为改由「手动刷新按钮」与纯函数（mergeRowsWithProviders 等）测试覆盖。setTimeout 保持真实
+ * （既有 toast 定时器走 wait-7s 断言，不改动）。 */
+const realGlobalSetInterval = globalThis.setInterval;
+const realGlobalClearInterval = globalThis.clearInterval;
+globalThis.setInterval = (fn, ms) => ({ __fakeInterval: true, fn, ms });
+globalThis.clearInterval = () => {};
+globalThis._realSetInterval = realGlobalSetInterval;
+globalThis._realClearInterval = realGlobalClearInterval;
+
 /* ---------- 最小 React 替身 ---------- */
 
 function element(type, props) {
@@ -359,7 +371,8 @@ function dialogCells(harness) {
   return {
     life: 0, open: 2, loading: 3, error: 4, useSystem: 5, configureTeam: 6, configureTask: 7, rows: 8, busy: 9, toast: 10,
     globalNormal: 11, groups: 12,
-    dialogRef: 15, returnFocus: 16 // 焦点管理（照 ModelPoolDialog 同形态）：useRef ×2，焦点 effect 为 effects[3]
+    dialogRef: 15, returnFocus: 16, // 焦点管理（照 ModelPoolDialog 同形态）：useRef ×2，焦点 effect 为 effects[3]
+    runtimeProviders: 18 // 2026-12-03：刷新模型清单时重拉的 providers（保存滤 stale 键依据）；hook 序追加在组件末尾
   };
 }
 
@@ -454,7 +467,7 @@ test('打开面板：surface.setOpen(true) → portal 浮层出现；拉取 effe
   const harness = createHookHarness();
   renderDialogOnce(harness, 'session-abcd1234', { open: false });
   const effects = activeEffects(harness);
-  assert.equal(effects.length, 4, 'useLife＋订阅＋拉取＋焦点管理四个 effect');
+  assert.equal(effects.length, 5, 'useLife＋订阅＋拉取＋焦点管理＋refresh 五个 effect');
   const surface = api.surfaceFor('session-abcd1234');
   const originalFetch = globalThis.fetch;
   const fetchBox = makeFetch({
@@ -609,10 +622,10 @@ test('模型池：initModelPoolState——无存储无 allowed → 空默认；�
   );
   assert.deepEqual(expanded.pools.logic, [
     { provider: 'pa', model: 'ma2', enabled: true },
-    { provider: 'pb', model: 'mb1', enabled: false },
-    { provider: 'pb', model: 'mb2', enabled: false },
-    { provider: 'pa', model: 'ma1', enabled: false },
-  ], '存储在前；缺失组合按 providers 序追加（pb 先于 pa），组内按 models 序');
+    { provider: 'pb', model: 'mb1', enabled: true },
+    { provider: 'pb', model: 'mb2', enabled: true },
+    { provider: 'pa', model: 'ma1', enabled: true },
+  ], '存储在前；缺失组合按 providers 序追加（pb 先于 pa），组内按 models 序，自动追加默认启用（用户 2026-12-03 裁决：系统自动调整）');
 });
 
 test('模型池：buildModelPoolPayload——disabledWindows 段对象归一后格式化成串（合并/排序）、剥离 stale、不再写 window；池只保留 provider/model', () => {
@@ -760,7 +773,7 @@ test('模型池：poolViewRows——行序＝数组序（固定位置，用户�
   ], '行序＝pools[kind] 数组序；勾选/取消不改变行位置');
   assert.equal(rows[6].noModel, true, 'pe 无模型且无条目 → noModel 行');
   assert.equal(rows.find((r) => r.provider === 'pz').stale, true, '池内 provider 不在清单 → stale 仍展示');
-  assert.equal(rows.find((r) => r.provider === 'pf').stale, false, 'pf 在清单（models 空回退）→ 非 stale');
+  assert.equal(rows.find((r) => r.provider === 'pf').stale, true, 'pf 在清单但 models 为空（未含 mf1）→ 模型级 stale（2026-12-03：宿主没有该模型组合即标 stale）');
   assert.deepEqual(api.poolViewRows({ logic: [], normal: [], multimodal: [] }, 'logic', []), [], 'providers 空 → 无行（面板显示空态）');
   assert.deepEqual(api.poolViewRows(pools, 'normal', providers).map((r) => `${r.provider}·${r.model}:${r.checked ? 1 : 0}`), [
     'pb·mb2:0', 'pb·mb1:0', 'pa·ma1:0', 'pa·ma2:0', 'pe·:0', 'pf·:0',
@@ -784,9 +797,9 @@ test('模型池：expandPoolList——存储条目在前保序保 enabled；缺�
     { provider: 'pa', model: 'ma2', enabled: true },
     { provider: 'pb', model: 'mb2', enabled: false },
     { provider: 'pz', model: 'mz', enabled: true },
-    { provider: 'pb', model: 'mb1', enabled: false },
-    { provider: 'pa', model: 'ma1', enabled: false },
-  ], '存储在前（保序保 enabled、非法剥除、重复去重、stale 原位保留）＋缺失组合按 providers 序追加（pb 先于 pa）；已有组合不重复追加；空 models 的 pe 不追加');
+    { provider: 'pb', model: 'mb1', enabled: true },
+    { provider: 'pa', model: 'ma1', enabled: true },
+  ], '存储在前（保序保 enabled、非法剥除、重复去重、stale 原位保留）＋缺失组合按 providers 序追加（pb 先于 pa），自动追加默认启用（用户 2026-12-03 裁决：系统自动调整配置）；已有组合不重复追加；空 models 的 pe 不追加');
   assert.deepEqual(api.expandPoolList([], providers).filter((e) => e.provider === 'pe'), [], '无 models 的 provider 不产生行');
   assert.deepEqual(api.expandPoolList([{ provider: 'a', model: 'm1' }, { provider: 'a', model: 'm1', enabled: false }], []), [
     { provider: 'a', model: 'm1', enabled: true },
@@ -799,7 +812,12 @@ test('模型池：平铺行序——行序＝数组序（未勾行原位不沉�
     { id: 'pa', models: [{ id: 'ma1' }, { id: 'ma2' }] },
     { id: 'pb', models: [{ id: 'mb1' }] },
   ];
-  const pools = { logic: api.expandPoolList([{ provider: 'pa', model: 'ma1' }], providers), normal: [], multimodal: [] };
+  // 人工含 enabled:false 的数组（存储保留未启用项）：验证 poolViewRows 未勾行原位展示不沉底
+  const pools = { logic: [
+    { provider: 'pa', model: 'ma1', enabled: true },
+    { provider: 'pa', model: 'ma2', enabled: false },
+    { provider: 'pb', model: 'mb1', enabled: false },
+  ], normal: [], multimodal: [] };
   let rows = api.poolViewRows(pools, 'logic', providers);
   assert.deepEqual(rows.map((r) => `${r.provider}·${r.model}`), ['pa·ma1', 'pa·ma2', 'pb·mb1'], '平铺行序＝数组序：无组头概念，行按数组次序一线排开');
   assert.deepEqual(rows.map((r) => (r.checked ? 1 : 0)), [1, 0, 0], '已勾/未勾混排：未勾行原位展示、不沉底');
@@ -827,10 +845,14 @@ test('模型池：setPoolEntryChecked——在池原位翻转 enabled（其他�
   assert.equal(api.setPoolEntryChecked(base, 'logic', '', 'm-c', true), base, '空 provider 拒绝');
   assert.equal(api.setPoolEntryChecked(base, 'logic', 'c', '', true), base, '空 model 拒绝');
   assert.equal(api.togglePoolEntry(base, 'logic', 9, false), base, 'togglePoolEntry 越界索引原引用');
-  // 勾选零移动（固定位置，常态＝expandPoolList 全量数组）：勾选未勾行 → 该行原位 enabled=true，其余行原样
+  // 勾选零移动（固定位置）：勾选未勾行 → 该行原位 enabled=true，其余行原样
   const providers = [{ id: 'a', models: [{ id: 'm-a' }, { id: 'm-a2' }] }, { id: 'b', models: [{ id: 'm-b' }] }];
-  const full = { logic: api.expandPoolList([{ provider: 'a', model: 'm-a' }], providers), normal: [], multimodal: [] };
-  // full.logic = [a·m-a(true), a·m-a2(false), b·m-b(false)]
+  // 人工含 enabled:false 项（存储保留未启用项）：full.logic = [a·m-a(true), a·m-a2(false), b·m-b(false)]
+  const full = { logic: [
+    { provider: 'a', model: 'm-a', enabled: true },
+    { provider: 'a', model: 'm-a2', enabled: false },
+    { provider: 'b', model: 'm-b', enabled: false },
+  ], normal: [], multimodal: [] };
   const on = api.setPoolEntryChecked(full, 'logic', 'a', 'm-a2', true);
   assert.deepEqual(on.logic.map((e) => `${e.provider}:${e.model}:${e.enabled}`), ['a:m-a:true', 'a:m-a2:true', 'b:m-b:false'], '勾选第 2 行原位启用，首尾行索引与值不变');
   const offAgain = api.setPoolEntryChecked(on, 'logic', 'a', 'm-a2', false);
