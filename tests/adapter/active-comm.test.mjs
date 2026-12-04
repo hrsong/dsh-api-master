@@ -330,19 +330,31 @@ t('AC7 流未消费完＝仍在活跃；流 throw → error；调用方提前 re
   assert.equal(exitRows().length, n, '流正常收尾后保险不再落第二行');
 });
 
-t('AC8 正常关停：exit 钩子把活跃表标 interrupted-by-shutdown 并删行；scheduleRecovery 延迟后扫目录并回调', async () => {
+t('AC8 正常关停：exit 钩子把活跃表标 interrupted-by-shutdown 并**保留文件**（重启后要恢复）；scheduleRecovery 延迟后扫目录并回调', async () => {
   resetComm();
   ac.installExitHooks(LEDGER);
-  const c1 = ac.beginComm({ sessionId: 'sd-1', payload: {} });
+  const c1 = ac.beginComm({ sessionId: 'sd-1', payload: { messages: [{ role: 'user', content: 'hi' }] } });
   const c2 = ac.beginComm({ sessionId: 'sd-2', payload: {} });
   assert.equal(jsonFiles(ACTIVE_DIR).length, 2);
+  const filesBefore = jsonFiles(ACTIVE_DIR);
   ac.markShutdownForTest('SIGTERM');
-  assert.equal(ac.activeComms.size, 0, '关停标记后内存表清空');
-  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '关停标记后目录清空（正常关停不留残留）');
+  assert.equal(ac.activeComms.size, 0, '关停标记后内存表清空（不再活跃）');
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 2, '关停标记后目录**保留**（用户裁决 2026-12-04：重启中断的钩子重启后应恢复——正常关停也是重启，删了就检测不到）');
+  const kept = JSON.parse(fs.readFileSync(path.join(ACTIVE_DIR, filesBefore[0]), 'utf8'));
+  assert.equal(kept.shutdown, 'SIGTERM', '保留文件写入 shutdown 标记');
+  assert.ok(typeof kept.shutdownAt === 'string', '保留文件写入 shutdownAt');
+  assert.deepEqual(kept.payload, { messages: [{ role: 'user', content: 'hi' }] }, 'payload 完整保留供恢复');
   const rows = exitRows();
   assert.equal(rows.filter((r) => r.outcome === 'interrupted-by-shutdown' && r.by === 'SIGTERM').length, 2);
   ac.endComm(c1, {}); ac.endComm(c2, {}); // 幂等
-  // scheduleRecovery：延迟后执行并回调 onDone
+  // 关停保留的文件 → 模拟重启后的恢复（resolveAgent 被 followup/steer 接管，残留归档）
+  const calls = [];
+  await ac.recoverInterruptedComms({ resolveAgent: async (sid) => { calls.push(sid); return { status: 'idle', followup() { calls.push('followup:' + sid); }, steer() {} }; } });
+  assert.deepEqual(calls.sort(), ['followup:sd-1', 'followup:sd-2', 'sd-1', 'sd-2'], '两个关停中断的会话都被恢复（followup）');
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '恢复后残留归档、目录清空');
+  assert.equal(ac.listInterrupted().filter((r) => r.status === 'recovered').length, 2, 'interrupted 清单标 recovered');
+  // scheduleRecovery：延迟后执行并回调 onDone（先清状态再放残留，防 resetComm 抹掉残留）
+  resetComm();
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
   fs.writeFileSync(path.join(ACTIVE_DIR, '1-8-iiii.json'), JSON.stringify({ id: '1-8-iiii', pid: 1, at: new Date().toISOString(), sessionId: 'sch', api: { provider: 'p', model: 'm' }, payload: {} }));
   resetConfigSignalForTest();
