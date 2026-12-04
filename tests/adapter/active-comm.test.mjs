@@ -215,6 +215,15 @@ t('AC3 模拟重启：残留 → resolveAgent 被调、followup 消息为合规 
   assert.deepEqual(calls[0][1].source, { kind: 'user' });
   assert.match(calls[0][1].id, /^[0-9a-f-]{36}$/);
   assert.ok(ac.RECOVERY_HARD_CONSTRAINT_PHRASES.every((p) => calls[0][1].content[0].text.includes(p)), 'steer 消息同样含硬约束句');
+  // 真实 resolve 返回 { agent } 包装（dsh-api-session-controller resolve()：`liveAgent ?? { agent }`）——必须解包
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  const rec3 = { ...rec, id: '1-3-cccc', sessionId: 'sess-r3' };
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-3-cccc.json'), JSON.stringify(rec3));
+  calls.length = 0;
+  const r3 = await ac.recoverInterruptedComms({ resolveAgent: async () => ({ agent: { status: 'idle', followup: agent.followup, steer: agent.steer } }), now, pid: process.pid });
+  assert.equal(r3.recovered.length, 1, 'resolve 返回 {agent} 包装也恢复成功（解包真实 Agent）');
+  assert.equal(calls[0][0], 'followup', '{agent} 包装解包后 followup 被调（calls[0] 即唯一一次调用）');
+  assert.equal(r3.recovered[0].via, 'followup');
   // 端点
   const handler = createApiHandler({ store: null, modelPoolStore: null, gate: null, getService: () => undefined, env: {}, fs });
   const resp = await handler(new Request('http://x/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ method: 'activeComms.interrupted', params: {} }) }));
@@ -222,7 +231,7 @@ t('AC3 模拟重启：残留 → resolveAgent 被调、followup 消息为合规 
   assert.equal(resp.status, 200);
   assert.equal(body.data.interrupted.length, 1, '端点列出上次扫描的中断清单');
   assert.equal(body.data.interrupted[0].status, 'recovered');
-  assert.equal(body.data.interrupted[0].via, 'steer');
+  assert.equal(body.data.interrupted[0].via, 'followup', '端点条目 viest 跟随最近一次恢复（rec3 解包 followup）');
   assert.equal(body.data.interrupted[0].risk, 'tool-call-possibly-lost', '端点条目带 risk（测试断言锚）');
   const resp2 = await handler(new Request('http://x/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ method: 'activeComms.list', params: {} }) }));
   assert.deepEqual((await resp2.json()).data, { active: [], max: 200 }, '活跃清单为空（无在钩子里的请求）');
