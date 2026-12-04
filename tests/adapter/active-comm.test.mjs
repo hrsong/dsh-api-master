@@ -442,6 +442,35 @@ t('AC9 payload 序列化永不丢记录（审查 A4）：循环引用／BigInt�
   assert.equal(ac.activeComms.size, 0);
 });
 
+t('AC12 sessionId 回填写回文件（审查 latent：beginComm 时 payload 顶层无 sessionId、identity 解析后才拿到）——updateCommSessionId 把真实 sessionId 写进文件，恢复才能定位会话', () => {
+  resetComm();
+  // beginComm: payload 顶层无 sessionId → 文件里 sessionId=null（真实请求形态）
+  const comm = ac.beginComm({ sessionId: null, api: { provider: 'p', model: 'm' }, payload: { provider: 'p', model: 'm', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] } });
+  assert.ok(comm, '登记成功');
+  let disk = JSON.parse(fs.readFileSync(comm.file, 'utf8'));
+  assert.equal(disk.sessionId, null, 'beginComm 时 payload 无 sessionId → 文件记录 null');
+  // identity 解析后回填
+  const ok = ac.updateCommSessionId(comm, 'session-real-123');
+  assert.equal(ok, true, '回填并写回');
+  disk = JSON.parse(fs.readFileSync(comm.file, 'utf8'));
+  assert.equal(disk.sessionId, 'session-real-123', '文件里 sessionId 已更新（残留可定位会话，恢复可达）');
+  assert.equal(ac.listActiveComms()[0].sessionId, 'session-real-123', '内存索引同步');
+  // 幂等：同 sid 不再写
+  assert.equal(ac.updateCommSessionId(comm, 'session-real-123'), false, '同 sid 幂等');
+  // 已结束不写
+  ac.endComm(comm, {});
+  assert.equal(ac.updateCommSessionId(comm, 'other'), false, 'ended 后不回填');
+  // 反证：若 updateCommSessionId 只改内存不写文件（review latent 原状），磁盘 sessionId 不会变——AC12 的「文件已更新」断言即红。
+  // 反证实现：new 一个不写文件的 updateCommSessionId 替换，验证磁盘仍是 null。
+  resetComm();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  const c2 = ac.beginComm({ sessionId: null, payload: {} });
+  c2.sessionId = 'session-manual'; // 模拟「只改内存不回写」（不调 updateCommSessionId 的 latent 原状）
+  const disk2 = JSON.parse(fs.readFileSync(c2.file, 'utf8'));
+  assert.equal(disk2.sessionId, null, '只改内存不回写 → 磁盘 sessionId 仍 null（恢复不可定位——这正是修补的 latent：必须经 updateCommSessionId 写回）');
+  ac.endComm(c2, {});
+});
+
 t('AC10 resolveAgent 超时（审查 N7）：永不 resolve 的条目在 resolveTimeoutMs 后归 unrecoverable(resolve-timeout)，后续条目照常恢复', async () => {
   resetComm();
   const now = Date.now();
