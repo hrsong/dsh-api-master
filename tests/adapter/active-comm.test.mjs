@@ -4,13 +4,17 @@
  * 用例（派单既定效果 ①-⑥ ＋ 补充）：
  *   AC1 钩子正常走完（辅助 passNative / 身份 unknown / 队内直通成功 / 循环成功 / 单飞门跟随）→ 目录无残留，outcome 正确
  *   AC2 intercept 中途 throw → finally 仍清目录（outcome=error）
- *   AC3 模拟重启：手工放残留 → recoverInterruptedComms → resolveAgent 被调、followup/steer 二选一被调且消息含
- *      「请勿重复执行」；残留归档；activeComms.interrupted 端点列出 recovered；bumpConfig('comm-recovered')
+ *   AC3 模拟重启：手工放残留 → recoverInterruptedComms → resolveAgent 被调、followup/steer 二选一被调；消息为合规
+ *      UserMessage（id/role/source，审查 N1）且含硬约束文案「必须先用文字向用户汇报…等待确认」（审查 A6）；
+ *      行带 risk:'tool-call-possibly-lost'；残留归档；端点列出 recovered；bumpConfig('comm-recovered')
  *   AC4 resolveAgent 失败（返回 {error} / 抛）→ unrecoverable，不抛
  *   AC5 超上限 200 → 拒登记＋WARN（payload 不落盘）
  *   AC6 24h 以上残留（pid≠当前）→ 归档 stale 不恢复
  *   AC7 流未消费完＝仍在活跃（wrapStreamThenEnd：success 出口的流被消费到 done 才删行；流中途 throw→error）
- *   AC8 正常关停：installExitHooks 的标记把活跃表清空、outcome=interrupted-by-shutdown
+ *   AC8 正常关停：exit 钩子标 interrupted-by-shutdown 并保留文件（296af60 用户裁决）
+ *   AC9 payload 序列化永不丢记录（审查 A4）：循环引用／BigInt／函数／宿主对象各落盘 1 文件并带占位
+ *   AC10 resolveAgent 超时（审查 N7）：挂死条目归 unrecoverable(resolve-timeout)，后续条目照常恢复
+ *   AC11 IMAGE_OFFLOAD 放回宿主（审查 N5）：outcome=error 而非 loop-enter
  *
  * 环境隔离同 hook-core.test.mjs：假 profile＋三个状态文件＋台账全指临时目录；import 前设 env。
  * 运行：node tests/adapter/active-comm.test.mjs（≈15s；无需宿主）。
@@ -159,10 +163,12 @@ t('AC2 intercept 中途 throw → finally 仍清目录，outcome=error', async (
   assert.equal(exitRows().at(-1)?.outcome, 'error', '循环中途异常退出记 error（loop-enter 被覆盖为默认 error 口径）');
 });
 
-t('AC3 模拟重启：残留 → resolveAgent 被调、followup 消息含「请勿重复执行」、归档、端点列出 recovered、bumpConfig', async () => {
+t('AC3 模拟重启：残留 → resolveAgent 被调、followup 消息为合规 UserMessage（id/role/source）且含硬约束文案、risk 字段、归档、端点列出 recovered、bumpConfig', async () => {
   resetComm();
   const now = Date.now();
-  const rec = { id: '1-1-aaaa', pid: 1, phase: 'enter', at: new Date(now - 60_000).toISOString(), sessionId: 'sess-r1', identity: { kind: 'lead', name: 'r1' }, api: { provider: 'p1', model: 'm1' }, purpose: null, payload: { provider: 'p1', model: 'm1', messages: [{ role: 'user', content: 'hi' }], sessionId: 'sess-r1' } };
+  // 残留形态照审查席 B4：payload.messages 是上一轮历史（用户指令），本轮正在流式生成的 tool-call 未落盘——
+  // 这是「最危险窗口」：宿主 ToolCallRecovery 对它合成 0 条，恢复文案必须是硬约束而非「会以错误形式回填」。
+  const rec = { id: '1-1-aaaa', pid: 1, phase: 'enter', at: new Date(now - 60_000).toISOString(), sessionId: 'sess-r1', identity: { kind: 'lead', name: 'r1' }, api: { provider: 'p1', model: 'm1' }, purpose: null, payload: { provider: 'p1', model: 'm1', messages: [{ role: 'user', content: [{ type: 'text', text: '把文件 a.txt 改名成 b.txt' }] }], sessionId: 'sess-r1' } };
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
   fs.writeFileSync(path.join(ACTIVE_DIR, '1-1-aaaa.json'), JSON.stringify(rec));
   const calls = [];
@@ -170,19 +176,33 @@ t('AC3 模拟重启：残留 → resolveAgent 被调、followup 消息含「请�
   const r = await ac.recoverInterruptedComms({ resolveAgent: async (sid) => { calls.push(['resolve', sid]); return agent; }, now, pid: process.pid });
   assert.deepEqual(calls[0], ['resolve', 'sess-r1'], 'resolveAgent 以残留 sessionId 被调');
   assert.equal(calls[1][0], 'followup', '空闲 Agent → followup');
-  const text = calls[1][1].content[0].text;
-  assert.match(text, /请勿重复执行/, '恢复消息含防工具重复执行关键句');
+  const msg = calls[1][1];
+  // P1-1：UserMessage 形态（审查 N1；dsh-session:1783 要求 id 非空字符串，agent-loop:873 无条件读 source.kind）
+  assert.deepEqual(Object.keys(msg).sort(), ['content', 'id', 'role', 'source'], '消息键集＝id/role/source/content');
+  assert.equal(msg.role, 'user');
+  assert.match(msg.id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, 'id 为 UUID（宿主 createUserMessage 同源 randomUUID）');
+  assert.deepEqual(msg.source, { kind: 'user' }, 'source＝MessageSourceMap 已登记的 user 形态');
+  assert.ok(Object.isFrozen(msg), '消息深冻结（宿主 createMessage 产物同样冻结）');
+  assert.equal(msg.content[0].type, 'text');
+  // P1-2：硬约束文案
+  const text = msg.content[0].text;
+  for (const phrase of ac.RECOVERY_HARD_CONSTRAINT_PHRASES) assert.ok(text.includes(phrase), `恢复消息含硬约束句「${phrase}」`);
+  assert.doesNotMatch(text, /以错误形式回填/, '旧文案「会以错误形式回填」在最危险窗口是假陈述，已移除');
+  assert.doesNotMatch(text, /请继续未完成的工作/, '旧文案「请继续未完成的工作」会诱导直接重发工具，已移除');
   assert.match(text, /p1\/m1/, '恢复消息含 provider/model');
+  // risk 字段：残留存在＝可能发出了未落盘的 tool-call
   assert.equal(r.recovered.length, 1);
   assert.equal(r.recovered[0].via, 'followup');
+  assert.equal(r.recovered[0].risk, 'tool-call-possibly-lost', 'recovered 行带 risk 标签');
   assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '残留已归档');
   const arch = jsonFiles(ARCHIVE_DIR);
   assert.equal(arch.length, 1);
   assert.match(arch[0], /-1-1-aaaa\.json$/);
   const archived = JSON.parse(fs.readFileSync(path.join(ARCHIVE_DIR, arch[0]), 'utf8'));
   assert.equal(archived.status, 'recovered');
+  assert.equal(archived.risk, 'tool-call-possibly-lost', '归档带 risk');
   assert.deepEqual(archived.payload, rec.payload, '归档保留完整 payload（可审计）');
-  // 在跑 Agent → steer
+  // 在跑 Agent → steer（同样合规形态）
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
   const rec2 = { ...rec, id: '1-2-bbbb', sessionId: 'sess-r2' };
   fs.writeFileSync(path.join(ACTIVE_DIR, '1-2-bbbb.json'), JSON.stringify(rec2));
@@ -191,7 +211,10 @@ t('AC3 模拟重启：残留 → resolveAgent 被调、followup 消息含「请�
   assert.equal(calls.length, 1, '在跑 Agent 只调 steer、不调 followup');
   assert.equal(calls[0][0], 'steer', '在跑 Agent → steer');
   assert.equal(r2.recovered[0].via, 'steer');
-  assert.match(calls[0][1].content[0].text, /请勿重复执行/);
+  assert.equal(calls[0][1].role, 'user');
+  assert.deepEqual(calls[0][1].source, { kind: 'user' });
+  assert.match(calls[0][1].id, /^[0-9a-f-]{36}$/);
+  assert.ok(ac.RECOVERY_HARD_CONSTRAINT_PHRASES.every((p) => calls[0][1].content[0].text.includes(p)), 'steer 消息同样含硬约束句');
   // 端点
   const handler = createApiHandler({ store: null, modelPoolStore: null, gate: null, getService: () => undefined, env: {}, fs });
   const resp = await handler(new Request('http://x/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ method: 'activeComms.interrupted', params: {} }) }));
@@ -200,6 +223,7 @@ t('AC3 模拟重启：残留 → resolveAgent 被调、followup 消息含「请�
   assert.equal(body.data.interrupted.length, 1, '端点列出上次扫描的中断清单');
   assert.equal(body.data.interrupted[0].status, 'recovered');
   assert.equal(body.data.interrupted[0].via, 'steer');
+  assert.equal(body.data.interrupted[0].risk, 'tool-call-possibly-lost', '端点条目带 risk（测试断言锚）');
   const resp2 = await handler(new Request('http://x/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ method: 'activeComms.list', params: {} }) }));
   assert.deepEqual((await resp2.json()).data, { active: [], max: 200 }, '活跃清单为空（无在钩子里的请求）');
 });
@@ -370,6 +394,94 @@ t('AC8 正常关停：exit 钩子把活跃表标 interrupted-by-shutdown 并**�
   const cancel = ac.scheduleRecovery({ resolveAgent: async () => { throw new Error('should not run'); }, delayMs: 50 });
   cancel();
   await new Promise((r) => setTimeout(r, 80));
+});
+
+t('AC9 payload 序列化永不丢记录（审查 A4）：循环引用／BigInt／函数／宿主对象各落盘 1 文件并带占位', () => {
+  resetComm();
+  // a) 循环引用（之前 JSON.stringify 抛 → beginComm null → 整条丢）
+  const cyc = { provider: 'p', model: 'm' }; cyc.self = cyc;
+  const c1 = ac.beginComm({ sessionId: 'cyc', payload: cyc });
+  assert.ok(c1, '循环引用 payload 仍登记（非 null）');
+  assert.equal(JSON.parse(fs.readFileSync(c1.file, 'utf8')).payload.self, '<circular>', '循环引用以 <circular> 占位');
+  // b) BigInt（之前抛 TypeError）
+  const c2 = ac.beginComm({ sessionId: 'big', payload: { provider: 'p', n: BigInt(42) } });
+  assert.ok(c2, 'BigInt payload 仍登记');
+  assert.equal(JSON.parse(fs.readFileSync(c2.file, 'utf8')).payload.n, '<bigint:42>', 'BigInt 以 <bigint:N> 占位');
+  // c) 函数字段（之前静默丢失）
+  const c3 = ac.beginComm({ sessionId: 'fn', payload: { provider: 'p', cb() {}, onDone: async () => {} } });
+  const p3 = JSON.parse(fs.readFileSync(c3.file, 'utf8')).payload;
+  assert.equal(p3.cb, '<fn>', '函数字段以 <fn> 占位（不丢键）');
+  assert.equal(p3.onDone, '<fn>', 'async 函数同样占位');
+  // d) 宿主对象：AbortSignal／ReadableStream（之前 {} 或抛）、Map
+  const c4 = ac.beginComm({ sessionId: 'host', payload: { provider: 'p', signal: new AbortController().signal, stream: new ReadableStream({ start: (ctl) => ctl.close() }), m: new Map([['k', 1]]) } });
+  const p4 = JSON.parse(fs.readFileSync(c4.file, 'utf8')).payload;
+  assert.equal(p4.signal, '<host-object:AbortSignal>', 'AbortSignal 以宿主对象占位');
+  assert.equal(p4.stream, '<host-object:ReadableStream>');
+  assert.equal(p4.m, '<host-object:Map>');
+  // e) 嵌套 BigInt／undefined 字段／普通数组与对象不受影响
+  const c5 = ac.beginComm({ sessionId: 'nested', payload: { provider: 'p', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], nested: { deep: { big: BigInt(7) } }, u: undefined } });
+  const p5 = JSON.parse(fs.readFileSync(c5.file, 'utf8')).payload;
+  assert.deepEqual(p5.messages, [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }], '普通结构原样');
+  assert.equal(p5.nested.deep.big, '<bigint:7>', '嵌套 BigInt 占位');
+  assert.equal(p5.u, '<undefined>', '显式 undefined 字段保留键');
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 5, '五种 payload 各落盘 1 文件');
+  // f) safeStringify 自身永不抛；replacer 对 getter 抛错的对象回退占位
+  const evil = { get x() { throw new Error('getter boom'); } };
+  assert.equal(typeof ac.safeStringify(evil), 'string', 'getter 抛错也能序列化');
+  assert.equal(JSON.parse(fs.readFileSync(c1.file, 'utf8')).id, c1.id);
+  for (const c of [c1, c2, c3, c4, c5]) ac.endComm(c, {});
+  assert.equal(ac.activeComms.size, 0);
+});
+
+t('AC10 resolveAgent 超时（审查 N7）：永不 resolve 的条目在 resolveTimeoutMs 后归 unrecoverable(resolve-timeout)，后续条目照常恢复', async () => {
+  resetComm();
+  const now = Date.now();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-9-jjjj.json'), JSON.stringify({ id: '1-9-jjjj', pid: 1, at: new Date(now).toISOString(), sessionId: 'hang', api: null, payload: {} }));
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-10-kkkk.json'), JSON.stringify({ id: '1-10-kkkk', pid: 1, at: new Date(now).toISOString(), sessionId: 'ok', api: null, payload: {} }));
+  const order = [];
+  const r = await ac.recoverInterruptedComms({
+    resolveAgent: async (sid) => { order.push(sid); if (sid === 'hang') return new Promise(() => {}); return { status: 'idle', followup() { order.push('followup'); }, steer() {} }; },
+    now, pid: process.pid, resolveTimeoutMs: 50,
+  });
+  assert.equal(r.unrecoverable.length, 1);
+  assert.equal(r.unrecoverable[0].id, '1-9-jjjj');
+  assert.equal(r.unrecoverable[0].reason, 'resolve-timeout', '超时原因标签');
+  assert.equal(r.unrecoverable[0].risk, 'tool-call-possibly-lost', '超时条目仍带 risk');
+  assert.equal(r.recovered.length, 1, '后续条目照常恢复');
+  assert.equal(r.recovered[0].id, '1-10-kkkk');
+  // 目录枚举顺序（readdirSync 字典序：'1-10-kkkk' < '1-9-jjjj'）不受本模块控制，故只断言相对顺序：
+  // ok 的 resolve 先于其 followup；两条都被 resolve；挂死条目的超时不阻止 ok 走完。
+  assert.equal(order.filter((x) => x !== 'followup').sort().join(','), 'hang,ok', '两条残留都被 resolve');
+  assert.ok(order.indexOf('ok') < order.indexOf('followup'), 'ok 的 followup 在其 resolve 之后');
+  assert.equal(order.length, 3, '挂死条目不产生额外调用');
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '两条都归档（挂死的也不留死行）');
+  assert.equal(ac.RESOLVE_TIMEOUT_MS, 30_000, '生产默认 30s');
+});
+
+t('AC11 IMAGE_OFFLOAD 放回宿主（审查 N5）：outcome 记 error 而非 loop-enter，errorNote 专属', async () => {
+  resetComm();
+  h.saveRegistry([{ provider: 'fake-alpha', model: 'm1', available: true }]);
+  h.writeState({ mainApi: null });
+  const err = { code: 'IMAGE_OFFLOAD_REQUIRED', message: 'pi-ai request images exceed the route image budget; must be offloaded', offloadImages: 3 };
+  const next = async () => iterOf([{ type: 'finish', reason: { kind: 'error', failure: err } }]);
+  const comm = ac.beginComm({ sessionId: 'img-off', payload: {} });
+  comm.outcome = 'loop-enter'; // 进循环时 enterLoopGated 的设值
+  const reqCtx = { identity: { kind: 'subagent', sessionId: 'img-off' }, notified: new Set(), comm };
+  const res = await h.handleDisallowed({ provider: 'ghost-out', model: 'x', sessionId: 'img-off', messages: [] }, next, null, null, { sleepMs: 2, firstChunkTimeoutMs: 500, ledgerFile: LEDGER }, reqCtx);
+  const out = await drain(res);
+  assert.equal(out.at(-1).reason.failure.code, 'IMAGE_OFFLOAD_REQUIRED', '仍以 error finish 放回宿主（既有行为不变）');
+  assert.equal(comm.outcome, 'error', '放回宿主＝钩子以错误退出，不是 loop-enter');
+  assert.equal(comm.errorNote, 'image-offload-returned-to-host', '专属 errorNote（流尾 noteChunk 不覆盖）');
+  // 流尾收尾路径（wrapStreamThenEnd）看到 finish{error} 也不覆盖专属 note
+  const comm2 = ac.beginComm({ sessionId: 'img-off-2', payload: {} });
+  comm2.outcome = 'error'; comm2.errorNote = 'image-offload-returned-to-host';
+  const wrapped = h.wrapStreamThenEnd(iterOf([{ type: 'finish', reason: { kind: 'error', failure: err } }]), comm2, { ledgerFile: LEDGER });
+  await drain(wrapped);
+  assert.equal(comm2.outcome, 'error');
+  assert.equal(comm2.errorNote, 'image-offload-returned-to-host', 'noteChunk 不覆盖已设的专属 note');
+  assert.ok(exitRows().some((r) => r.id === comm2.id && r.outcome === 'error' && r.note === 'image-offload-returned-to-host'), 'comm-exit 行带专属 note');
+  ac.endComm(comm, { ledgerFile: LEDGER });
 });
 
 t('清理: 删临时目录', () => {

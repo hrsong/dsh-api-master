@@ -68,7 +68,7 @@ body `{"method":"...","params":{...}}`；成功 200 `{"ok":true,"data":...}`；�
 | `killswitch.get` / `killswitch.set` | 杀开关状态读（`{disabled, markerPath}`，实时 stat）/标志文件写删（`{disabled:boolean}`，true 建 false 删；面板「停用插件」开关用，2026-12-03） |
 | `config.version` | 配置版本读（`{version, bumpedAt, lastSource}`，2026-12-03 模型库跟随）：`version`＝config-signal 单调递增版本号，任一依赖写成功／宿主 `llm/adapters-updated` 事件／`providers.list` 返回集变化均 +1；面板打开期间每 3s 轮询此端点，版本变了才重拉 `providers.list` |
 | `activeComms.list` | 活跃 LLM 通信清单（`{active:[{id,at,sessionId,api,outcome}], max:200}`，2026-12-04）：此刻正在钩子里的请求索引（不含 payload）。正常状态恒为空；非空＝有请求在钩子内（含流尚未消费完） |
-| `activeComms.interrupted` | 上次重启中断清单（`{interrupted:[{id,sessionId,api,at,pid,status,via?,reason?,archivedAt?,archivedTo?}], scannedAt}`）：`status`＝`recovered`（已 followup/steer 让会话继续，`via` 标明走哪条）／`unrecoverable`（会话已删或宿主拒绝，`reason` 带原因）／`stale`（残留超 24h 且 pid≠当前，归档不恢复）；机制见 §6.5 |
+| `activeComms.interrupted` | 上次重启中断清单（`{interrupted:[{id,sessionId,api,at,pid,status,risk,via?,reason?,archivedAt?,archivedTo?}], scannedAt}`）：`status`＝`recovered`（已 followup/steer 让会话继续，`via` 标明走哪条）／`unrecoverable`（会话已删、宿主拒绝或 `resolve-timeout`，`reason` 带原因）／`stale`（残留超 24h 且 pid≠当前，归档不恢复）；`risk` 恒为 `'tool-call-possibly-lost'`（残留存在＝可能发出了未落盘的 tool-call，2026-12-05 审查 A6）；机制见 §6.5 |
 
 旧字段 `window`（可用时段单串）只读兼容一版：读到取补集转禁用段，写回只用 `disabledWindows`
 （`lib/model-pool.mjs:16-21`）。`pool` 槽位 schema 与旧版 provider 级兼容口径见 `lib/pool.mjs:14-21`。
@@ -124,27 +124,41 @@ WARN 提示手动迁移（`hook-core.mjs:430-437`，迁移记录见 docs/DEPLOYM
   `opts.commMaxStreamMs` 测试注入）内未收尾 → 按 `error` 强制收尾＋WARN（用户「不出现死台账」）。流内
   `finish{kind:'error'|'aborted'}` 分片会把 outcome 修正为 error／aborted（失败的流不记 success）。
 - **重启恢复**（`apply` 启动后延迟 `RECOVER_DELAY_MS`=5s，`scheduleRecovery`）：扫 `active-llm/` 每个残留＝被中断的通信
-  → `ctx.get('sessionController').resolveAgent(sessionId)` 取活 Agent → 空闲 `agent.followup(恢复消息)`／在跑
+  → `ctx.get('sessionController').resolveAgent(sessionId)` 取活 Agent（单条超时 `RESOLVE_TIMEOUT_MS`=30s，超时归
+  `unrecoverable` reason `resolve-timeout`，不阻塞后续条目）→ 空闲 `agent.followup(恢复消息)`／在跑
   `agent.steer(恢复消息)`。**不重放 payload 到 `llm.stream`**（原调用栈已死、接收方不存在、绕过 ToolCallRecovery）。
-  恢复消息原文：`[api-master 恢复] 上次宿主重启中断了本会话的一次请求（${provider}/${model}，${at}）。请继续未完成的
-  工作；已发出的工具调用若结果丢失会以错误形式回填，请勿重复执行已完成的操作。`
-  工具重复执行的真正防线＝宿主 `ToolCallRecovery`（会话重开时把「有 tool-call 无 tool/result」的调用合成 error result
-  回填、不重执行；`dsh-session/lib/index.js:1333-1381` `openTurnClosers`、`:1387-1480` `ToolCallRecovery`）；
-  followup/steer 走 agent-loop 正规路径自动受它保护。每条恢复独立 try/catch；有 recovered 即 `bumpConfig('comm-recovered')`。
+  恢复消息是合规 `UserMessage`（`buildUserMessage`：`id`=随机 UUID、`role:'user'`、`source:{kind:'user'}`、`content` 文本块，
+  与宿主 `createUserMessage` 产物逐字段同形——缺 `source` 则 agent-loop :873 解引用抛 TypeError，缺 `id` 则会话重开时
+  dsh-session :1783「lacks an identified message」永久打不开）。原文：
+  `[api-master 恢复] 宿主在上次响应中途中断（${provider}/${model}，${at}）。你上次的回复可能包含工具调用，其执行结果已丢失。在执行任何工具之前，必须先用文字向用户汇报你打算做什么并等待确认。不要重复执行可能已执行过的操作。`
+  每条恢复独立 try/catch；有 recovered 即 `bumpConfig('comm-recovered')`。
+- **工具重复执行的边界（审查 AUDIT_COMM_LEDGER_20261205 §A6／B4 实证，如实声明）**：宿主 `ToolCallRecovery`
+  （`dsh-session/lib/index.js:1333-1381` `openTurnClosers`、`:1387-1480`）只对**已持久化** `assistant/message` 里的
+  tool-call 块合成 error result；kill 发生在流式 tool-call 中途（`assistant/message` 尚未 settle 落盘，`dsh-agent-loop`
+  :904/:962）时日志里没有 tool-call，合成 0 条——**该窗口无机制保证**。本插件的程序性防线是：残留文件存在＝enter 后无 exit
+  ＝一律标 `risk:'tool-call-possibly-lost'`（`activeComms.interrupted` 每条带此字段，归档同带），恢复文案为硬约束（上段原文，
+  首句禁止直接调工具）。这是「强提示＋用户确认」，不是「机制保证」；行为级验证须在 3082 以 kill -9＋幂等标记文件实测
+  （审查报告 §4 R3/R4）。
 - **结局归档**（`<activeLedgerPath>/active-llm-archive/<ts>-<id>.json`，保留完整 payload 可审计）：`recovered`／
-  `unrecoverable`（会话已删 `session/not-found`、`session/writer-held`、无 sessionId、sessionController 不可得——带 `reason`）／
-  `stale`（mtime 超 24h 且 pid≠当前，不尝试恢复，防远古残留触发）。
-- **正常关停 vs 意外中断**：`installExitHooks` 在 `process.on('exit')`／SIGINT／SIGTERM 把活跃表全部标
-  `interrupted-by-shutdown` 并删行——只有 kill -9／崩溃才留残留，正是要检测的对象。
+  `unrecoverable`（会话已删 `session/not-found`、`session/writer-held`、无 sessionId、sessionController 不可得、
+  `resolve-timeout`——带 `reason`）／`stale`（mtime 超 24h 且 pid≠当前，不尝试恢复，防远古残留触发）。
+- **正常关停也恢复**（`296af60`，用户裁决「重启中断的钩子在重启后应恢复」）：`installExitHooks` 在 `process.on('exit')`／
+  SIGINT／SIGTERM 把活跃表标 `interrupted-by-shutdown` 并**保留文件**（写入 `shutdown`/`shutdownAt`），重启后与 kill -9 残留
+  走同一条恢复路径。Windows `Stop-Process` 走 TerminateProcess 不触发这三个钩子，文件自然残留。
+- **payload 永不丢记录**（审查 A4）：`safeStringify` 带 replacer——BigInt→`"<bigint:N>"`、函数→`"<fn>"`、循环引用→
+  `"<circular>"`、宿主对象（AbortSignal／ReadableStream／Map 等）→`"<host-object:Type>"`、显式 undefined 字段→`"<undefined>"`；
+  任何情况都落盘（此前循环引用／BigInt 会让 `beginComm` 返 null 整条丢）。
 - **防泄露**：内存表 `activeComms` 只存索引（不存 payload）、退出必删；上限 `ACTIVE_COMMS_MAX`=200，超限 WARN 并拒登记
   （payload 不落盘）。`beginComm`/`endComm`/恢复全程 try/catch，写盘失败不影响请求。
 - **宿主签名依据**（lead 在 3082 实测时对照）：`resolveAgent` `dsh-api-session-controller/lib/index.js:3979-3981` →
   `:175-211` 返回 Agent 或 `{error}`；`followup`/`steer` `dsh-agent/lib/types/runtime-types.d.ts:220/:228`
-  （`status: 'idle'|'running'` :174）。恢复消息按 `{content:[{type:'text',text}]}` 组装，与 `dsh-session` 合成
-  tool/result 的 content 块同形（`dsh-session/lib/index.js:1453-1456`）。
-- **测试**：`tests/adapter/active-comm.test.mjs`（9 例：五类出口零残留／throw 清目录／模拟重启 followup＋steer／
-  resolveAgent 失败 unrecoverable／上限 200／24h stale／流尾收尾＋保险／关停钩子／清理）；三组反证（禁 finally、
-  禁 followup/steer、禁 stale 判定）各自使用例红。**现役 3080 未实装**，须在 3082 测试环境经历多次真实重启验证。
+  （`status: 'idle'|'running'` :174）；`UserMessage` 字段 `dsh-llm/lib/types/message.d.ts:124-146`，宿主 `createUserMessage`
+  `dsh-llm/lib/index.js:60-65`（`id: brandString(randomUUID())`，`brandString` 运行时恒等 `dsh-brand/lib/index.js:20-22`）。
+  本插件零静态宿主依赖且 `LlmService` 不暴露 `createUserMessage`，故 `buildUserMessage` 按同一形态自造。
+- **测试**：`tests/adapter/active-comm.test.mjs`（12 例：五类出口零残留／throw 清目录／模拟重启合规消息＋硬约束＋risk／
+  resolveAgent 失败／上限 200／24h stale／流尾收尾＋保险／关停保留文件／payload 序列化永不丢／resolveAgent 超时／
+  IMAGE_OFFLOAD outcome=error／清理）；四组反证（裸 content、旧软文案、裸 JSON.stringify、无超时＋不设 N5 outcome）各自红。
+  **现役 3080 未实装**，须在 3082 测试环境经历多次真实重启验证。
 
 ## 7. 安装与部署
 
@@ -155,7 +169,7 @@ WARN 提示手动迁移（`hook-core.mjs:430-437`，迁移记录见 docs/DEPLOYM
 ## 8. 测试快速开始
 
 ```bash
-npm test        # 十一套件（基线 351 例＋active-comm 9 例；清单与计数演进见 docs/TESTING.md）
+npm test        # 十一套件（基线 351 例＋active-comm 12 例；清单与计数演进见 docs/TESTING.md）
 npm run test:core       # 钩子核心套件（hook-core.test.mjs）
 npm run test:isolated   # 隔离家目录跑测试（scripts/test-isolated.ps1）
 ```
