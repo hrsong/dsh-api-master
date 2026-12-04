@@ -1,0 +1,367 @@
+/**
+ * tests/adapter/active-comm.test.mjs — LLM 活跃通信台账＋重启后恢复（用户 2026-12-04）
+ *
+ * 用例（派单既定效果 ①-⑥ ＋ 补充）：
+ *   AC1 钩子正常走完（辅助 passNative / 身份 unknown / 队内直通成功 / 循环成功 / 单飞门跟随）→ 目录无残留，outcome 正确
+ *   AC2 intercept 中途 throw → finally 仍清目录（outcome=error）
+ *   AC3 模拟重启：手工放残留 → recoverInterruptedComms → resolveAgent 被调、followup/steer 二选一被调且消息含
+ *      「请勿重复执行」；残留归档；activeComms.interrupted 端点列出 recovered；bumpConfig('comm-recovered')
+ *   AC4 resolveAgent 失败（返回 {error} / 抛）→ unrecoverable，不抛
+ *   AC5 超上限 200 → 拒登记＋WARN（payload 不落盘）
+ *   AC6 24h 以上残留（pid≠当前）→ 归档 stale 不恢复
+ *   AC7 流未消费完＝仍在活跃（wrapStreamThenEnd：success 出口的流被消费到 done 才删行；流中途 throw→error）
+ *   AC8 正常关停：installExitHooks 的标记把活跃表清空、outcome=interrupted-by-shutdown
+ *
+ * 环境隔离同 hook-core.test.mjs：假 profile＋三个状态文件＋台账全指临时目录；import 前设 env。
+ * 运行：node tests/adapter/active-comm.test.mjs（≈15s；无需宿主）。
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const ISOL_HOME = fs.mkdtempSync(path.join(os.tmpdir(), `active-comm-home-${process.pid}-`));
+process.env.USERPROFILE = ISOL_HOME;
+process.env.HOME = ISOL_HOME;
+delete process.env.API_MASTER_DISABLE;
+delete process.env.LLM_PRE_SEND_DISABLE;
+if (process.env.DSH_HOME) delete process.env.DSH_HOME;
+const PROFILE_NAME = 'active-comm-test';
+const PROFILE_DIR = path.join(ISOL_HOME, '.dsh', 'profiles', PROFILE_NAME);
+process.env.DSH_PROFILE = PROFILE_NAME;
+fs.mkdirSync(PROFILE_DIR, { recursive: true });
+fs.writeFileSync(path.join(PROFILE_DIR, 'cordis.patch.yml'), [
+  '- id: agent-default-model',
+  '  config:',
+  '    provider: zai-coding-cn',
+  '    model: glm-5.3',
+  '- id: subagent-model-selection-settings',
+  '  name: "@deepseek-ai/dsh-tool-subagent/model-selection-settings"',
+  '  config:',
+  '    enabled: true',
+  '    allowedModels:',
+    '      - provider: fake-alpha',
+    '        model: m1',
+  '',
+].join('\n'), 'utf8');
+
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), `active-comm-${process.pid}-`));
+process.env.API_MASTER_STATE_FILE = path.join(TMP, 'state.json');
+process.env.API_MASTER_REGISTRY_FILE = path.join(TMP, 'registry.json');
+process.env.API_MASTER_LIMITS_FILE = path.join(TMP, 'limits.json');
+
+const h = await import('../../lib/adapter/hook-core.mjs');
+const ac = await import('../../lib/adapter/active-comm.mjs');
+const { bumpConfig, configVersionNow, configBumpSource, resetConfigSignalForTest } = await import('../../lib/config-signal.mjs');
+const { createApiHandler } = await import('../../lib/index.js');
+
+const LEDGER = path.join(TMP, 'ledger.jsonl');
+const ACTIVE_ROOT = path.join(TMP, 'comm-root');
+const ACTIVE_DIR = path.join(ACTIVE_ROOT, 'active-llm');
+const ARCHIVE_DIR = path.join(ACTIVE_ROOT, 'active-llm-archive');
+ac.setActiveLedgerPath(ACTIVE_ROOT);
+
+const okChunk = { type: 'token' };
+const stopChunk = { type: 'finish', reason: { kind: 'stop' } };
+const iterOf = (chunks) => (async function* g() { yield* chunks; })();
+const okNext = async () => iterOf([okChunk, stopChunk]);
+const drain = async (s) => { const out = []; for await (const c of s) out.push(c); return out; };
+const rtSub = (sid) => ({ ctx: { get: (n) => (n === 'sessions' ? { list: () => [{ id: sid, header: { origin: 'subagent', delegationDepth: 1 } }] } : undefined) } });
+const jsonFiles = (dir) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((n) => n.endsWith('.json')) : []);
+const exitRows = () => (fs.existsSync(LEDGER) ? fs.readFileSync(LEDGER, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.event === 'comm-exit') : []);
+let logs = [];
+const origWarn = console.warn;
+test.beforeEach(() => { logs = []; console.log = (...a) => logs.push(a.join(' ')); console.warn = (...a) => logs.push(a.join(' ')); });
+test.afterEach(() => { console.log = console.log; console.warn = origWarn; });
+
+/** 单跑门控（排障用）：AC_ONLY=AC3 node tests/adapter/active-comm.test.mjs 只跑名字含 AC3 的用例。 */
+const ONLY = typeof process.env.AC_ONLY === 'string' && process.env.AC_ONLY.trim() !== '' ? process.env.AC_ONLY.trim() : '';
+const t = (name, fn) => {
+  if (ONLY && !name.includes(ONLY)) return;
+  if (ONLY) test(name, { timeout: 60_000 }, fn); else test(name, fn);
+};
+
+/** 每个用例前：清活跃表＋目录＋台账，保证隔离。 */
+function resetComm() {
+  for (const e of [...ac.activeComms.values()]) ac.endComm(e, {});
+  ac.activeComms.clear();
+  fs.rmSync(ACTIVE_DIR, { recursive: true, force: true });
+  fs.rmSync(ARCHIVE_DIR, { recursive: true, force: true });
+  fs.rmSync(LEDGER, { force: true });
+}
+
+t('AC1 正常走完：五类出口目录零残留，outcome 逐类正确', async () => {
+  resetComm();
+  // a) 辅助请求 → native
+  let res = await h.intercept({ provider: 'aux', model: 'am', sessionId: 's-aux', purpose: 'session-title' }, okNext, rtSub('s-aux'), null, { ledgerFile: LEDGER });
+  await drain(res);
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '辅助请求退出后无残留');
+  // b) 身份 unknown → native
+  res = await h.intercept({ provider: 'ghost', model: 'g' }, okNext, rtSub('s-none'), null, { ledgerFile: LEDGER });
+  await drain(res);
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '身份 unknown 退出后无残留');
+  // c) 队内直通成功 → success（流消费完才删行，见 AC7）
+  h.saveRegistry([]);
+  h.writeState({ mainApi: { provider: 'fake-alpha', model: 'm1' } });
+  res = await h.intercept({ provider: 'fake-alpha', model: 'm1', sessionId: 's-hit' }, okNext, rtSub('s-hit'), null, { ledgerFile: LEDGER });
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 1, 'success 出口：流尚未消费 → 仍在活跃目录');
+  await drain(res);
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '流消费完 → 删行');
+  // d) 队内直通：前两发失败第三发成功（G1 形态，不依赖队列编排）→ success，api 记实际发出者
+  h.saveRegistry([]);
+  h.writeState({ mainApi: { provider: 'fake-alpha', model: 'm1' } });
+  let tries = 0;
+  const nextG1 = async () => { tries += 1; if (tries < 3) throw new Error('flaky'); return iterOf([okChunk, stopChunk]); };
+  res = await h.intercept({ provider: 'fake-alpha', model: 'm1', sessionId: 's-g1' }, nextG1, rtSub('s-g1'), null, { ledgerFile: LEDGER, preLoopDelayMs: 0, firstChunkTimeoutMs: 200 });
+  await drain(res);
+  assert.equal(tries, 3, '第三发成功');
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '直通成功退出后无残留');
+  // e) 单飞门跟随：在跑循环成功 → 跟随者重发成功 → success
+  const sid = 's-sf';
+  let leaderRounds = 0;
+  const ac1 = new AbortController();
+  const leaderNext = async () => { throw new Error('down'); };
+  const leaderP = h.intercept({ provider: 'sf-lead', model: 'lm', sessionId: sid }, leaderNext, rtSub(sid), ac1.signal, { sleepMs: 20, firstChunkTimeoutMs: 100, ledgerFile: LEDGER, preLoopDelayMs: 0, onRound: () => { leaderRounds += 1; } });
+  await new Promise((r) => setTimeout(r, 60));
+  const followerNext = async () => iterOf([okChunk, stopChunk]);
+  const followerP = h.intercept({ provider: 'sf-follow', model: 'fm', sessionId: sid }, followerNext, rtSub(sid), null, { sleepMs: 20, firstChunkTimeoutMs: 500, ledgerFile: LEDGER, preLoopDelayMs: 0 });
+  await new Promise((r) => setTimeout(r, 60));
+  ac1.abort(); // 在跑循环 abort → 跟随者按 abort 口径放行 → aborted
+  await drain(await leaderP).catch(() => {});
+  await drain(await followerP).catch(() => {});
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '单飞门两请求退出后无残留');
+  const rows = exitRows();
+  const outcomes = rows.map((r) => r.outcome);
+  assert.equal(outcomes.filter((o) => o === 'native').length, 2, '辅助＋unknown 各一条 native');
+  assert.equal(outcomes.filter((o) => o === 'success').length, 2, '队内直通＋循环成功各一条 success');
+  assert.equal(outcomes.filter((o) => o === 'aborted').length, 2, '单飞门 leader abort＋跟随者随 abort 各一条 aborted');
+  assert.equal(rows.find((r) => r.outcome === 'success' && r.sessionId === 's-g1')?.api?.provider, 'fake-alpha', '直通成功的 comm-exit 行 api 记实际发出者');
+  assert.equal(rows.find((r) => r.outcome === 'native' && r.sessionId === 's-aux')?.identity?.kind, 'auxiliary', '辅助请求 comm-exit 行 identity.kind=auxiliary');
+  assert.equal(ac.activeComms.size, 0, '内存活跃表清空');
+});
+
+t('AC2 intercept 中途 throw → finally 仍清目录，outcome=error', async () => {
+  resetComm();
+  // 真实的中途 throw 路径：next 抛错会被 confirmSend 捕获为失败（到不了外层），故用 opts.onRound 回调抛错
+  // （handleDisallowed 轮首调用、无 try/catch → enterLoopGated catch 清门后原样上抛 → intercept 外层 finally）。
+  h.saveRegistry([]);
+  h.writeState({ mainApi: { provider: 'fake-alpha', model: 'm1' } });
+  const failNext = async () => iterOf([{ type: 'finish', reason: { kind: 'error', failure: { code: 'FATAL', message: 'x' } } }]);
+  const boom = () => { throw new Error('hook boom'); };
+  await assert.rejects(
+    h.intercept({ provider: 'fake-alpha', model: 'm1', sessionId: 's-throw' }, failNext, rtSub('s-throw'), null, { ledgerFile: LEDGER, preLoopDelayMs: 0, firstChunkTimeoutMs: 200, sleepMs: 5, onRound: boom }),
+    /hook boom/,
+  );
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, 'throw 出口 finally 清目录');
+  assert.equal(ac.activeComms.size, 0, '内存表清空');
+  assert.equal(h.runningLoops.size, 0, '单飞门也清表');
+  assert.equal(exitRows().at(-1)?.outcome, 'error', '循环中途异常退出记 error（loop-enter 被覆盖为默认 error 口径）');
+});
+
+t('AC3 模拟重启：残留 → resolveAgent 被调、followup 消息含「请勿重复执行」、归档、端点列出 recovered、bumpConfig', async () => {
+  resetComm();
+  const now = Date.now();
+  const rec = { id: '1-1-aaaa', pid: 1, phase: 'enter', at: new Date(now - 60_000).toISOString(), sessionId: 'sess-r1', identity: { kind: 'lead', name: 'r1' }, api: { provider: 'p1', model: 'm1' }, purpose: null, payload: { provider: 'p1', model: 'm1', messages: [{ role: 'user', content: 'hi' }], sessionId: 'sess-r1' } };
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-1-aaaa.json'), JSON.stringify(rec));
+  const calls = [];
+  const agent = { status: 'idle', followup: (m) => calls.push(['followup', m]), steer: (m) => calls.push(['steer', m]) };
+  const r = await ac.recoverInterruptedComms({ resolveAgent: async (sid) => { calls.push(['resolve', sid]); return agent; }, now, pid: process.pid });
+  assert.deepEqual(calls[0], ['resolve', 'sess-r1'], 'resolveAgent 以残留 sessionId 被调');
+  assert.equal(calls[1][0], 'followup', '空闲 Agent → followup');
+  const text = calls[1][1].content[0].text;
+  assert.match(text, /请勿重复执行/, '恢复消息含防工具重复执行关键句');
+  assert.match(text, /p1\/m1/, '恢复消息含 provider/model');
+  assert.equal(r.recovered.length, 1);
+  assert.equal(r.recovered[0].via, 'followup');
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '残留已归档');
+  const arch = jsonFiles(ARCHIVE_DIR);
+  assert.equal(arch.length, 1);
+  assert.match(arch[0], /-1-1-aaaa\.json$/);
+  const archived = JSON.parse(fs.readFileSync(path.join(ARCHIVE_DIR, arch[0]), 'utf8'));
+  assert.equal(archived.status, 'recovered');
+  assert.deepEqual(archived.payload, rec.payload, '归档保留完整 payload（可审计）');
+  // 在跑 Agent → steer
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  const rec2 = { ...rec, id: '1-2-bbbb', sessionId: 'sess-r2' };
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-2-bbbb.json'), JSON.stringify(rec2));
+  calls.length = 0;
+  const r2 = await ac.recoverInterruptedComms({ resolveAgent: async () => ({ status: 'running', followup: agent.followup, steer: agent.steer }), now, pid: process.pid });
+  assert.equal(calls.length, 1, '在跑 Agent 只调 steer、不调 followup');
+  assert.equal(calls[0][0], 'steer', '在跑 Agent → steer');
+  assert.equal(r2.recovered[0].via, 'steer');
+  assert.match(calls[0][1].content[0].text, /请勿重复执行/);
+  // 端点
+  const handler = createApiHandler({ store: null, modelPoolStore: null, gate: null, getService: () => undefined, env: {}, fs });
+  const resp = await handler(new Request('http://x/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ method: 'activeComms.interrupted', params: {} }) }));
+  const body = await resp.json();
+  assert.equal(resp.status, 200);
+  assert.equal(body.data.interrupted.length, 1, '端点列出上次扫描的中断清单');
+  assert.equal(body.data.interrupted[0].status, 'recovered');
+  assert.equal(body.data.interrupted[0].via, 'steer');
+  const resp2 = await handler(new Request('http://x/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ method: 'activeComms.list', params: {} }) }));
+  assert.deepEqual((await resp2.json()).data, { active: [], max: 200 }, '活跃清单为空（无在钩子里的请求）');
+});
+
+t('AC4 resolveAgent 失败（{error}／抛／无 sessionId）→ unrecoverable，不抛', async () => {
+  resetComm();
+  const now = Date.now();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-3-cccc.json'), JSON.stringify({ id: '1-3-cccc', pid: 1, at: new Date(now).toISOString(), sessionId: 'gone', api: { provider: 'p', model: 'm' }, payload: {} }));
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-4-dddd.json'), JSON.stringify({ id: '1-4-dddd', pid: 1, at: new Date(now).toISOString(), sessionId: 'boom', api: null, payload: {} }));
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-5-eeee.json'), JSON.stringify({ id: '1-5-eeee', pid: 1, at: new Date(now).toISOString(), sessionId: null, api: null, payload: {} }));
+  const r = await ac.recoverInterruptedComms({ resolveAgent: async (sid) => { if (sid === 'gone') return { error: new Error('session "gone" not found') }; throw new Error('resume failed'); }, now, pid: process.pid });
+  assert.equal(r.recovered.length, 0);
+  assert.equal(r.unrecoverable.length, 3);
+  assert.match(r.unrecoverable.find((x) => x.id === '1-3-cccc').reason, /not found/);
+  assert.match(r.unrecoverable.find((x) => x.id === '1-4-dddd').reason, /resume failed/);
+  assert.match(r.unrecoverable.find((x) => x.id === '1-5-eeee').reason, /无 sessionId/);
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '无法恢复的也归档（不留死台账）');
+  assert.ok(logs.some((l) => l.includes('无法恢复')), '打一行 warn');
+  // 无 resolveAgent（宿主服务缺席）→ unrecoverable
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-6-ffff.json'), JSON.stringify({ id: '1-6-ffff', pid: 1, at: new Date(now).toISOString(), sessionId: 'x', api: null, payload: {} }));
+  const r2 = await ac.recoverInterruptedComms({ now, pid: process.pid });
+  assert.equal(r2.unrecoverable.length, 1);
+  assert.match(r2.unrecoverable[0].reason, /sessionController 不可得/);
+});
+
+t('AC5 超上限 200 → 拒登记＋WARN，payload 不落盘；退出后恢复登记', () => {
+  resetComm();
+  const made = [];
+  for (let i = 0; i < ac.ACTIVE_COMMS_MAX; i += 1) {
+    const c = ac.beginComm({ sessionId: `s-${i}`, api: { provider: 'p', model: 'm' }, payload: { i } });
+    assert.ok(c, `第 ${i + 1} 条应登记成功`);
+    made.push(c);
+  }
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 200);
+  const over = ac.beginComm({ sessionId: 'overflow', payload: { secret: 'X' } });
+  assert.equal(over, null, '第 201 条拒登记');
+  assert.ok(logs.some((l) => l.includes('活跃通信台账已满')), '打 WARN');
+  assert.ok(!fs.readdirSync(ACTIVE_DIR).some((n) => n.includes('overflow')), '溢出条目不落盘');
+  ac.endComm(made[0], {});
+  assert.equal(ac.activeComms.size, 199);
+  const again = ac.beginComm({ sessionId: 'again', payload: {} });
+  assert.ok(again, '退出一条后可再登记');
+  for (const c of made) ac.endComm(c, {});
+  ac.endComm(again, {});
+  assert.equal(ac.activeComms.size, 0);
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0);
+});
+
+t('AC6 24h 以上残留（pid≠当前）→ 归档 stale 不恢复；同 pid 不判 stale', async () => {
+  resetComm();
+  const now = Date.now();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  const old = path.join(ACTIVE_DIR, '1-7-gggg.json');
+  fs.writeFileSync(old, JSON.stringify({ id: '1-7-gggg', pid: 1, at: new Date(now - 25 * 3600_000).toISOString(), sessionId: 'old', api: null, payload: {} }));
+  const past = new Date(now - 25 * 3600_000);
+  fs.utimesSync(old, past, past);
+  const samePid = path.join(ACTIVE_DIR, `${process.pid}-7-hhhh.json`);
+  fs.writeFileSync(samePid, JSON.stringify({ id: `${process.pid}-7-hhhh`, pid: process.pid, at: new Date(now - 25 * 3600_000).toISOString(), sessionId: 'mine', api: null, payload: {} }));
+  fs.utimesSync(samePid, past, past);
+  const calls = [];
+  const r = await ac.recoverInterruptedComms({ resolveAgent: async (sid) => { calls.push(sid); return { status: 'idle', followup() {}, steer() {} }; }, now, pid: process.pid });
+  assert.equal(r.stale.length, 1, '远古残留归档 stale');
+  assert.equal(r.stale[0].id, '1-7-gggg');
+  assert.equal(r.stale[0].reason, 'stale-over-24h');
+  assert.deepEqual(calls, ['mine'], 'stale 不调 resolveAgent；同 pid 的残留仍尝试恢复');
+  assert.equal(r.recovered[0]?.id, `${process.pid}-7-hhhh`);
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0);
+  const st = JSON.parse(fs.readFileSync(path.join(ARCHIVE_DIR, jsonFiles(ARCHIVE_DIR).find((n) => n.includes('1-7-gggg'))), 'utf8'));
+  assert.equal(st.status, 'stale');
+});
+
+t('AC7 流未消费完＝仍在活跃；流 throw → error；调用方提前 return → 删行', async () => {
+  resetComm();
+  h.saveRegistry([]);
+  h.writeState({ mainApi: { provider: 'fake-alpha', model: 'm1' } });
+  // a) 提前 return（for await break）
+  const res = await h.intercept({ provider: 'fake-alpha', model: 'm1', sessionId: 's-brk' }, okNext, rtSub('s-brk'), null, { ledgerFile: LEDGER });
+  for await (const c of res) { break; }
+  await new Promise((r) => setImmediate(r));
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, 'break 触发 return() → 删行');
+  // b) 流内以 finish{kind:'error'} 分片收尾（replayable 已提交后源出错的 v4.17 口径；此处经辅助请求的原生流直给）
+  //    → 包装层识别 finish 分片，outcome 记 error（不把失败流记成 success）
+  const errFinish = { type: 'finish', reason: { kind: 'error', failure: { code: 'E', message: 'stream broke' } } };
+  const res2 = await h.intercept({ provider: 'aux', model: 'am', sessionId: 's-bad', purpose: 'session-title' }, async () => iterOf([okChunk, errFinish]), rtSub('s-bad'), null, { ledgerFile: LEDGER });
+  const got = await drain(res2);
+  assert.equal(got.length, 2, '块原样透传（含收尾分片）');
+  assert.equal(got.at(-1).reason.kind, 'error', '收尾分片形状不变');
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '流收尾后删行');
+  assert.equal(ac.activeComms.size, 0);
+  const tail = exitRows().at(-1);
+  assert.equal(tail.outcome, 'error', '流内 error finish 记 error（native 被修正）');
+  assert.equal(tail.note, 'stream-finished-with-error');
+  // b2) finish{kind:'aborted'} → aborted
+  const abFinish = { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'aborted by caller' } } };
+  const res2b = await h.intercept({ provider: 'aux', model: 'am', sessionId: 's-ab', purpose: 'compaction' }, async () => iterOf([abFinish]), rtSub('s-ab'), null, { ledgerFile: LEDGER });
+  await drain(res2b);
+  assert.equal(exitRows().at(-1).outcome, 'aborted');
+  assert.equal(exitRows().at(-1).note, 'stream-finished-aborted');
+  // c) 进程被杀的模拟：流未消费、不 endComm → 文件留着（这就是重启后要检测的残留）
+  const c = ac.beginComm({ sessionId: 'killed', payload: { big: 'payload' } });
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 1, '未退出的通信留在目录');
+  const rec = JSON.parse(fs.readFileSync(c.file, 'utf8'));
+  assert.deepEqual(rec.payload, { big: 'payload' }, 'payload 完整存（用户裁决）');
+  assert.equal(rec.phase, 'enter');
+  assert.equal(rec.pid, process.pid);
+  assert.match(rec.id, /^\d+-\d+-[0-9a-f]+$/);
+  assert.ok(!JSON.stringify([...ac.activeComms.values()]).includes('big'), '内存表不存 payload');
+  ac.endComm(c, {});
+  // d) 死台账保险：success 流被取走但永不消费 → commMaxStreamMs 后按 error 收尾（用户「不出现死台账」）
+  h.writeState({ mainApi: { provider: 'fake-alpha', model: 'm1' } });
+  const res3 = await h.intercept({ provider: 'fake-alpha', model: 'm1', sessionId: 's-hang' }, okNext, rtSub('s-hang'), null, { ledgerFile: LEDGER, commMaxStreamMs: 40 });
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 1, '流未消费 → 仍在目录');
+  await new Promise((r) => setTimeout(r, 120));
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '保险到期 → 强制收尾，不留死行');
+  assert.equal(ac.activeComms.size, 0);
+  const last = exitRows().at(-1);
+  assert.equal(last.outcome, 'error');
+  assert.equal(last.note, 'stream-not-finished-before-guard');
+  assert.ok(logs.some((l) => l.includes('未收尾')), '打一行 WARN');
+  assert.equal(h.COMM_MAX_STREAM_MS, 30 * 60 * 1000, '生产默认 30 分钟');
+  // e) 正常消费完 → 保险定时器被清（不再重复收尾）
+  const res4 = await h.intercept({ provider: 'fake-alpha', model: 'm1', sessionId: 's-ok' }, okNext, rtSub('s-ok'), null, { ledgerFile: LEDGER, commMaxStreamMs: 40 });
+  await drain(res4);
+  const n = exitRows().length;
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(exitRows().length, n, '流正常收尾后保险不再落第二行');
+});
+
+t('AC8 正常关停：exit 钩子把活跃表标 interrupted-by-shutdown 并删行；scheduleRecovery 延迟后扫目录并回调', async () => {
+  resetComm();
+  ac.installExitHooks(LEDGER);
+  const c1 = ac.beginComm({ sessionId: 'sd-1', payload: {} });
+  const c2 = ac.beginComm({ sessionId: 'sd-2', payload: {} });
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 2);
+  ac.markShutdownForTest('SIGTERM');
+  assert.equal(ac.activeComms.size, 0, '关停标记后内存表清空');
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '关停标记后目录清空（正常关停不留残留）');
+  const rows = exitRows();
+  assert.equal(rows.filter((r) => r.outcome === 'interrupted-by-shutdown' && r.by === 'SIGTERM').length, 2);
+  ac.endComm(c1, {}); ac.endComm(c2, {}); // 幂等
+  // scheduleRecovery：延迟后执行并回调 onDone
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-8-iiii.json'), JSON.stringify({ id: '1-8-iiii', pid: 1, at: new Date().toISOString(), sessionId: 'sch', api: { provider: 'p', model: 'm' }, payload: {} }));
+  resetConfigSignalForTest();
+  const v0 = configVersionNow();
+  const done = await new Promise((resolve) => {
+    ac.scheduleRecovery({ resolveAgent: async () => ({ status: 'idle', followup() {}, steer() {} }), delayMs: 20, onDone: (r) => { bumpConfig('comm-recovered'); resolve(r); } });
+  });
+  assert.equal(done.recovered.length, 1);
+  assert.equal(configVersionNow(), v0 + 1, '恢复成功 → bumpConfig');
+  assert.equal(configBumpSource(), 'comm-recovered');
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0);
+  // 取消：dispose 形态
+  const cancel = ac.scheduleRecovery({ resolveAgent: async () => { throw new Error('should not run'); }, delayMs: 50 });
+  cancel();
+  await new Promise((r) => setTimeout(r, 80));
+});
+
+t('清理: 删临时目录', () => {
+  ac.setActiveLedgerPath('');
+  fs.rmSync(TMP, { recursive: true, force: true });
+  fs.rmSync(ISOL_HOME, { recursive: true, force: true });
+});
