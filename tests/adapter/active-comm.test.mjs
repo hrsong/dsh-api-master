@@ -540,7 +540,68 @@ t('AC17 恢复文案插值白名单（红队 P2-7 R9）：provider/model/at 来�
   assert.match(evil, /未知\/未知/, '非法 provider/model 置「未知」');
 });
 
-t('AC10 resolveAgent 超时（审查 N7）：永不 resolve 的条目在 resolveTimeoutMs 后归 unrecoverable(resolve-timeout)，后续条目照常恢复', async () => {
+t('AC18 存活进程的残留跳过（红队 A4 P2-1）：pid≠当前且存活 → skipped、不恢复、不归档、文件原地保留', async () => {
+  resetComm();
+  const now = Date.now();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  // 用一个必然存活的 pid：当前进程的父进程
+  const livePid = process.ppid;
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-1-live.json'), JSON.stringify({ id: '1-1-live', pid: livePid, at: new Date(now).toISOString(), sessionId: 's-live', api: null, payload: {} }));
+  const calls = [];
+  const r = await ac.recoverInterruptedComms({ resolveAgent: async (sid) => { calls.push(sid); return { status: 'idle', followup() {}, steer() {} }; }, now, pid: process.pid });
+  assert.deepEqual(calls, [], '存活进程的残留不 resolveAgent');
+  assert.equal((r.skipped || []).length, 1, '归 skipped');
+  assert.match(r.skipped[0].reason, new RegExp(`^live-process:${livePid}$`));
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 1, '文件原地保留（不归档）——对方实例重启时仍可恢复');
+  // 证伪：同记录 pid 改成已死进程 → 恢复正常进行（Windows 上 pid 1 是 System Idle 存活，用极大 pid）
+  const deadPid = 999999;
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-1-live.json'), JSON.stringify({ id: '1-1-live', pid: deadPid, at: new Date(now).toISOString(), sessionId: 's-live', api: null, payload: {} }));
+  assert.equal(ac.isProcessAlive(deadPid), false, '前置：该 pid 确实不存活');
+  const r2 = await ac.recoverInterruptedComms({ resolveAgent: async (sid) => { calls.push(sid); return { status: 'idle', followup() {}, steer() {} }; }, now, pid: process.pid });
+  assert.deepEqual(calls, ['s-live'], 'pid 已死 → 照常恢复');
+  assert.equal(r2.recovered.length, 1);
+});
+
+t('AC19 recoveredAt 幂等（红队 A5 P2-2）：上次 followup 后归档失败的残留（带 recoveredAt）→ 本次直接补归档，不重复 followup', async () => {
+  resetComm();
+  const now = Date.now();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-1-done.json'), JSON.stringify({ id: '1-1-done', pid: 1, at: new Date(now).toISOString(), sessionId: 's-done', api: null, payload: {}, recoveredAt: new Date(now - 3600_000).toISOString(), recoveredVia: 'followup' }));
+  const followups = [];
+  const r = await ac.recoverInterruptedComms({ resolveAgent: async () => ({ status: 'idle', followup(m) { followups.push(m); }, steer() {} }), now, pid: process.pid });
+  assert.equal(followups.length, 0, '不重复注入恢复消息');
+  assert.equal(r.recovered.length, 1, '直接计 recovered（上次已恢复）');
+  assert.equal(r.recovered[0].reason, 'recovered-previous-run');
+  assert.equal(r.recovered[0].via, 'followup', 'via 沿用上次记录');
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '本次补归档、目录清空');
+  // followup 前 recoveredAt 必须已写回（源码断言顺序：markRecovered 在 steer/followup 之前）
+  const src = fs.readFileSync(new URL('../../lib/adapter/active-comm.mjs', import.meta.url), 'utf8');
+  const iMark = src.indexOf('markRecovered(file, rec);');
+  const iFu = src.indexOf('agent.followup(userMessage)');
+  assert.ok(iMark >= 0 && iFu >= 0 && iMark < iFu, 'markRecovered 在 followup 之前');
+});
+
+t('AC20 瞬时错误保留重试（红队 A9 P2-6）：resolve-timeout → retry、文件保留带 retryCount；超 RETRY_MAX 终态', async () => {
+  resetComm();
+  const now = Date.now();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-1-t.json'), JSON.stringify({ id: '1-1-t', pid: 1, at: new Date(now).toISOString(), sessionId: 's-t', api: null, payload: {} }));
+  // resolveAgent 永不 resolve → withTimeout 超时（注入 resolveTimeoutMs=30）
+  const r = await ac.recoverInterruptedComms({ resolveAgent: () => new Promise(() => {}), now, pid: process.pid, resolveTimeoutMs: 30 });
+  assert.equal((r.retry || []).length, 1, '超时归 retry（非 unrecoverable）');
+  assert.equal(r.unrecoverable.length, 0);
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 1, '文件原地保留（下次启动再试）');
+  const kept = JSON.parse(fs.readFileSync(path.join(ACTIVE_DIR, '1-1-t.json'), 'utf8'));
+  assert.equal(kept.retryCount, 1, 'retryCount 写回=1');
+  // 写回已带 recoveredAt 的场景已由 AC19 覆盖；retryCount 超 3 → 终态
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-1-t.json'), JSON.stringify({ id: '1-1-t', pid: 1, at: new Date(now).toISOString(), sessionId: 's-t', api: null, payload: {}, retryCount: ac.RETRY_MAX }));
+  const r2 = await ac.recoverInterruptedComms({ resolveAgent: () => new Promise(() => {}), now, pid: process.pid, resolveTimeoutMs: 30 });
+  assert.equal(r2.unrecoverable.length, 1, 'retryCount 超 RETRY_MAX → 终态 unrecoverable');
+  assert.match(r2.unrecoverable[0].reason, /重试 \d+ 次仍失败/);
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '终态归档');
+});
+
+t('AC10 resolveAgent 超时（审查 N7→红队 A9 修订）：永不 resolve 的条目在 resolveTimeoutMs 后归 retry（保留待下次启动，不再永久 unrecoverable），后续条目照常恢复', async () => {
   resetComm();
   const now = Date.now();
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
@@ -551,18 +612,22 @@ t('AC10 resolveAgent 超时（审查 N7）：永不 resolve 的条目在 resolve
     resolveAgent: async (sid) => { order.push(sid); if (sid === 'hang') return new Promise(() => {}); return { status: 'idle', followup() { order.push('followup'); }, steer() {} }; },
     now, pid: process.pid, resolveTimeoutMs: 50,
   });
-  assert.equal(r.unrecoverable.length, 1);
-  assert.equal(r.unrecoverable[0].id, '1-9-jjjj');
-  assert.equal(r.unrecoverable[0].reason, 'resolve-timeout', '超时原因标签');
-  assert.equal(r.unrecoverable[0].risk, 'tool-call-possibly-lost', '超时条目仍带 risk');
+  assert.equal(r.unrecoverable.length, 0, '超时不再永久 unrecoverable');
+  assert.equal((r.retry || []).length, 1, '超时归 retry');
+  assert.equal(r.retry[0].id, '1-9-jjjj');
+  assert.match(r.retry[0].reason, /^resolve-timeout/, '超时原因标签');
+  assert.equal(r.retry[0].risk, 'tool-call-possibly-lost', 'retry 条目仍带 risk');
   assert.equal(r.recovered.length, 1, '后续条目照常恢复');
   assert.equal(r.recovered[0].id, '1-10-kkkk');
+  assert.equal(fs.existsSync(path.join(ACTIVE_DIR, '1-9-jjjj.json')), true, '超时条目文件保留（下次启动再试）');
   // 目录枚举顺序（readdirSync 字典序：'1-10-kkkk' < '1-9-jjjj'）不受本模块控制，故只断言相对顺序：
   // ok 的 resolve 先于其 followup；两条都被 resolve；挂死条目的超时不阻止 ok 走完。
   assert.equal(order.filter((x) => x !== 'followup').sort().join(','), 'hang,ok', '两条残留都被 resolve');
   assert.ok(order.indexOf('ok') < order.indexOf('followup'), 'ok 的 followup 在其 resolve 之后');
   assert.equal(order.length, 3, '挂死条目不产生额外调用');
-  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '两条都归档（挂死的也不留死行）');
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 1, 'ok 条目归档；挂死条目保留待重试（红队 A9：不是死行，下次启动再试）');
+  assert.equal(jsonFiles(ACTIVE_DIR)[0], '1-9-jjjj.json');
+  fs.unlinkSync(path.join(ACTIVE_DIR, '1-9-jjjj.json'));
   assert.equal(ac.RESOLVE_TIMEOUT_MS, 30_000, '生产默认 30s');
 });
 
