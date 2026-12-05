@@ -471,6 +471,26 @@ t('AC12 sessionId 回填写回文件（审查 latent：beginComm 时 payload 顶
   ac.endComm(c2, {});
 });
 
+t('AC13 孤儿 .tmp 清扫（红队 R4）：崩溃在 tmp+rename 中途的 .tmp 此前永不清理；恢复扫描清掉超 60s 的、保留新的、.json 不受影响', async () => {
+  resetComm();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  const now = Date.now();
+  // 一个真实残留（带 sid，可恢复）+ 两个孤儿 tmp（一个老、一个新）+ 一个 corrupt 的 json
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-1-real.json'), JSON.stringify({ id: '1-1-real', pid: 1, at: new Date(now).toISOString(), sessionId: 's-tmp', api: null, payload: {} }));
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-2-old.json.999.tmp'), '{"half":');
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-3-new.json.999.tmp'), '{"half":');
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-4-keep.tmp'), '{}');
+  const old = new Date(now - ac.ORPHAN_TMP_MS - 5000);
+  fs.utimesSync(path.join(ACTIVE_DIR, '1-2-old.json.999.tmp'), old, old);
+  fs.utimesSync(path.join(ACTIVE_DIR, '1-4-keep.tmp'), old, old);
+  const r = await ac.recoverInterruptedComms({ resolveAgent: async () => ({ status: 'idle', followup() {}, steer() {} }), now, pid: process.pid });
+  assert.equal(r.recovered.length, 1, '真实残留照常恢复（.json 不受清扫影响）');
+  assert.equal(fs.existsSync(path.join(ACTIVE_DIR, '1-2-old.json.999.tmp')), false, '老 tmp（超 60s）被清');
+  assert.equal(fs.existsSync(path.join(ACTIVE_DIR, '1-4-keep.tmp')), false, '老 tmp（无 .json 前缀形态）同样被清');
+  assert.equal(fs.existsSync(path.join(ACTIVE_DIR, '1-3-new.json.999.tmp')), true, '新 tmp（<60s，可能在写）保留');
+  fs.unlinkSync(path.join(ACTIVE_DIR, '1-3-new.json.999.tmp'));
+});
+
 t('AC10 resolveAgent 超时（审查 N7）：永不 resolve 的条目在 resolveTimeoutMs 后归 unrecoverable(resolve-timeout)，后续条目照常恢复', async () => {
   resetComm();
   const now = Date.now();
