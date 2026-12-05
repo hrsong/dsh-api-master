@@ -68,7 +68,7 @@ body `{"method":"...","params":{...}}`；成功 200 `{"ok":true,"data":...}`；�
 | `killswitch.get` / `killswitch.set` | 杀开关状态读（`{disabled, markerPath}`，实时 stat）/标志文件写删（`{disabled:boolean}`，true 建 false 删；面板「停用插件」开关用，2026-12-03） |
 | `config.version` | 配置版本读（`{version, bumpedAt, lastSource}`，2026-12-03 模型库跟随）：`version`＝config-signal 单调递增版本号，任一依赖写成功／宿主 `llm/adapters-updated` 事件／`providers.list` 返回集变化均 +1；面板打开期间每 3s 轮询此端点，版本变了才重拉 `providers.list` |
 | `activeComms.list` | 活跃 LLM 通信清单（`{active:[{id,at,sessionId,api,outcome}], max:200}`，2026-12-04）：此刻正在钩子里的请求索引（不含 payload）。正常状态恒为空；非空＝有请求在钩子内（含流尚未消费完） |
-| `activeComms.interrupted` | 上次重启中断清单（`{interrupted:[{id,sessionId,api,at,pid,status,risk,via?,reason?,archivedAt?,archivedTo?}], scannedAt}`）：`status`＝`recovered`（已 followup/steer 让会话继续，`via` 标明走哪条）／`unrecoverable`（会话已删、宿主拒绝或 `resolve-timeout`，`reason` 带原因）／`stale`（残留超 24h 且 pid≠当前，归档不恢复）；`risk` 恒为 `'tool-call-possibly-lost'`（残留存在＝可能发出了未落盘的 tool-call，2026-12-05 审查 A6）；机制见 §6.5 |
+| `activeComms.interrupted` | 上次重启中断清单（`{interrupted:[{id,sessionId,api,at,pid,status,risk,via?,reason?,archivedAt?,archivedTo?}], scannedAt}`）：`status`＝`recovered`（已 followup/steer 让会话继续，`via` 标明走哪条）／`unrecoverable`（会话已删、宿主拒绝或 `resolve-timeout`，`reason` 带原因）／`stale`（残留超 24h 且 pid≠当前，不恢复）；`risk` 恒为 `'tool-call-possibly-lost'`（残留存在＝可能发出了未落盘的 tool-call，2026-12-05 审查 A6）；机制见 §6.5 |
 
 旧字段 `window`（可用时段单串）只读兼容一版：读到取补集转禁用段，写回只用 `disabledWindows`
 （`lib/model-pool.mjs:16-21`）。`pool` 槽位 schema 与旧版 provider 级兼容口径见 `lib/pool.mjs:14-21`。
@@ -83,7 +83,7 @@ body `{"method":"...","params":{...}}`；成功 200 `{"ok":true,"data":...}`；�
 | `profileYmlPath` | 经 `DSH_HOME`/`DSH_PROFILE` 解析（`lib/index.js:203`） | 活动 profile 的 cordis.patch.yml——**模型目录真相源**（D19，读 `llm-pi-ai.config.providers.<id>.models`）＋允许清单兜底＋钩子允许清单 |
 | `disableMarkerPath` | `~/.dsh/api-master.disabled`（`lib/index.js:206`） | 杀开关标志文件 |
 | `credentialRefs` | `{}`（内置表 `PROVIDER_CREDENTIAL_MAP`，`lib/index.js:78-81`） | provider→凭据映射显式覆盖（API key 型 ref / account 型 endpoint） |
-| `activeLedgerPath` | `<statePath 同目录>/<statePath 文件名去扩展名>-active-llm/`（默认即 `~/.dsh_rule_api_master_pools-active-llm/`，`lib/index.js` `normalizeConfig`） | 活跃 LLM 通信台账根目录（2026-12-04）：`active-llm/` 子目录每通信一文件（退出即删）、`active-llm-archive/` 归档；见 §6.5 |
+| `activeLedgerPath` | `<statePath 同目录>/<statePath 文件名去扩展名>-active-llm/`（默认即 `~/.dsh_rule_api_master_pools-active-llm/`，`lib/index.js` `normalizeConfig`） | 活跃 LLM 通信台账根目录（2026-12-04）：`active-llm/` 子目录每通信一文件（退出即删、处理完即删，**不归档**）；见 §6.5 |
 | `commRecoverDelayMs` | 不配＝`RECOVER_DELAY_MS`（5000ms，`lib/adapter/active-comm.mjs`） | 启动后延迟多久扫残留做恢复（等宿主 sessionController 就绪）；仅测试环境建议缩短，生产不配 |
 
 调试开关：`includeConfigurable` / `includeUnavailable` / `showUnknown`（默认全 false，面板只展示已注册且凭据可用的 provider）。
@@ -136,12 +136,15 @@ WARN 提示手动迁移（`hook-core.mjs:430-437`，迁移记录见 docs/DEPLOYM
   （`dsh-session/lib/index.js:1333-1381` `openTurnClosers`、`:1387-1480`）只对**已持久化** `assistant/message` 里的
   tool-call 块合成 error result；kill 发生在流式 tool-call 中途（`assistant/message` 尚未 settle 落盘，`dsh-agent-loop`
   :904/:962）时日志里没有 tool-call，合成 0 条——**该窗口无机制保证**。本插件的程序性防线是：残留文件存在＝enter 后无 exit
-  ＝一律标 `risk:'tool-call-possibly-lost'`（`activeComms.interrupted` 每条带此字段，归档同带），恢复文案为硬约束（上段原文，
+  ＝一律标 `risk:'tool-call-possibly-lost'`（`activeComms.interrupted` 每条带此字段），恢复文案为硬约束（上段原文，
   首句禁止直接调工具）。这是「强提示＋用户确认」，不是「机制保证」；行为级验证须在 3082 以 kill -9＋幂等标记文件实测
   （审查报告 §4 R3/R4）。
-- **结局归档**（`<activeLedgerPath>/active-llm-archive/<ts>-<id>.json`，保留完整 payload 可审计）：`recovered`／
-  `unrecoverable`（会话已删 `session/not-found`、`session/writer-held`、无 sessionId、sessionController 不可得、
-  `resolve-timeout`——带 `reason`）／`stale`（mtime 超 24h 且 pid≠当前，不尝试恢复，防远古残留触发）。
+- **结局不归档、处理完即删**（用户裁决 2026-12-05「不归档，恢复完即删」）：残留处理完 `unlink`，磁盘不留任何对话副本；
+  结局只记入内存行（`activeComms.interrupted` 端点读，进程重启即丢）：`recovered`（已让会话继续，`via` 标明 followup/steer）／
+  `retry`（瞬时错误 `resolve-timeout`／`writer-held`，文件保留下次启动再试，超 3 次终态）／
+  `unrecoverable`（会话已删 `session/not-found`、无 sessionId、sessionController 不可得——带 `reason`）／
+  `stale`（mtime 超 24h 且 pid≠当前，不尝试恢复）／`auxiliary`（compaction/session-title 等辅助请求，不恢复）／
+  `merged`（同会话多条残留并入首条）／`skipped`（pid 仍存活＝另一实例在飞，原地保留不处理）。
 - **正常关停也恢复**（`296af60`，用户裁决「重启中断的钩子在重启后应恢复」）：`installExitHooks` 在 `process.on('exit')`／
   SIGINT／SIGTERM 把活跃表标 `interrupted-by-shutdown` 并**保留文件**（写入 `shutdown`/`shutdownAt`），重启后与 kill -9 残留
   走同一条恢复路径。Windows `Stop-Process` 走 TerminateProcess 不触发这三个钩子，文件自然残留。

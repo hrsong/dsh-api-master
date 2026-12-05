@@ -194,14 +194,10 @@ t('AC3 模拟重启：残留 → resolveAgent 被调、followup 消息为合规 
   assert.equal(r.recovered.length, 1);
   assert.equal(r.recovered[0].via, 'followup');
   assert.equal(r.recovered[0].risk, 'tool-call-possibly-lost', 'recovered 行带 risk 标签');
-  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '残留已归档');
-  const arch = jsonFiles(ARCHIVE_DIR);
-  assert.equal(arch.length, 1);
-  assert.match(arch[0], /-1-1-aaaa\.json$/);
-  const archived = JSON.parse(fs.readFileSync(path.join(ARCHIVE_DIR, arch[0]), 'utf8'));
-  assert.equal(archived.status, 'recovered');
-  assert.equal(archived.risk, 'tool-call-possibly-lost', '归档带 risk');
-  assert.deepEqual(archived.payload, rec.payload, '归档保留完整 payload（可审计）');
+  // 用户裁决 2026-12-05「不归档，恢复完即删」：磁盘不留任何对话副本，处理结果只在内存行
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '残留已删（恢复完即删）');
+  assert.equal(fs.existsSync(ARCHIVE_DIR) ? jsonFiles(ARCHIVE_DIR).length : 0, 0, '不归档：归档目录无新文件');
+  assert.equal(r.recovered[0].archivedTo, 'deleted', '行标记 deleted（内存）');
   // 在跑 Agent → steer（同样合规形态）
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
   const rec2 = { ...rec, id: '1-2-bbbb', sessionId: 'sess-r2' };
@@ -302,8 +298,8 @@ t('AC6 24h 以上残留（pid≠当前）→ 归档 stale 不恢复；同 pid �
   assert.deepEqual(calls, ['mine'], 'stale 不调 resolveAgent；同 pid 的残留仍尝试恢复');
   assert.equal(r.recovered[0]?.id, `${process.pid}-7-hhhh`);
   assert.equal(jsonFiles(ACTIVE_DIR).length, 0);
-  const st = JSON.parse(fs.readFileSync(path.join(ARCHIVE_DIR, jsonFiles(ARCHIVE_DIR).find((n) => n.includes('1-7-gggg'))), 'utf8'));
-  assert.equal(st.status, 'stale');
+  assert.equal(r.stale[0].archivedTo, 'deleted', 'stale 残留已删（不归档）');
+  assert.equal(fs.existsSync(ARCHIVE_DIR) ? jsonFiles(ARCHIVE_DIR).length : 0, 0, '不归档：磁盘无副本');
 });
 
 t('AC7 流未消费完＝仍在活跃；流 throw → error；调用方提前 return → 删行', async () => {
@@ -524,9 +520,9 @@ t('AC15 辅助请求残留不恢复（红队 P1-2 SA-2）：purpose 非空（com
   assert.equal(r.auxiliary[0].status, 'auxiliary');
   assert.equal(r.auxiliary[0].risk, null, '辅助请求不产生 tool-call，risk 置 null');
   assert.equal(r.recovered.length, 1, '主对话照常恢复');
-  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '两者都归档、目录清空');
-  const arch = jsonFiles(ARCHIVE_DIR).map((n) => JSON.parse(fs.readFileSync(path.join(ARCHIVE_DIR, n), 'utf8')));
-  assert.equal(arch.filter((a) => a.status === 'auxiliary').length, 1, '归档带 auxiliary');
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '两者都删、目录清空');
+  assert.equal(r.auxiliary[0].archivedTo, 'deleted', '辅助残留已删（不归档，内存行带 status=auxiliary）');
+  assert.equal(fs.existsSync(ARCHIVE_DIR) ? jsonFiles(ARCHIVE_DIR).length : 0, 0, '不归档：磁盘无副本');
 });
 
 t('AC16 同会话多条残留去重（红队 P1-3）：同 sid 3 条 → 只 1 次 followup，其余归档 merged', async () => {
