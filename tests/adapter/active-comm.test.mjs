@@ -647,8 +647,10 @@ t('AC22 工具残留恢复（可研 §5 R1）：kind=tool 残留 → followup，
   assert.match(text, /工具执行中途中断/, '文案区分「工具中断」vs「LLM 中断」');
   assert.match(text, /write（callId call_x）/, '列出被中断的工具名与 callId');
   assert.match(text, /可能已部分执行、也可能完全没执行/, '如实声明结果未知');
-  assert.ok(ac.RECOVERY_HARD_CONSTRAINT_PHRASES.every((p) => text.includes(p)), '硬约束句同样存在');
-  assert.match(text, /先核实该操作是否已经生效/, '要求先核实');
+  assert.ok(ac.RECOVERY_HARD_CONSTRAINT_PHRASES.every((p) => text.includes(p)), '关键句：自行核实／不等待确认／不重复');
+  assert.doesNotMatch(text, /等待确认后再|等待用户确认后再|先向用户汇报/, '无人值守永动（用户裁决 2026-12-06）：不得要求停下问人');
+  assert.match(text, /自行核实该操作是否已经生效/, '要求自行核实（LLM 自己做，不是问人）');
+  assert.match(text, /参数：\{"file_path":"C:\/x"\}/, '附 arguments 摘要，LLM 能自判该操作是否已生效');
   assert.equal(r.recovered[0].risk, 'tool-call-possibly-lost');
   // 工具残留与同会话 LLM 残留去重：同 sid 只一条
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
