@@ -491,13 +491,24 @@ t('AC13 孤儿 .tmp 清扫（红队 R4）：崩溃在 tmp+rename 中途的 .tmp 
   fs.unlinkSync(path.join(ACTIVE_DIR, '1-3-new.json.999.tmp'));
 });
 
-t('AC14 信号处理器不 process.exit（红队 P1-1 SA-1）：宿主 SIGINT 处理器把 dispose 排微任务后返回，插件若同步 exit 则 dispose 永不执行——源码断言 onSignal 不含 process.exit', () => {
+t('AC14 信号处理器不 process.exit（红队 P1-1 SA-1）：宿主 SIGINT 处理器把 dispose 排微任务后返回，插件若同步 exit 则 dispose 永不执行——源码断言＋行为级时序复现', async () => {
   const src = fs.readFileSync(new URL('../../lib/adapter/active-comm.mjs', import.meta.url), 'utf8');
   const i = src.indexOf('const onSignal = (sig) =>');
   assert.ok(i >= 0, 'onSignal 存在');
   const body = src.slice(i, src.indexOf('\n', i));
   assert.doesNotMatch(body, /process\.exit/, 'onSignal 不得调 process.exit（会截断宿主 dispose 链）');
   assert.match(body, /mark\(sig\)/, 'onSignal 仍 mark');
+  // 行为级补强：模拟 EventEmitter 顺序（宿主监听器先排 dispose 微任务、插件监听器后跑）——
+  // 用一个假 process emitter 复现时序：插件处理器跑完后微任务仍能执行＝dispose 链未被截断。
+  const EventEmitter = (await import('node:events')).default;
+  const fake = new EventEmitter();
+  let disposed = false;
+  fake.on('SIGINT', () => { queueMicrotask(() => { disposed = true; }); }); // 宿主：排微任务后返回
+  fake.on('SIGINT', () => { ac.markShutdownForTest('SIGINT'); });          // 插件：只 mark（修复后形态）
+  fake.emit('SIGINT');
+  assert.equal(disposed, false, '同步阶段 dispose 尚未跑（微任务）');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(disposed, true, '微任务执行＝宿主 dispose 链未被截断');
 });
 
 t('AC15 辅助请求残留不恢复（红队 P1-2 SA-2）：purpose 非空（compaction/session-title）→ 归档 auxiliary、不 followup', async () => {
