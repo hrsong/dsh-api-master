@@ -364,7 +364,7 @@ test('⑤ dispose 后监听器全部注销：llm/stream 与 session/event 监听
     ctx.root = root;
     const att = adapter.attach(ctx, { ledgerPath: LEDGER_OF() });
     assert.equal(handlers.size, 1, 'attach 注册 llm/stream');
-    assert.equal(listeners.filter((x) => x.ev === 'session/event').length, 1, 'attach 注册 session/event 到 root');
+    assert.equal(listeners.filter((x) => x.ev === 'session/event').length, 2, 'attach 注册 session/event 到 root（信号 listener + 工具台账 listener，可研 20261206）');
     att.dispose();
     assert.equal(handlers.size, 0, 'dispose：llm/stream 监听器已拆');
     assert.equal(listeners.length, 0, 'dispose：session/event 监听器已拆');
@@ -387,7 +387,7 @@ test('⑤b 宿主触发 ctx.effect 清理函数（等价插件禁用）：等价
   const { adapter } = makeAdapter('a5b');
   const { ctx, calls, handlers } = makeCtx({ sessions: { list: () => [] } });
   adapter.attach(ctx, { ledgerPath: LEDGER_OF() });
-  assert.equal(handlers.size, 2, '无 root：llm/stream 与 session/event 都挂 ctx 自身（原⑦ 回落语义）');
+  assert.equal(handlers.size, 2, '无 root：llm/stream 与 session/event 都挂 ctx 自身（原⑦ 回落语义；Map 按事件名去重，两个 session/event listener 同键）');
   assert.equal(calls.effects.length, 1);
   calls.effects[0](); // 宿主禁用插件 → 调 effect 返回的清理
   assert.equal(handlers.size, 0, 'effect 清理后两处监听器全拆');
@@ -496,7 +496,7 @@ test('⑧ api-master apply 内挂钩子：apply 后 ctx 上有 llm/stream 与 se
   try {
     assert.equal(typeof plugin.hook?.attach, 'function', 'apply 返回 hook 适配器');
     assert.equal(handlers.has('llm/stream'), true, 'apply 内已注册 llm/stream');
-    assert.equal(rootListeners.filter((x) => x.ev === 'session/event').length, 1, 'apply 内已注册 session/event');
+    assert.equal(rootListeners.filter((x) => x.ev === 'session/event').length, 2, 'apply 内已注册 session/event（信号 + 工具台账）');
     assert.equal(pluginInject.length, 0);
     // 行为级：经 apply 挂的 handler 对身份 unknown 请求直通
     const next = makeNext();
@@ -578,9 +578,45 @@ test('事件订阅（原①）attach 不抛：root 上恰挂一个 session/event
   const att = attachSig(adapter, ctx, {});
   try {
     assert.doesNotThrow(() => {});
-    assert.equal(listeners.filter((x) => x.ev === 'session/event').length, 1);
+    assert.equal(listeners.filter((x) => x.ev === 'session/event').length, 2, '信号 + 工具台账两 listener');
     assert.equal(ctxListeners.filter((x) => x.ev === 'session/event').length, 0);
   } finally { att.dispose(); }
+});
+
+test('工具执行台账（可研 FEASIBILITY_TOOL_RECOVERY_20261206）：session/event 广播 tool/call → 台账登记 kind=tool；tool/result → 按 callId 退出删文件', async () => {
+  const ac = await import('../../lib/adapter/active-comm.mjs');
+  const { adapter } = makeAdapter('s-tool');
+  const { root, listeners } = sigRoot();
+  const { ctx } = sigCtx(root);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'am-tool-ledger-'));
+  ac.setActiveLedgerPath(dir);
+  const att = attachSig(adapter, ctx, {});
+  try {
+    const toolListeners = listeners.filter((x) => x.ev === 'session/event').map((x) => x.fn);
+    assert.ok(toolListeners.length >= 2, `信号 listener + 工具 listener 都挂 root（实际 ${toolListeners.length}）`);
+    const active = () => ac.activeDir();
+    const sess = { id: 'sess-tool-1', header: {} };
+    const callEv = { type: 'tool/call', data: { turn: 1, step: 1, callId: 'call_T1', name: 'write', arguments: { file_path: 'C:/a.txt', content: 'x' } } };
+    for (const fn of toolListeners) fn(sess, callEv);
+    const files = fs.readdirSync(active()).filter((n) => n.endsWith('.json'));
+    assert.equal(files.length, 1, 'tool/call → 台账 1 文件');
+    const rec = JSON.parse(fs.readFileSync(path.join(active(), files[0]), 'utf8'));
+    assert.equal(rec.kind, 'tool');
+    assert.equal(rec.tool.callId, 'call_T1');
+    assert.equal(rec.sessionId, 'sess-tool-1', 'sessionId 来自 session.id');
+    assert.deepEqual(rec.payload, { file_path: 'C:/a.txt', content: 'x' }, 'arguments 落盘');
+    const resEv = { type: 'tool/result', data: { turn: 1, step: 1, message: { role: 'tool', source: { kind: 'tool', callId: 'call_T1' }, isError: false } } };
+    for (const fn of toolListeners) fn(sess, resEv);
+    assert.equal(fs.readdirSync(active()).filter((n) => n.endsWith('.json')).length, 0, 'tool/result → 文件删');
+    // isError 结果
+    for (const fn of toolListeners) fn(sess, { type: 'tool/call', data: { callId: 'call_T2', name: 'read', arguments: {} } });
+    for (const fn of toolListeners) fn(sess, { type: 'tool/result', data: { message: { source: { callId: 'call_T2' }, isError: true } } });
+    assert.equal(ac.activeComms.size, 0, 'isError 结果也正常退出');
+    // 无 callId / 非工具事件：不登记
+    for (const fn of toolListeners) fn(sess, { type: 'tool/call', data: { name: 'x' } });
+    for (const fn of toolListeners) fn(sess, { type: 'assistant/message', data: {} });
+    assert.equal(ac.activeComms.size, 0, '无 callId 的 tool/call 与非工具事件不登记');
+  } finally { att.dispose(); ac.setActiveLedgerPath(''); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('事件订阅（原①）leader 会话的 model/selection 写入对应槽：source/writer 正确，他槽与旧单键保留，不 append 会话', () => {
@@ -737,20 +773,20 @@ test('事件订阅（原⑥）挂载形态：监听器注册在 ctx.root 而非 
   const attA = attachSig(a, ca.ctx, { signalLedgerPath: LEDGER_OF() });
   const attB = attachSig(b, cb.ctx, { signalLedgerPath: LEDGER_OF() });
   try {
-    assert.equal(listeners.length, 1, '闩：第二实例不得叠挂');
-    assert.equal(listeners[0].ev, 'session/event');
+    assert.equal(listeners.length, 2, '闩：第二实例不得叠挂（信号 + 工具台账各一，可研 20261206）');
+    assert.ok(listeners.every((x) => x.ev === 'session/event'));
     const sessRegsOf = (m) => m.ctxListeners.filter((x) => x.ev === 'session/event');
     assert.equal(sessRegsOf(ca).length, 0);
     assert.equal(sessRegsOf(cb).length, 0);
     cb.cleanups[0]();
-    assert.equal(listeners.length, 1, 'b 未注册监听器，其清理不得拆掉 a 的');
+    assert.equal(listeners.length, 2, 'b 未注册监听器，其清理不得拆掉 a 的');
     attB.dispose();
-    ca.cleanups[0]();
-    assert.equal(listeners.length, 0, 'a 拆自己的');
+    for (const c of ca.cleanups) c();
+    assert.equal(listeners.length, 0, 'a 拆自己的两个');
     attA.dispose();
     const c = sigCtx(root);
     const attC = attachSig(a, c.ctx, { signalLedgerPath: LEDGER_OF() });
-    assert.equal(listeners.length, 1, '闩已清：可重新挂载');
+    assert.equal(listeners.length, 2, '闩已清：可重新挂载（两个）');
     attC.dispose();
   } finally { attA.dispose(); attB.dispose(); }
 });
@@ -762,7 +798,7 @@ test('事件订阅（原⑦）root 不可用时回落插件自身 ctx 注册', (
   const att = attachSig(adapter, ctx, { signalLedgerPath: ledger });
   try {
     const sessRegs = ctxListeners.filter((x) => x.ev === 'session/event');
-    assert.equal(sessRegs.length, 1);
+    assert.equal(sessRegs.length, 2, '信号 + 工具台账都回落到 ctx');
     const appends = [];
     sessRegs[0].fn(sigSession('lead-f', {}, appends), sigModelSel('fp', 'fm'));
     assert.equal(readJson(state).mainApis['lead-f'].provider, 'fp');
@@ -783,7 +819,7 @@ test('事件订阅（原⑧）挂载失败节流重试成功；cleanup 后停止
   const registered = [];
   ctx1.on = (ev, fn) => { if (ev === 'session/event') registered.push({ ev, fn }); return () => {}; };
   await new Promise((r) => setTimeout(r, 30));
-  assert.equal(registered.length, 1, '重试应把监听器装上');
+  assert.equal(registered.length, 2, '重试应把两个监听器都装上');
   const appends = [];
   registered[0].fn(sigSession('lead-r', {}, appends), sigModelSel('rp', 'rm'));
   assert.equal(readJson(env1.state).mainApis['lead-r'].provider, 'rp');
