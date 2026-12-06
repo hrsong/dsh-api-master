@@ -751,6 +751,25 @@ t('AC24 子代理恢复（可研 FEASIBILITY_SUBAGENT_RESUME_20261206）：resol
   const r3 = await ac.recoverInterruptedComms({ resolveAgent: async () => ({ error: { code: 'session/agent-busy', message: 'owned by subagent routing' } }), resumeSubagent: async () => { throw new Error('AgentRegistry 不可得'); }, now, pid: process.pid });
   assert.equal(r3.unrecoverable.length, 1, 'resumeSubagent 失败→unrecoverable');
   assert.match(r3.unrecoverable[0].reason, /AgentRegistry|subagent/i);
+  // 可研定案补：真实宿主 resolveAgent(子代理sid) 返回空对象 {}（实测 e185dc83 形态）——非 {error}。空对象无 followup/steer →
+  // 走 resumeSubagent 通道恢复（EPQX 试验：识别的本质是「无方法 Agent + AgentRegistry 有该子代理」）。
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-4-sub.json'), JSON.stringify({ id: '1-4-sub', pid: 1, at: new Date(now).toISOString(), sessionId: '8f4e2a11-f758-4e04-a646-4160e0616dde', api: null, purpose: null, kind: 'llm', payload: {} }));
+  const fs2 = [];
+  const r4 = await ac.recoverInterruptedComms({
+    resolveAgent: async () => ({}),   // 真实形态：空对象
+    resumeSubagent: async (sid) => { if (sid === '8f4e2a11-f758-4e04-a646-4160e0616dde') { return { status: 'idle', followup(m) { fs2.push(m); }, steer() {} }; } return null; },
+    now, pid: process.pid,
+  });
+  assert.equal(r4.recovered.length, 1, 'resolveAgent 空对象 + AgentRegistry 有该子代理 → 经子代理通道恢复');
+  assert.equal(r4.recovered[0].isSubagent, true, '标 isSubagent');
+  assert.equal(fs2.length, 1, 'followup 子代理 Agent');
+  // 空对象 + AgentRegistry 查不到 → 仍 unrecoverable（不误恢复）
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-5-sub.json'), JSON.stringify({ id: '1-5-sub', pid: 1, at: new Date(now).toISOString(), sessionId: '99999999-f758-4e04-a646-4160e0616dde', api: null, purpose: null, kind: 'llm', payload: {} }));
+  const r5 = await ac.recoverInterruptedComms({ resolveAgent: async () => ({}), resumeSubagent: async () => null, now, pid: process.pid });
+  assert.equal(r5.recovered.length, 0, '空对象且无子代理 Agent → 不恢复');
+  assert.equal(r5.unrecoverable.length, 1);
 });
 
 t('清理: 删临时目录', () => {
