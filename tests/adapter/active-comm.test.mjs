@@ -797,6 +797,46 @@ t('AC24 子代理 checkpoint 断点续传（FEASIBILITY_SUBAGENT_CHECKPOINT_2026
   assert.equal(r3.recovered.length, 1); assert.equal(r3.recovered[0].isSubagent, undefined, '主会话不标 isSubagent'); assert.doesNotMatch(mainMsgs[0].content[0].text, /恢复·子代理/, '主会话用主会话文案');
 });
 
+t('AC25 目标续轮（用户裁决 2026-12-07「自动 resume active 目标」）：主会话恢复后调 resumeGoal(agent, sid)；resumed→row.goalResume；无目标/非 active/抛错→不阻断恢复；recover-log.jsonl 落盘', async () => {
+  resetComm();
+  const now = Date.now();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-1-g.json'), JSON.stringify({ id: '1-1-g', pid: 1, at: new Date(now).toISOString(), sessionId: 'session-goal-1', api: { provider: 'p', model: 'm' }, purpose: null, kind: 'llm', payload: {} }));
+  const calls = [];
+  const r = await ac.recoverInterruptedComms({
+    resolveAgent: async (sid) => sid === 'session-goal-1' ? { status: 'idle', followup() {}, steer() {} } : ({}),
+    resumeGoal: async (agent, sid) => { calls.push({ sid, hasAgent: !!agent }); return { resumed: true, id: 'goal-x', revision: 2 }; },
+    now, pid: process.pid,
+  });
+  assert.equal(r.recovered.length, 1);
+  assert.equal(calls.length, 1, '恢复后调 resumeGoal 一次'); assert.equal(calls[0].sid, 'session-goal-1'); assert.ok(calls[0].hasAgent, '传 live agent');
+  assert.deepEqual(r.recovered[0].goalResume, { resumed: true, id: 'goal-x', revision: 2 }, 'row.goalResume 记结果');
+  // 无目标 → 不阻断，记 reason
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-2-g.json'), JSON.stringify({ id: '1-2-g', pid: 1, at: new Date(now).toISOString(), sessionId: 'session-goal-2', api: null, purpose: null, kind: 'llm', payload: {} }));
+  const r2 = await ac.recoverInterruptedComms({ resolveAgent: async (sid) => sid === 'session-goal-2' ? { status: 'idle', followup() {} } : ({}), resumeGoal: async () => ({ resumed: false, reason: 'no-goal' }), now, pid: process.pid });
+  assert.equal(r2.recovered.length, 1, '无目标不影响恢复'); assert.equal(r2.recovered[0].goalResume.reason, 'no-goal');
+  // resumeGoal 抛错 → 不阻断
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-3-g.json'), JSON.stringify({ id: '1-3-g', pid: 1, at: new Date(now).toISOString(), sessionId: 'session-goal-3', api: null, purpose: null, kind: 'llm', payload: {} }));
+  const r3 = await ac.recoverInterruptedComms({ resolveAgent: async (sid) => sid === 'session-goal-3' ? { status: 'idle', followup() {} } : ({}), resumeGoal: async () => { throw new Error('goals down'); }, now, pid: process.pid });
+  assert.equal(r3.recovered.length, 1, 'resumeGoal 抛错不阻断恢复'); assert.match(r3.recovered[0].goalResume.error, /goals down/);
+  // 未注入 resumeGoal → 跳过，不报错
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-4-g.json'), JSON.stringify({ id: '1-4-g', pid: 1, at: new Date(now).toISOString(), sessionId: 'session-goal-4', api: null, purpose: null, kind: 'llm', payload: {} }));
+  const r4 = await ac.recoverInterruptedComms({ resolveAgent: async (sid) => sid === 'session-goal-4' ? { status: 'idle', followup() {} } : ({}), now, pid: process.pid });
+  assert.equal(r4.recovered.length, 1); assert.equal(r4.recovered[0].goalResume, undefined, '未注入则无 goalResume 字段');
+  // recover-log.jsonl 落盘（观测盲区修复）：至少 4 行，含 status/goalResume
+  const rlog = path.join(path.dirname(ACTIVE_DIR), 'recover-log.jsonl');
+  assert.ok(fs.existsSync(rlog), 'recover-log.jsonl 落盘');
+  const lines = fs.readFileSync(rlog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(lines.length >= 4, '每次扫描一行');
+  const last = lines[lines.length - 1];
+  assert.equal(last.scanned, 1); assert.equal(last.recovered, 1);
+  assert.ok(last.rows[0].sessionId === 'session-goal-4' && last.rows[0].status === 'recovered', '行含 status/sessionId');
+  assert.ok(lines.some((l) => l.rows.some((x) => x.goalResume?.resumed === true)), '行含 goalResume 结果');
+});
+
 t('清理: 删临时目录', () => {
   ac.setActiveLedgerPath('');
   fs.rmSync(TMP, { recursive: true, force: true });
