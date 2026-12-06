@@ -719,57 +719,60 @@ t('AC11 IMAGE_OFFLOAD 放回宿主（审查 N5）：outcome 记 error 而非 loo
   ac.endComm(comm, { ledgerFile: LEDGER });
 });
 
-t('AC24 子代理恢复（可研 FEASIBILITY_SUBAGENT_RESUME_20261206）：resolveAgent 返回 subagent-owner 拒绝→走 resumeSubagent（AgentRegistry）取子代理 Agent→recovered；无 resumeSubagent→unrecoverable', async () => {
+t('AC24 子代理 checkpoint 断点续传（FEASIBILITY_SUBAGENT_CHECKPOINT_20261206，不动宿主）：有 parentSession 的子代理残留→followup 父+附 checkpoint（已完成/进行中工具调用）；父不可达→unrecoverable；无 parentSession→走主会话流程', async () => {
   resetComm();
   const now = Date.now();
+  const parentSid = 'session-parent-aaaa';
+  const subSid = '837517f0-2af3-4709-bb64-969ace3c7dd5'; // 裸 UUID 子代理
+  // 子代理最后一条 llm 记录 payload：messages 含 3 个已完成 write（ck-1..3 有 tool-result）+ 1 个进行中（ck-4 无 result）
+  const mkCall = (id, n) => ({ role: 'assistant', content: [{ type: 'tool-call', id, name: 'write', arguments: { file_path: `ck-${n}.txt`, content: `step${n} done` } }] });
+  const mkRes = (id) => ({ role: 'tool', source: { callId: id }, content: [{ type: 'text', text: 'Created file' }] });
+  const payload = { provider: 'ustc', model: 'deepseek-v4-flash', messages: [
+    { role: 'system', content: [{ type: 'text', text: 'sys' }] },
+    { role: 'user', content: [{ type: 'text', text: '写 ck-1..5' }] },
+    mkCall('c1', 1), mkRes('c1'), mkCall('c2', 2), mkRes('c2'), mkCall('c3', 3), mkRes('c3'),
+    mkCall('c4', 4), // 进行中：无 result
+  ] };
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
-  const subSid = '64b5718c-f758-4e04-a646-4160e0616dde'; // 裸 UUID（子代理 id 无 session- 前缀）
-  fs.writeFileSync(path.join(ACTIVE_DIR, '1-1-sub.json'), JSON.stringify({ id: '1-1-sub', pid: 1, at: new Date(now).toISOString(), sessionId: subSid, api: { provider: 'p', model: 'm' }, purpose: null, kind: 'llm', payload: {} }));
-  const followups = [];
-  // resolveAgent 照实返回宿主对子代理的拒绝（apiSessionSubagentOwnershipError：session/agent-busy owned by subagent routing）
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-1-sub.json'), JSON.stringify({ id: '1-1-sub', pid: 1, at: new Date(now).toISOString(), sessionId: subSid, parentSession: parentSid, api: { provider: 'ustc', model: 'deepseek-v4-flash' }, purpose: null, kind: 'llm', payload }));
+  const parentMsgs = [];
   const r = await ac.recoverInterruptedComms({
-    resolveAgent: async () => ({ error: { code: 'session/agent-busy', message: 'session "' + subSid + '" is owned by subagent routing' } }),
-    resumeSubagent: async (sid) => { assert.equal(sid, subSid, '子代理 id 传给 AgentRegistry'); return { status: 'idle', followup(m) { followups.push(m); }, steer() {} }; },
+    resolveAgent: async (sid) => sid === parentSid ? { status: 'idle', followup(m) { parentMsgs.push(m); }, steer() {} } : ({}), // 子代理 sid → 空（实测形态）
     now, pid: process.pid,
   });
-  assert.equal(r.recovered.length, 1, '子代理经 AgentRegistry 恢复');
+  assert.equal(r.recovered.length, 1, '子代理残留经父恢复');
   assert.equal(r.recovered[0].isSubagent, true, '标 isSubagent');
+  assert.equal(r.recovered[0].recoveredViaParent, parentSid, '标恢复经由的父');
   assert.equal(r.unrecoverable.length, 0);
-  assert.equal(followups.length, 1, 'followup 子代理 Agent');
-  assert.equal(followups[0].role, 'user');
-  assert.ok(ac.RECOVERY_HARD_CONSTRAINT_PHRASES.every((p) => followups[0].content[0].text.includes(p)));
-  assert.equal(fs.existsSync(path.join(ACTIVE_DIR, '1-1-sub.json')), false, '子代理残留处理即删');
-  // 无 resumeSubagent（未注入=旧行为）→ 仍 unrecoverable（不崩）
+  assert.equal(parentMsgs.length, 1, 'followup 父会话（不是子代理）');
+  const text = parentMsgs[0].content[0].text;
+  assert.match(text, /恢复·子代理/, '子代理专属文案');
+  assert.match(text, new RegExp(subSid), '含子代理 sid');
+  assert.match(text, /已完成（勿重复执行，共 3 步）/, '已完成 3 步（ck-1..3）');
+  assert.match(text, /ck-1.txt/, '已完成清单含 ck-1');
+  assert.match(text, /ck-3.txt/, '已完成清单含 ck-3');
+  assert.match(text, /中断时进行中/, '标进行中步骤');
+  assert.match(text, /ck-4.txt/, '进行中＝ck-4');
+  assert.doesNotMatch(text, /ck-5.txt/, 'ck-5 尚未开始，不在清单');
+  assert.match(text, /不要重复已完成的步骤/, '要求不重跑已完成步骤');
+  assert.match(text, /不要停下来等待用户确认/, '无人值守永动');
+  assert.ok(text.includes(path.join(ACTIVE_DIR, '1-1-sub.json')) || /checkpoint：/.test(text), '附 checkpoint 文件路径');
+  assert.equal(fs.existsSync(path.join(ACTIVE_DIR, '1-1-sub.json')), false, '残留处理即删');
+  // checkpointSummary 单元：直接验解析
+  const cs = ac.checkpointSummary({ payload });
+  assert.equal(cs.done.length, 3); assert.equal(cs.inflight.length, 1); assert.match(cs.inflight[0], /^write/);
+  assert.equal(ac.checkpointSummary({ payload: {} }).done.length, 0, '无 messages → 空摘要不抛');
+  // ②父不可达 → unrecoverable（不崩）
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
-  fs.writeFileSync(path.join(ACTIVE_DIR, '1-2-sub.json'), JSON.stringify({ id: '1-2-sub', pid: 1, at: new Date(now).toISOString(), sessionId: 'deadbeef-f758-4e04-a646-4160e0616dde', api: null, purpose: null, kind: 'tool', tool: { callId: 'c', name: 'pwsh' }, payload: {} }));
-  const r2 = await ac.recoverInterruptedComms({ resolveAgent: async () => ({ error: { code: 'session/agent-busy', message: 'owned by subagent routing' } }), now, pid: process.pid });
-  assert.equal(r2.recovered.length, 0, '无 resumeSubagent 不恢复');
-  assert.equal(r2.unrecoverable.length, 1, '归 unrecoverable（旧行为）');
-  // 反证：resumeSubagent 抛错 → 归 unrecoverable 不崩
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-2-sub.json'), JSON.stringify({ id: '1-2-sub', pid: 1, at: new Date(now).toISOString(), sessionId: 'dead0000-2af3-4709-bb64-969ace3c7dd5', parentSession: 'session-orphan', api: null, purpose: null, kind: 'llm', payload: {} }));
+  const r2 = await ac.recoverInterruptedComms({ resolveAgent: async () => ({}), now, pid: process.pid });
+  assert.equal(r2.recovered.length, 0); assert.equal(r2.unrecoverable.length, 1); assert.match(r2.unrecoverable[0].reason, /父会话 session-orphan 不可达/);
+  // ③无 parentSession（老记录/主会话）→ 走主会话流程：resolveAgent 命中 → 常规恢复
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
-  fs.writeFileSync(path.join(ACTIVE_DIR, '1-3-sub.json'), JSON.stringify({ id: '1-3-sub', pid: 1, at: new Date(now).toISOString(), sessionId: 'abc123-b758-4e04-a646-4160e0616dde', api: null, purpose: null, kind: 'llm', payload: {} }));
-  const r3 = await ac.recoverInterruptedComms({ resolveAgent: async () => ({ error: { code: 'session/agent-busy', message: 'owned by subagent routing' } }), resumeSubagent: async () => { throw new Error('AgentRegistry 不可得'); }, now, pid: process.pid });
-  assert.equal(r3.unrecoverable.length, 1, 'resumeSubagent 失败→unrecoverable');
-  assert.match(r3.unrecoverable[0].reason, /AgentRegistry|subagent/i);
-  // 可研定案补：真实宿主 resolveAgent(子代理sid) 返回空对象 {}（实测 e185dc83 形态）——非 {error}。空对象无 followup/steer →
-  // 走 resumeSubagent 通道恢复（EPQX 试验：识别的本质是「无方法 Agent + AgentRegistry 有该子代理」）。
-  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
-  fs.writeFileSync(path.join(ACTIVE_DIR, '1-4-sub.json'), JSON.stringify({ id: '1-4-sub', pid: 1, at: new Date(now).toISOString(), sessionId: '8f4e2a11-f758-4e04-a646-4160e0616dde', api: null, purpose: null, kind: 'llm', payload: {} }));
-  const fs2 = [];
-  const r4 = await ac.recoverInterruptedComms({
-    resolveAgent: async () => ({}),   // 真实形态：空对象
-    resumeSubagent: async (sid) => { if (sid === '8f4e2a11-f758-4e04-a646-4160e0616dde') { return { status: 'idle', followup(m) { fs2.push(m); }, steer() {} }; } return null; },
-    now, pid: process.pid,
-  });
-  assert.equal(r4.recovered.length, 1, 'resolveAgent 空对象 + AgentRegistry 有该子代理 → 经子代理通道恢复');
-  assert.equal(r4.recovered[0].isSubagent, true, '标 isSubagent');
-  assert.equal(fs2.length, 1, 'followup 子代理 Agent');
-  // 空对象 + AgentRegistry 查不到 → 仍 unrecoverable（不误恢复）
-  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
-  fs.writeFileSync(path.join(ACTIVE_DIR, '1-5-sub.json'), JSON.stringify({ id: '1-5-sub', pid: 1, at: new Date(now).toISOString(), sessionId: '99999999-f758-4e04-a646-4160e0616dde', api: null, purpose: null, kind: 'llm', payload: {} }));
-  const r5 = await ac.recoverInterruptedComms({ resolveAgent: async () => ({}), resumeSubagent: async () => null, now, pid: process.pid });
-  assert.equal(r5.recovered.length, 0, '空对象且无子代理 Agent → 不恢复');
-  assert.equal(r5.unrecoverable.length, 1);
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-3-main.json'), JSON.stringify({ id: '1-3-main', pid: 1, at: new Date(now).toISOString(), sessionId: 'session-main-1', api: { provider: 'p', model: 'm' }, purpose: null, kind: 'llm', payload: {} }));
+  const mainMsgs = [];
+  const r3 = await ac.recoverInterruptedComms({ resolveAgent: async (sid) => sid === 'session-main-1' ? { status: 'idle', followup(m) { mainMsgs.push(m); }, steer() {} } : ({}), now, pid: process.pid });
+  assert.equal(r3.recovered.length, 1); assert.equal(r3.recovered[0].isSubagent, undefined, '主会话不标 isSubagent'); assert.doesNotMatch(mainMsgs[0].content[0].text, /恢复·子代理/, '主会话用主会话文案');
 });
 
 t('清理: 删临时目录', () => {

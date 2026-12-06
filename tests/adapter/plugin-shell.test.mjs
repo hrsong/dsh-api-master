@@ -619,6 +619,37 @@ test('工具执行台账（可研 FEASIBILITY_TOOL_RECOVERY_20261206）：sessio
   } finally { att.dispose(); ac.setActiveLedgerPath(''); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('子代理 checkpoint 登记记父（FEASIBILITY_SUBAGENT_CHECKPOINT_20261206）：makeParentOf 经 ctx.get(agents) 查 header.parentSession；子代理→父 sid，主会话/未知→null，agents 缺席/抛错→null 不抛；beginComm 透传 parentSession 落盘', async () => {
+  const ac = await import('../../lib/adapter/active-comm.mjs');
+  const { makeParentOf } = await import('../../lib/adapter/plugin-shell.mjs');
+  assert.equal(typeof makeParentOf, 'function', '导出 makeParentOf');
+  const registry = new Map([
+    ['837517f0-2af3-4709-bb64-969ace3c7dd5', { session: { header: { id: '837517f0-2af3-4709-bb64-969ace3c7dd5', parentSession: 'session-parent-xyz', origin: 'subagent' } } }],
+    ['session-main-abc', { session: { header: { id: 'session-main-abc', origin: null } } }],
+  ]);
+  const ctxGood = { get: (n) => n === 'agents' ? { get: (sid) => registry.get(sid) ?? null } : undefined };
+  const parentOf = makeParentOf(ctxGood);
+  assert.equal(parentOf('837517f0-2af3-4709-bb64-969ace3c7dd5'), 'session-parent-xyz', '子代理 → 父 sid');
+  assert.equal(parentOf('session-main-abc'), null, '主会话 → null');
+  assert.equal(parentOf('unknown'), null, '未知 → null');
+  assert.equal(parentOf(''), null, '空串 → null');
+  assert.equal(parentOf(null), null, 'null → null');
+  assert.equal(makeParentOf({ get: () => undefined })('x'), null, 'agents 缺席 → null');
+  assert.equal(makeParentOf({ get: () => { throw new Error('no inject'); } })('x'), null, 'agents 查询抛错 → null 不抛');
+  assert.equal(makeParentOf(null)('x'), null, 'ctx 空 → null');
+  // beginComm 透传
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'am-parentof-'));
+  ac.setActiveLedgerPath(dir);
+  try {
+    const comm = ac.beginComm({ sessionId: 'sub-1', parentSession: parentOf('837517f0-2af3-4709-bb64-969ace3c7dd5'), payload: {} });
+    assert.equal(JSON.parse(fs.readFileSync(comm.file, 'utf8')).parentSession, 'session-parent-xyz', '记录落盘含 parentSession');
+    ac.endComm(comm, {});
+    const comm2 = ac.beginComm({ sessionId: 'main-1', parentSession: parentOf('session-main-abc'), payload: {} });
+    assert.equal(JSON.parse(fs.readFileSync(comm2.file, 'utf8')).parentSession, null, '主会话 parentSession=null');
+    ac.endComm(comm2, {});
+  } finally { ac.setActiveLedgerPath(''); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('事件订阅（原①）leader 会话的 model/selection 写入对应槽：source/writer 正确，他槽与旧单键保留，不 append 会话', () => {
   const { adapter } = makeAdapter('s1b');
   const { state, ledger } = sigEnv();
