@@ -763,6 +763,27 @@ t('AC24 子代理 checkpoint 断点续传（FEASIBILITY_SUBAGENT_CHECKPOINT_2026
   const cs = ac.checkpointSummary({ payload });
   assert.equal(cs.done.length, 3); assert.equal(cs.inflight.length, 1); assert.match(cs.inflight[0], /^write/);
   assert.equal(ac.checkpointSummary({ payload: {} }).done.length, 0, '无 messages → 空摘要不抛');
+  // 空 content 的 tool 结果消息也标完成（bug 修：原依赖 content 非空遍历，空 content 跳过 → 已完成步骤误判为进行中）
+  const csEmpty = ac.checkpointSummary({ payload: { messages: [
+    { role: 'assistant', content: [{ type: 'tool-call', id: 'x1', name: 'write', arguments: { file_path: 'a' } }] },
+    { role: 'tool', source: { callId: 'x1' }, content: [] },
+  ] } });
+  assert.equal(csEmpty.done.length, 1, '空 content tool 结果 → 已完成'); assert.equal(csEmpty.inflight.length, 0);
+  // R4：长任务压缩清单——超 MAX 时首尾各半 + 省略标；首步尾步都在；文案不撑爆上下文
+  const bigMsgs = []; for (let i = 0; i < 300; i++) { bigMsgs.push({ role: 'assistant', content: [{ type: 'tool-call', id: 'b' + i, name: 'write', arguments: { file_path: 'run-' + i + '.out' } }] }); bigMsgs.push({ role: 'tool', source: { callId: 'b' + i }, content: [] }); }
+  const bigMsg = ac.subagentCheckpointMessage({ sessionId: 's', at: 't', payload: { messages: bigMsgs } }, 'f');
+  assert.match(bigMsg, /共 300 步/, '总数准确'); assert.ok(bigMsg.includes('run-0.out') && bigMsg.includes('run-299.out'), '首尾步骤都在');
+  assert.match(bigMsg, /中间省略 180 步/, '中间省略标'); assert.ok(!bigMsg.includes('run-150.out'), '中间步被省略');
+  assert.ok(bigMsg.length < 6000, '文案不撑爆上下文（<6000 字）');
+  // R6：多子代理同父——两条子代理残留各自注入父，不互相并入
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-4-suba.json'), JSON.stringify({ id: '1-4-suba', pid: 1, at: new Date(now).toISOString(), sessionId: 'aaaaaaaa-0000-4709-bb64-969ace3c7dd5', parentSession: 'session-parent-multi', api: null, purpose: null, kind: 'llm', payload: { messages: [mkCall('m1', 1), mkRes('m1')] } }));
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-5-subb.json'), JSON.stringify({ id: '1-5-subb', pid: 1, at: new Date(now).toISOString(), sessionId: 'bbbbbbbb-0000-4709-bb64-969ace3c7dd5', parentSession: 'session-parent-multi', api: null, purpose: null, kind: 'llm', payload: { messages: [mkCall('m2', 2), mkRes('m2')] } }));
+  const multiMsgs = [];
+  const r6 = await ac.recoverInterruptedComms({ resolveAgent: async (sid) => sid === 'session-parent-multi' ? { status: 'idle', followup(m) { multiMsgs.push(m); }, steer() {} } : ({}), now, pid: process.pid });
+  assert.equal(r6.recovered.length, 2, '两子代理都恢复'); assert.equal(r6.merged?.length ?? 0, 0, '不互相并入');
+  assert.equal(multiMsgs.length, 2, '父收到两条独立 checkpoint');
+  assert.ok(multiMsgs[0].content[0].text.includes('aaaaaaaa-0000') && multiMsgs[1].content[0].text.includes('bbbbbbbb-0000'), '各含各自子代理 sid');
   // ②父不可达 → unrecoverable（不崩）
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
   fs.writeFileSync(path.join(ACTIVE_DIR, '1-2-sub.json'), JSON.stringify({ id: '1-2-sub', pid: 1, at: new Date(now).toISOString(), sessionId: 'dead0000-2af3-4709-bb64-969ace3c7dd5', parentSession: 'session-orphan', api: null, purpose: null, kind: 'llm', payload: {} }));
