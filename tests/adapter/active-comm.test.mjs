@@ -594,8 +594,7 @@ t('AC20 瞬时错误保留重试（红队 A9 P2-6）：resolve-timeout → retry
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
   fs.writeFileSync(path.join(ACTIVE_DIR, '1-1-t.json'), JSON.stringify({ id: '1-1-t', pid: 1, at: new Date(now).toISOString(), sessionId: 's-t', api: null, payload: {} }));
   // resolveAgent 永不 resolve → withTimeout 超时（注入 resolveTimeoutMs=30）
-  const r = await ac.recoverInterruptedComms({ resolveAgent: () => new Promise(() => {}), now, pid: process.pid, resolveTimeoutMs: 30 });
-  assert.equal((r.retry || []).length, 1, '超时归 retry（非 unrecoverable）');
+  const r = await ac.recoverInterruptedComms({ resolveAgent: () => new Promise(() => {}), now, pid: process.pid, resolveTimeoutMs: 30 });  assert.equal((r.retry || []).length, 1, '超时归 retry（非 unrecoverable）');
   assert.equal(r.unrecoverable.length, 0);
   assert.equal(jsonFiles(ACTIVE_DIR).length, 1, '文件原地保留（下次启动再试）');
   const kept = JSON.parse(fs.readFileSync(path.join(ACTIVE_DIR, '1-1-t.json'), 'utf8'));
@@ -718,6 +717,40 @@ t('AC11 IMAGE_OFFLOAD 放回宿主（审查 N5）：outcome 记 error 而非 loo
   assert.equal(comm2.errorNote, 'image-offload-returned-to-host', 'noteChunk 不覆盖已设的专属 note');
   assert.ok(exitRows().some((r) => r.id === comm2.id && r.outcome === 'error' && r.note === 'image-offload-returned-to-host'), 'comm-exit 行带专属 note');
   ac.endComm(comm, { ledgerFile: LEDGER });
+});
+
+t('AC24 子代理恢复（可研 FEASIBILITY_SUBAGENT_RESUME_20261206）：resolveAgent 返回 subagent-owner 拒绝→走 resumeSubagent（AgentRegistry）取子代理 Agent→recovered；无 resumeSubagent→unrecoverable', async () => {
+  resetComm();
+  const now = Date.now();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  const subSid = '64b5718c-f758-4e04-a646-4160e0616dde'; // 裸 UUID（子代理 id 无 session- 前缀）
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-1-sub.json'), JSON.stringify({ id: '1-1-sub', pid: 1, at: new Date(now).toISOString(), sessionId: subSid, api: { provider: 'p', model: 'm' }, purpose: null, kind: 'llm', payload: {} }));
+  const followups = [];
+  // resolveAgent 照实返回宿主对子代理的拒绝（apiSessionSubagentOwnershipError：session/agent-busy owned by subagent routing）
+  const r = await ac.recoverInterruptedComms({
+    resolveAgent: async () => ({ error: { code: 'session/agent-busy', message: 'session "' + subSid + '" is owned by subagent routing' } }),
+    resumeSubagent: async (sid) => { assert.equal(sid, subSid, '子代理 id 传给 AgentRegistry'); return { status: 'idle', followup(m) { followups.push(m); }, steer() {} }; },
+    now, pid: process.pid,
+  });
+  assert.equal(r.recovered.length, 1, '子代理经 AgentRegistry 恢复');
+  assert.equal(r.recovered[0].isSubagent, true, '标 isSubagent');
+  assert.equal(r.unrecoverable.length, 0);
+  assert.equal(followups.length, 1, 'followup 子代理 Agent');
+  assert.equal(followups[0].role, 'user');
+  assert.ok(ac.RECOVERY_HARD_CONSTRAINT_PHRASES.every((p) => followups[0].content[0].text.includes(p)));
+  assert.equal(fs.existsSync(path.join(ACTIVE_DIR, '1-1-sub.json')), false, '子代理残留处理即删');
+  // 无 resumeSubagent（未注入=旧行为）→ 仍 unrecoverable（不崩）
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-2-sub.json'), JSON.stringify({ id: '1-2-sub', pid: 1, at: new Date(now).toISOString(), sessionId: 'deadbeef-f758-4e04-a646-4160e0616dde', api: null, purpose: null, kind: 'tool', tool: { callId: 'c', name: 'pwsh' }, payload: {} }));
+  const r2 = await ac.recoverInterruptedComms({ resolveAgent: async () => ({ error: { code: 'session/agent-busy', message: 'owned by subagent routing' } }), now, pid: process.pid });
+  assert.equal(r2.recovered.length, 0, '无 resumeSubagent 不恢复');
+  assert.equal(r2.unrecoverable.length, 1, '归 unrecoverable（旧行为）');
+  // 反证：resumeSubagent 抛错 → 归 unrecoverable 不崩
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, '1-3-sub.json'), JSON.stringify({ id: '1-3-sub', pid: 1, at: new Date(now).toISOString(), sessionId: 'abc123-b758-4e04-a646-4160e0616dde', api: null, purpose: null, kind: 'llm', payload: {} }));
+  const r3 = await ac.recoverInterruptedComms({ resolveAgent: async () => ({ error: { code: 'session/agent-busy', message: 'owned by subagent routing' } }), resumeSubagent: async () => { throw new Error('AgentRegistry 不可得'); }, now, pid: process.pid });
+  assert.equal(r3.unrecoverable.length, 1, 'resumeSubagent 失败→unrecoverable');
+  assert.match(r3.unrecoverable[0].reason, /AgentRegistry|subagent/i);
 });
 
 t('清理: 删临时目录', () => {
