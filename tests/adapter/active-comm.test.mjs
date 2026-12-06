@@ -756,7 +756,8 @@ t('AC24 子代理 checkpoint 断点续传（FEASIBILITY_SUBAGENT_CHECKPOINT_2026
   assert.doesNotMatch(text, /ck-5.txt/, 'ck-5 尚未开始，不在清单');
   assert.match(text, /不要重复已完成的步骤/, '要求不重跑已完成步骤');
   assert.match(text, /不要停下来等待用户确认/, '无人值守永动');
-  assert.ok(text.includes(path.join(ACTIVE_DIR, '1-1-sub.json')) || /checkpoint：/.test(text), '附 checkpoint 文件路径');
+  assert.match(text, /以下 checkpoint 是它中断前的工作状态/, 'checkpoint 内嵌于文案（自足）');
+  assert.doesNotMatch(text, /checkpoint：（|已保存为 checkpoint：/, '不指向已清理的文件路径（恢复完即删裁决）');
   assert.equal(fs.existsSync(path.join(ACTIVE_DIR, '1-1-sub.json')), false, '残留处理即删');
   // checkpointSummary 单元：直接验解析
   const cs = ac.checkpointSummary({ payload });
