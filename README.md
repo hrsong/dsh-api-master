@@ -172,7 +172,7 @@ WARN 提示手动迁移（`hook-core.mjs:430-437`，迁移记录见 docs/DEPLOYM
 ## 8. 测试快速开始
 
 ```bash
-npm test        # 十一套件（基线 351 例＋active-comm 12 例；清单与计数演进见 docs/TESTING.md）
+npm test        # 十一套件（基线 379 例，含 active-comm AC1-AC25；清单与计数演进见 docs/TESTING.md）
 npm run test:core       # 钩子核心套件（hook-core.test.mjs）
 npm run test:isolated   # 隔离家目录跑测试（scripts/test-isolated.ps1）
 ```
@@ -185,6 +185,7 @@ plugtest 行为级全链（隔离 home＋独立端口＋四要素证据档）与
 | --- | --- |
 | [docs/DESIGN.md](<docs/DESIGN.md>) | 设计总纲：分层、队列模型、三条触发、粒度匹配、继承链、禁用段、手选两层、IMAGE_OFFLOAD、身份映射、杀开关（带函数锚） |
 | [docs/DECISIONS.md](<docs/DECISIONS.md>) | 裁决档案：用户历次裁决逐字原话＋日期＋落点 |
+| [docs/UNATTENDED_RECOVERY.md](<docs/UNATTENDED_RECOVERY.md>) | 无人值守永动：活跃通信台账（LLM/工具/子代理）+ 重启恢复 + checkpoint 断点续传 + 目标续轮；宿主签名、端点、E2E、边界、决策索引 |
 | [docs/DEPLOYMENT.md](<docs/DEPLOYMENT.md>) | 部署运维：冻结副本、D05 入口、杀开关、回滚、迁移、生产实例备忘 |
 | [docs/TESTING.md](<docs/TESTING.md>) | 测试指南：十套件基线、test:core 已知外观、test:isolated、plugtest 流程、报告模板 |
 | [docs/INCIDENTS.md](<docs/INCIDENTS.md>) | 事故与排查索引：现象/根因/修复 commit/详细报告路径 |

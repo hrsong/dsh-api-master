@@ -52,6 +52,15 @@ summary 行 `pass 0 fail` 为准，不因进程不退出判败。该外观须按
 4. **行为级口径**（rev-100）：未过 e2e 的产物只能标「未验证」，不得报「完成/可用」；等价路径（单测绿、静态检查、
    日志零命中）不构成 e2e 通过。
 
+## 5b. 无人值守恢复（comm-ledger）——单测 AC1-AC25 + testkit 真 kill + recover-log
+
+单测：`node tests/adapter/active-comm.test.mjs`（AC1–AC25）+ `plugin-shell.test.mjs`（工具 listener、makeParentOf）。每条核心分支有反证（禁分支→对应 AC 红）。全量基线 379。
+
+testkit 真 kill E2E（脚本在 `reports/PROD_DEV_SEPARATION_20261130/`，均单 pwsh 调用内起→造在飞→kill -9→重启→核）：
+`r2-kill-test.ps1`（LLM 流）、`toolrecover-test.ps1`（工具阶段）、`permanent-test.ps1`（无人值守 f1→kill→f2/f3 自动写）、`cke2e.ps1`（子代理 checkpoint，三轮 kill 点第 3/3/1 步后）、`goale2e.ps1`（目标续轮）、`multie2e.ps1`（多会话同时中断）。
+判据锚：端点 `activeComms.interrupted` 的 status/via/isSubagent/recoveredViaParent/goalResume；会话事件里的恢复文案；产物 mtime（已完成步骤不重写）；`recover-log.jsonl`（a456215 起，每次扫描一行）。
+证据档：`VERIFY_COMM_LEDGER_20261205.md`、`VERIFY_TOOL_RECOVERY_20261206.md`、`VERIFY_SUBAGENT_CHECKPOINT_20261206.md`、`DEPLOY_c207045_20261206.md`。
+
 ## 6. 既定效果测试三大纪律（2026-12-03 教训沉淀）
 
 用户三令五申「测试的目的是检验既定效果」、斥责过「单测绿而用户侧坏」与「没测试就敢放行」。从今日多起事故沉淀三律：

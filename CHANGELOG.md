@@ -3,6 +3,28 @@
 分支 `feat/api-master-cc`（基点 `613d7d8`，自 master 创建于 2026-11-30）。以下逐条与 `git log --oneline` 一一对应，
 按「队列模型 / 全局池 UI / 会话池 / 总开关 / 打断与死链 / 唤醒 / 无障碍 / 部署与测试」归类；哈希为短哈希。
 
+## 无人值守永动（活跃通信台账＋重启恢复）
+
+详见 [docs/UNATTENDED_RECOVERY.md](<docs/UNATTENDED_RECOVERY.md>)。
+
+- 2026-12-04 `5149178` docs: 重启禁令落档——lead 永久失去重启权限（用户裁决 D22）。
+- 2026-12-04 `f58baed` feat(comm-ledger): 活跃 LLM 通信台账＋重启后恢复——进入钩子登记、合法退出删行、kill -9 残留重启后 resolveAgent→followup/steer 续跑。
+- 2026-12-04 `296af60` fix(comm-ledger): 关停时保留活跃通信文件——正常重启也要恢复。
+- 2026-12-04 `7c2b054` fix(comm-ledger): 审查四项——恢复消息形态（id/role/source）、tool-call 中断窗口硬约束、序列化永不丢、N7/N5。
+- 2026-12-04 `d1a62dc` test(comm-ledger): test.llmProbe 探针端点（仅非生产 profile）。
+- 2026-12-04 `628187d` fix(comm-ledger): 恢复解包 `{agent}`——真实 Agent 在包装内（用户实测 B 部分阻断）。
+- 2026-12-05 `0e806d1` fix(comm-ledger): sessionId 回填写回文件。
+- 2026-12-05 `d938c3f` fix(comm-ledger): 恢复扫描清扫孤儿 .tmp。
+- 2026-12-05 `4f4b27a` fix(comm-ledger): 红队 P1——信号处理器不再 process.exit（截断宿主 dispose）、辅助请求不恢复、同会话不重复注入、插值白名单。
+- 2026-12-05 `195cb67` fix(comm-ledger): 红队 P2——存活进程跳过、recoveredAt 幂等、瞬时错误重试、恢复铺开间隔。
+- 2026-12-05 `1dcfeb2` test(comm-ledger): AC14 EventEmitter 时序证明 dispose 链未截断。
+- 2026-12-05 `0791b1b` feat(comm-ledger): 不归档，处理完即删（用户裁决 D23）。
+- 2026-12-06 `b0d18ec` feat(comm-ledger): 工具执行阶段纳入台账（D24）。
+- 2026-12-06 `4f944a3` feat(comm-ledger): 恢复文案改为无人值守永动（D25）。
+- 2026-12-06 `e5465c1`/`2ac2704` feat(comm-ledger): 子代理恢复尝试走 AgentRegistry（后被 D26 取代，死代码已删）。
+- 2026-12-06 `4496083`/`3abed5b`/`c207045` feat(comm-ledger): 子代理 checkpoint 断点续传——记父、解析工具时序、父从中断点续跑；R4 长任务压缩清单、空 content 误判修复（D26）。
+- 2026-12-07 `a456215` feat(comm-ledger): 重启后 active 目标自动续轮（D27）+ 恢复处置日志 recover-log.jsonl 落盘（生产恢复失败无法归因的观测盲区）。
+
 ## 队列模型
 
 - 2026-12-01 `2b89aa7` feat(adapter): 候选计算改为全局池决定可用与顺序，池全不可用才兜底。
