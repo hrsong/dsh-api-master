@@ -1936,34 +1936,6 @@ const rtLeadModel = (sid, currentImpl) => ({ ctx: { get: (n) => {
   return undefined;
 } } });
 
-test('X1 leader 读链实时比对（v4.21 R1）: payload=旧值、model.current()=新值 → 建队以新值为 mainAPI、devlog 标 model-current、分槽同步；服务不可得回落 payload', () => {
-  writeFixture([{ provider: 'fake-alpha', model: 'm1' }, { provider: 'fake-beta', model: 'm2' }]);
-  h.saveRegistry([]);
-  h.writeState({ mainApi: null });
-  const rt = rtLeadModel('s-x1', () => ({ provider: 'opencode-go', model: 'deepseek-v4.1-flash' }));
-  const reqCtx = { identity: { kind: 'lead', sessionId: 's-x1' }, isMainDialogue: true, payload: { provider: 'amazon-bedrock', model: 'amazon.nova-pro-v1:0', sessionId: 's-x1' }, rt, ledgerFile: LEDGER_TMP };
-  const prev = process.env.API_MASTER_DEV;
-  process.env.API_MASTER_DEV = '1';
-  let trace = {};
-  try {
-    const q = h.maintainQueue(reqCtx);
-    h.resolveMainApiForQueue(reqCtx, (trace = {}));
-    const avail = q.filter((e) => e.available);
-    assert.equal(avail.length, 1, 'leader 队列可用项唯一');
-    assert.equal(h.keyOf(avail[0]), 'opencode-go::deepseek-v4.1-flash', 'mainAPI＝model.current() 新值（v4.20 为 payload 旧值 bedrock——07a2aaa0 缺陷形态）');
-    assert.deepEqual(h.queueSourcesOf(q), { 'opencode-go::deepseek-v4.1-flash': 'model-current' }, '台账来源标注＝model-current');
-    assert.ok(!avail.some((e) => h.keyOf(e) === 'amazon-bedrock::amazon.nova-pro-v1:0'), '旧 payload API 不再可用');
-  } finally {
-    if (prev === undefined) delete process.env.API_MASTER_DEV; else process.env.API_MASTER_DEV = prev;
-  }
-  assert.equal(trace.source, 'model-current', 'trace 来源＝model-current');
-  assert.ok(logs.some((l) => l.includes('以 model.current() 为准') && l.includes("mainApiSource='model-current'")), `devlog 标 model-current（实际：${logs.find((l) => l.includes('model.current()')) ?? '无'}）`);
-  const slot = h.readState().mainApis?.['s-x1'];
-  assert.equal(`${slot?.provider}/${slot?.model}`, 'opencode-go/deepseek-v4.1-flash', '分槽写为新值');
-  assert.equal(slot.source, 'model-current', '分槽 source=model-current');
-  const reqCtxNoSvc = { identity: { kind: 'lead', sessionId: 's-x1b' }, isMainDialogue: true, payload: { provider: 'fallback-p', model: 'fm', sessionId: 's-x1b' }, rt: { ctx: { get: (n) => (n === 'sessions' ? { list: () => [{ id: 's-x1b', header: { id: 's-x1b', isSeeded: false } }] } : undefined) } }, ledgerFile: LEDGER_TMP };
-  assert.deepEqual(h.maintainQueue(reqCtxNoSvc).filter((e) => e.available).map((e) => h.keyOf(e)), ['fallback-p::fm'], '服务不可得：回落 payload（现行为不破）');
-});
 
 test('X2 leaderSlotKeyOf 非空且随切换变化（v4.21 R2）: leader 返回本会话当前路由键（v4.20 恒空串→等待期判据③失效），切换后键变化；服务不可得回落 payload 键', () => {
   h.saveRegistry([]);

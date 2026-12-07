@@ -252,7 +252,7 @@ test('②d isHookDisabled 直测：判定器抛错 → fail-open false；主键 
 });
 
 // ———— ③ 核心改路由返回替换流 ————
-test('③ 改路由（R1 model.current 覆盖＋payload 有近期失败记忆→队外首候选）：替换流经 ctx.get(llm).stream 自调、真 next 零调用、宿主消费到替换流', async () => {
+test('③ 主代理默认 API＝手选，失败记忆不参与（2026-12-07 用户裁决「每一次判断独立」）：payload 手选 p1/m1 即使有近期失败记忆也直通，不队外改路由', async () => {
   const { adapter } = makeAdapter('a3');
   const { ctx, calls, invoke } = makeCtx({
     sessions: { list: () => [{ id: 's3', header: { id: 's3', delegationDepth: 0 } }] },
@@ -260,23 +260,17 @@ test('③ 改路由（R1 model.current 覆盖＋payload 有近期失败记忆→
   });
   const att = adapter.attach(ctx, { ledgerPath: LEDGER_OF() });
   try {
-    // 陈旧 payload 语义保留（A-1 防烧死 API，UDG-6 同款甄别）：p1/m1 有近期失败记忆 → 不按手选直发，
-    // 改路由重写到 model.current 的 p9/m9。无此记忆则 payload 手选强制直通（见 ③b，2026-12-03 裁决）。
+    // 旧语义（A-1/UDG-6「有失败记忆→队外改路由」）已按用户 2026-12-07「主对话判断独立、不受历史影响」拆除：
+    // payload 手选 p1/m1 是当下意图，直接作默认 API 直通；失败记忆不参与路由判定。
     core.recordApiFailure({ provider: 'p1', model: 'm1' }, { code: 'rate_limit', brief: 'seed-429' });
     const options = { provider: 'p1', model: 'm1', sessionId: 's3', messages: [{ role: 'user', content: 'q' }] };
-    Object.freeze(options); // 模拟宿主深度冻结入口对象
+    Object.freeze(options);
     const next = makeNext();
     const chunks = await collect(invoke(options, next));
-    assert.deepEqual(chunks, [okChunk, stopChunk], '宿主消费到核心的替换流');
-    assert.equal(next.calls, 0, '改路由发送全走 llm.stream，真 next 零调用');
-    assert.equal(calls.llmStreams.length, 1, '恰一次自调');
-    const sent = calls.llmStreams[0];
-    assert.equal(sent.purpose, RETRY_PURPOSE, '自调带防重入标记');
-    assert.equal(sent.provider, 'p9', '发送的是核心改写后的路由');
-    assert.equal(sent.model, 'm9');
-    assert.equal(sent.sessionId, 's3');
-    assert.notEqual(sent, options, '展开成新对象，不动冻结原对象');
-    assert.equal(options.provider, 'p1');
+    assert.deepEqual(chunks, [okChunk, stopChunk], '宿主消费到核心流');
+    assert.equal(next.calls, 1, '真 next 恰一次（手选直通，不进循环）');
+    assert.equal(calls.llmStreams.length, 0, '零改路由自调（失败记忆不触发队外）');
+    assert.equal(next.payloads[0], undefined, '无参形态＝透传原请求＝手选 p1/m1');
   } finally { att.dispose(); core.recordApiSuccess({ provider: 'p1', model: 'm1' }); }
 });
 // ———— ③b 手选强制直通（2026-12-03 最高优先级裁决，UDG-5 同源效果） ————
