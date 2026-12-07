@@ -69,6 +69,13 @@ pnpm install
 保留 `~/.dsh/installed/api-master-<旧版>`；切回 `package.json` 的 file: 指向旧版 + `pnpm install` + 重启。
 
 ## 9. 已知边界（如实）
+- **无人值守自动续跑（AI 无限续航底线，2026-12-08）**：重启后 kickRecoveredSessions 自动点火（followup \[api-master] 继续\ 一条短消息），钩子层取残留注入恢复详情——GUI 显示这一条短消息（续航优先于无痕）。
+- 恢复详情走钩子层注入（请求进 intercept 时取残留→注入 system→删残留），不写对话历史、不依赖会话队列。
+- 子代理默认 API＝上次胜出（lastWinners[自身 sid]），无则 leader 槽兜底。
+- 目标续轮：有 self 残留时经 setResumeGoalForInjection 重新武装 active 目标。
+- 启动点火在 sessionController 未就绪时留残留待下次启动再试（transient 语义）。
+- testkit(3082) hook-core 测试进程跑完主体后不退出（既有基建）；npm test 11 套件 382/382 通过。
+
 - testkit（3082）hook-core 测试进程有「跑完主体后不退出」的既有基建问题（测试全部通过，仅进程未回收）；`npm test` 11 套件 379/379 不受影响。
 - `route-miss.jsonl` 当前写在台账目录内（诊断文件），非正式归档路径。
 - 生产尚未来得及部署 `79b7789`（磁盘/运行仍是 `7767ab1`）——本发布包即含 `79b7789` 全部改动，可直接用于生产下线后公司内分发。
