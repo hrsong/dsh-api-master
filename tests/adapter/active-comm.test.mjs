@@ -905,6 +905,35 @@ t('AC27 启动点火（AI 无限续航底线，用户裁决 2026-12-08「重启�
   assert.equal(r2.kicked.find((k) => k.sessionId === 'sess-1'), undefined, '已点的幂等跳过');
   assert.equal(followups.filter((f2) => f2.sid === 'sess-1').length, 1, 'sess-1 只点火一次');
 });
+t('AC28 嵌套子代理链恢复（用户 2026-12-08「必须确保接续」）：主→A→B 三层都死，B 的 parent=A(裸子代理id)→上溯到活根父；A/B 各自点火链到根父 1 次（不重复）', async () => {
+  resetComm(); ac.resetKicked();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  const now = Date.now(), dead = 999_998;
+  const w = (n, o) => fs.writeFileSync(path.join(ACTIVE_DIR, n), JSON.stringify(o));
+  // 主剩余自身 + 子代理A(裸UUID parent=主) + 孙代理B(裸UUID parent=A)
+  w('n-1.json', { id: 'n-1', pid: dead, at: new Date(now).toISOString(), sessionId: 'session-root', api: null, payload: {} });
+  w('n-2.json', { id: 'n-2', pid: dead, at: new Date(now).toISOString(), sessionId: 'aaa-1111-5555', parentSession: 'root-uuid', api: null, payload: { messages: [] } });
+  w('n-3.json', { id: 'n-3', pid: dead, at: new Date(now).toISOString(), sessionId: 'bbb-2222-6666', parentSession: 'aaa-1111-5555', api: null, payload: { messages: [] } });
+  const live = { status: 'idle', followup: () => {}, id: 'root-live' };
+  const followups = [];
+  live.followup = () => followups.push(1);
+  // resolveAgent：root-uuid/aaa/bbb 都是「非活子代理」→ 返空；session-root 返活（根父）
+  const hit = new Set();
+  const r = await ac.kickRecoveredSessions({
+    resolveAgent: async (sid) => {
+      if (/^session-root/.test(sid)) return live; // 根父活
+      hit.add(sid); return {}; // 子代理 sid → 空（不活）
+    },
+    resolveTimeoutMs: 300,
+  });
+  // 根父只点火 1 次（A 和 B 都上溯到它，幂等去重）
+  assert.equal(followups.length, 1, '嵌套 A/B 都上溯到根父，只点火根 1 次');
+  const kicked = r.kicked.filter((k) => k.isSubagent);
+  assert.equal(kicked.length, 1, 'kicked 记录嵌套子代理（去重后）');
+  // 幂等：第二轮不再点
+  const r2 = await ac.kickRecoveredSessions({ resolveAgent: async () => {}, resolveTimeoutMs: 300 });
+  assert.equal(r2.kicked.length, 0, '已点火幂等');
+});
 t('清理: 删临时目录', () => {
   ac.setActiveLedgerPath('');
   fs.rmSync(TMP, { recursive: true, force: true });
