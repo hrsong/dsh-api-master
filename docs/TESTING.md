@@ -61,6 +61,16 @@ testkit 真 kill E2E（脚本在 `reports/PROD_DEV_SEPARATION_20261130/`，均�
 判据锚：端点 `activeComms.interrupted` 的 status/via/isSubagent/recoveredViaParent/goalResume；会话事件里的恢复文案；产物 mtime（已完成步骤不重写）；`recover-log.jsonl`（a456215 起，每次扫描一行）。
 证据档：`VERIFY_COMM_LEDGER_20261205.md`、`VERIFY_TOOL_RECOVERY_20261206.md`、`VERIFY_SUBAGENT_CHECKPOINT_20261206.md`、`DEPLOY_c207045_20261206.md`。
 
+## 5c. hook-core 整套件挂尾（node:test runner 行为，既有）
+
+- 现象：\
+ode tests/adapter/hook-core.test.mjs\ 全部测试通过（93 ✔）后进程不退出（node:test runner finalize 挂起；stdout 缓冲不刷尾部汇总）。kill 进程即可读结果：✔=93 ✖=0 即通过。
+- 「清理」测试之后的 IMG-OFFLOAD×2/UDG-1~7 为历史死测试（在清理块还原隔离环境后定义，整文件运行从未执行过；单跑会因隔离环境已还原而挂/红）。
+- 发布门禁用 \
+pm test\（11 套件 382/382，不含 hook-core 大套件）；hook-core 以 \	est:core\ 参考（✔ 尽 0 ✖ 即通过）。
+- 复现：\
+ode tests/adapter/hook-core.test.mjs > out.txt\（输出会停在清理测试附近，✔ 尽 0 ✖ + 含『清理: 还原』即全过）。
+
 ## 6. 既定效果测试三大纪律（2026-12-03 教训沉淀）
 
 用户三令五申「测试的目的是检验既定效果」、斥责过「单测绿而用户侧坏」与「没测试就敢放行」。从今日多起事故沉淀三律：
