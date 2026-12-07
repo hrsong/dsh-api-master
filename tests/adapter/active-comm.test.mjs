@@ -872,6 +872,31 @@ t('AC26 钩子层注入（用户裁决 2026-12-07「手动发消息 low，队列
   assert.deepEqual(ac.takeResidualsFor(''), []);
 });
 
+t('AC27 启动点火（AI 无限续航底线，用户裁决 2026-12-08「重启后无外部触发必须自动续跑」）：残留→followup KICK_MESSAGE 触发起跑；子代理残留点火父会话；服务未就绪→残留保留、不点', async () => {
+  resetComm();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  const now = Date.now(), dead = 999_999;
+  const w = (n, o) => fs.writeFileSync(path.join(ACTIVE_DIR, n), JSON.stringify(o));
+  w('k-1.json', { id: 'k-1', pid: dead, at: new Date(now).toISOString(), sessionId: 'sess-1', api: { provider: 'p', model: 'm' }, kind: 'llm', payload: {} });
+  w('k-2.json', { id: 'k-2', pid: dead, at: new Date(now).toISOString(), sessionId: 'child-2', parentSession: 'sess-parent', api: { provider: 'p', model: 'm' }, kind: 'llm', payload: {} });
+  w('k-3.json', { id: 'k-3', pid: dead, at: new Date(now).toISOString(), sessionId: 'sess-3', api: null, purpose: 'compaction', payload: {} }); // 辅助不点
+  const followups = [];
+  const agents = {
+    'sess-1': { status: 'idle', followup: (m) => followups.push({ sid: 'sess-1', text: m.content?.[0]?.text }) },
+    'sess-parent': { status: 'idle', followup: (m) => followups.push({ sid: 'sess-parent', text: m.content?.[0]?.text }) },
+  };
+  const r = await ac.kickRecoveredSessions({ resolveAgent: async (sid) => agents[sid] ?? {}, resolveTimeoutMs: 300 });
+  // 只点 sess-1（自身）+ sess-parent（子代理父）；sess-3 是辅助不点
+  assert.deepEqual(followups.map((f2) => f2.sid).sort(), ['sess-1', 'sess-parent'], '点火自身+子代理父会话');
+  for (const f2 of followups) assert.equal(f2.text, ac.KICK_MESSAGE, '点火消息为 KICK_MESSAGE（恢复详情走钩子注入）');
+  assert.equal(r.kicked.length, 2, '返回 kicked 2');
+  // 未就绪（resolveAgent 抛）→ 不点、残留保留
+  resetComm(); fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  w('k-4.json', { id: 'k-4', pid: dead, at: new Date(now).toISOString(), sessionId: 'sess-4', api: null, payload: {} });
+  const r2 = await ac.kickRecoveredSessions({ resolveAgent: async () => { throw new Error('sessionController 不可得'); }, resolveTimeoutMs: 300 });
+  assert.equal(r2.kicked.length, 0, '未就绪不点火');
+  assert.equal(fs.existsSync(path.join(ACTIVE_DIR, 'k-4.json')), true, '残留保留待下次');
+});
 t('清理: 删临时目录', () => {
   ac.setActiveLedgerPath('');
   fs.rmSync(TMP, { recursive: true, force: true });
