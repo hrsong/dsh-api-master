@@ -296,6 +296,57 @@ test('③b 手选强制可用（R1 覆盖但 payload 无近期失败记忆）：
   } finally { att.dispose(); }
 });
 
+// ———— ③c 钩子层注入（用户裁决 2026-12-07「手动发消息 low，队列排队时送不到」）————
+test('③c 钩子层注入：重启后有本会话残留 → 恢复提示注入首条消息 content 并随请求发出；残留删；辅助请求不注入；目标续轮触发', async () => {
+  const ac = await import('../../lib/adapter/active-comm.mjs');
+  const { adapter } = makeAdapter('a3c');
+  const { ctx, calls, invoke } = makeCtx({
+    sessions: { list: () => [{ id: 's3c', header: { id: 's3c', delegationDepth: 0 } }] },
+    agents: { get: () => ({ model: { current: () => ({ provider: 'p1', model: 'm1' }) } }) },
+  });
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'am-inject-'));
+  ac.setActiveLedgerPath(dir);
+  fs.mkdirSync(ac.activeDir(), { recursive: true });
+  // 残留：本会话 LLM 流中断（pid 已死）+ 子代理残留（parentSession=本会话）
+  const dead = 999_999;
+  fs.writeFileSync(path.join(ac.activeDir(), 'r-1.json'), JSON.stringify({ id: 'r-1', pid: dead, at: new Date().toISOString(), sessionId: 's3c', api: { provider: 'px', model: 'mx' }, kind: 'llm', payload: {} }));
+  fs.writeFileSync(path.join(ac.activeDir(), 'r-2.json'), JSON.stringify({ id: 'r-2', pid: dead, at: new Date().toISOString(), sessionId: 'sub-x', parentSession: 's3c', api: { provider: 'px', model: 'mx' }, kind: 'llm', payload: { messages: [{ role: 'assistant', content: [{ type: 'tool-call', name: 'write', arguments: { file_path: 'C:/a.txt' } }] }] } }));
+  let resumeCalls = 0;
+  core.setResumeGoalForInjection(async () => { resumeCalls++; return { resumed: true, id: 'g1' }; });
+  const att = adapter.attach(ctx, { ledgerPath: LEDGER_OF() });
+  try {
+    const options = { provider: 'p1', model: 'm1', sessionId: 's3c', messages: [{ role: 'system', content: 'sys' }, { role: 'user', content: 'q' }] };
+    Object.freeze(options); // 宿主 deepFreeze 入口
+    const next = makeNext();
+    const chunks = await collect(invoke(options, next));
+    assert.deepEqual(chunks, [okChunk, stopChunk], '请求正常完成');
+    // 注入改写了 payload（浅拷贝）→ 核心 confirmSend 有参调 adaptedNext → 走 ctx.get(llm).stream 自调（F1 契约：无参=透传原请求，有参=按改写 payload 发）
+    assert.equal(calls.llmStreams.length, 1, '注入后按改写 payload 自调一次');
+    const sent = calls.llmStreams[0];
+    assert.equal(sent.provider, 'p1', 'provider 不变（主对话手选＝payload）');
+    const first = sent.messages[0];
+    const texts = Array.isArray(first.content) ? first.content.filter((b) => b.type === 'text').map((b) => b.text) : [];
+    assert.ok(texts.some((t) => t.includes('sys')), '原 system 内容保留');
+    assert.ok(texts.some((t) => t.includes('[api-master 恢复]') && t.includes('px/mx')), '本会话 LLM 流中断提示注入首条 content');
+    assert.ok(texts.some((t) => t.includes('[api-master 恢复·子代理]') && t.includes('sub-x')), '子代理 checkpoint 提示注入首条 content');
+    assert.equal(sent.messages.length, 2, '不新增 message');
+    assert.equal(options.messages[0].content, 'sys', '原冻结对象未被改写');
+    assert.equal(fs.existsSync(path.join(ac.activeDir(), 'r-1.json')), false, '本会话残留取走即删');
+    assert.equal(fs.existsSync(path.join(ac.activeDir(), 'r-2.json')), false, '子代理残留取走即删');
+    assert.equal(resumeCalls, 1, '有 self 残留 → 目标续轮调一次');
+    // 第二次请求：残留已清，不再续轮
+    const next2 = makeNext();
+    await collect(invoke({ provider: 'p1', model: 'm1', sessionId: 's3c', messages: [{ role: 'user', content: 'q2' }] }, next2));
+    assert.equal(resumeCalls, 1, '残留已清 → 不再续轮');
+    // 辅助请求（purpose 非空）：有残留也不注入
+    fs.writeFileSync(path.join(ac.activeDir(), 'r-3.json'), JSON.stringify({ id: 'r-3', pid: dead, at: new Date().toISOString(), sessionId: 's3c', api: null, payload: {} }));
+    const next3 = makeNext();
+    await collect(invoke({ provider: 'p1', model: 'm1', sessionId: 's3c', purpose: 'compaction', messages: [{ role: 'user', content: 'c' }] }, next3));
+    assert.equal(fs.existsSync(path.join(ac.activeDir(), 'r-3.json')), true, '辅助请求不取残留（留给主请求）');
+    assert.equal(resumeCalls, 1, '辅助请求不续轮');
+  } finally { att.dispose(); core.setResumeGoalForInjection(null); ac.setActiveLedgerPath(''); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 // ———— ④ 第 2 次起 next 适配为 llm.stream＋防递归实证 ————
 test('④ 队内直透首发失败重发：第 2 次 next 适配为 ctx.get(llm).stream（带标记），自调再入 handler 因 purpose 直通——无递归', async () => {
   const { adapter } = makeAdapter('a4');

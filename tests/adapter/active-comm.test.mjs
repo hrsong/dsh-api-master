@@ -837,6 +837,41 @@ t('AC25 目标续轮（用户裁决 2026-12-07「自动 resume active 目标」�
   assert.ok(lines.some((l) => l.rows.some((x) => x.goalResume?.resumed === true)), '行含 goalResume 结果');
 });
 
+t('AC26 钩子层注入（用户裁决 2026-12-07「手动发消息 low，队列排队时送不到」）：takeResidualsFor 按会话取走 self/subagent 残留并删文件；排除本进程在飞/辅助/其他活进程/stale；residualSystemText 拼恢复文案', () => {
+  resetComm();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  const now = Date.now();
+  const deadPid = 999_999;
+  const w = (n, o) => fs.writeFileSync(path.join(ACTIVE_DIR, n), JSON.stringify(o));
+  w('p-1-self.json', { id: 'p-1-self', pid: deadPid, at: new Date(now).toISOString(), sessionId: 'sess-A', api: { provider: 'p', model: 'm' }, kind: 'llm', payload: {} });
+  w('p-2-child.json', { id: 'p-2-child', pid: deadPid, at: new Date(now).toISOString(), sessionId: 'child-A', parentSession: 'sess-A', api: { provider: 'p', model: 'm' }, kind: 'llm', payload: { messages: [] } });
+  w('p-3-other.json', { id: 'p-3-other', pid: deadPid, at: new Date(now).toISOString(), sessionId: 'sess-B', api: null, payload: {} });
+  w('p-4-aux.json', { id: 'p-4-aux', pid: deadPid, at: new Date(now).toISOString(), sessionId: 'sess-A', purpose: 'compaction', api: null, payload: {} });
+  w('p-5-own.json', { id: 'p-5-own', pid: process.pid, at: new Date(now).toISOString(), sessionId: 'sess-A', api: null, payload: {} });
+  w('p-6-stale.json', { id: 'p-6-stale', pid: deadPid, at: new Date(now - ac.STALE_MS - 1000).toISOString(), sessionId: 'sess-A', api: null, payload: {} });
+  const old = new Date(now - ac.STALE_MS - 1000); fs.utimesSync(path.join(ACTIVE_DIR, 'p-6-stale.json'), old, old); // stale 判定按文件 mtime（残留写入时刻＝中断时刻）
+  // 用 keepFile 先看分类（不删）
+  const items = ac.takeResidualsFor('sess-A', { pid: process.pid, now, keepFile: true });
+  const ids = items.map((i) => i.rec.id).sort();
+  assert.deepEqual(ids, ['p-1-self', 'p-2-child'], '只取本会话 self + 其子代理；排除 其他会话/辅助/本进程在飞/stale');
+  assert.equal(items.find((i) => i.rec.id === 'p-2-child').kind, 'subagent', '子代理残留标 subagent');
+  assert.equal(items.find((i) => i.rec.id === 'p-1-self').kind, 'self', '本会话残留标 self');
+  // 不 keepFile → 文件删
+  const items2 = ac.takeResidualsFor('sess-A', { pid: process.pid, now });
+  assert.equal(items2.length, 2);
+  assert.equal(fs.existsSync(path.join(ACTIVE_DIR, 'p-1-self.json')), false, '取走即删（恢复完即删）');
+  assert.equal(fs.existsSync(path.join(ACTIVE_DIR, 'p-2-child.json')), false);
+  assert.equal(fs.existsSync(path.join(ACTIVE_DIR, 'p-3-other.json')), true, '他会话残留不动');
+  // 文案
+  const text = ac.residualSystemText(items);
+  assert.match(text, /\[api-master 恢复\]/, 'self 残留→recoveryMessage');
+  assert.match(text, /\[api-master 恢复·子代理\]/, 'subagent 残留→checkpoint 文案');
+  assert.match(text, /自行核实/, '无人值守硬约束句保留');
+  assert.equal(ac.residualSystemText([]), '', '无残留→空串');
+  // 空 sid / 未配置 → 空
+  assert.deepEqual(ac.takeResidualsFor(''), []);
+});
+
 t('清理: 删临时目录', () => {
   ac.setActiveLedgerPath('');
   fs.rmSync(TMP, { recursive: true, force: true });
