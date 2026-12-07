@@ -73,7 +73,7 @@ pnpm install
 - 恢复详情走钩子层注入（请求进 intercept 时取残留→注入 system→删残留），不写对话历史、不依赖会话队列。
 - 子代理默认 API＝上次胜出（lastWinners[自身 sid]），无则 leader 槽兜底。
 - 目标续轮：有 self 残留时经 setResumeGoalForInjection 重新武装 active 目标。
-- 启动点火在 sessionController 未就绪时留残留待下次启动再试（transient 语义）。
+- 启动点火：apply 后立即并发点火全部残留会话；sessionController 未就绪的会话每 500ms 只重试未点着的（最多 20 次，~10s），已点火的幂等跳过（2026-12-08「5 秒一条是扯淡」裁决）。
 - testkit(3082) hook-core 测试进程跑完主体后不退出（既有基建）；npm test 11 套件 382/382 通过。
 
 - testkit（3082）hook-core 测试进程有「跑完主体后不退出」的既有基建问题（测试全部通过，仅进程未回收）；`npm test` 11 套件 379/379 不受影响。
