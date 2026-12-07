@@ -2218,6 +2218,42 @@ test('X6-2026-12-02 池 reader 注入面·手选进禁用段 → 顺位切换下
   }
 });
 
+test('UDG-5b 回归（2026-12-07 队外根因）：last-winner 记忆在手选 current 相同时不得覆盖——current=glm-5.4（用户手选）且 last-winner=ustc-lgj → 首发必须是 glm-5.4 而非旧冠军', async () => {
+  const apiMod = await import('../../lib/adapter/api-pool.mjs');
+  const prevReader = apiMod.getPoolReader();
+  apiMod.setPoolReader(null);
+  fs.rmSync(LEDGER_TMP, { force: true });
+  // 注册队列 fixture：修复后首发 glm-5.4（直通命中）；修复前 cur=ustc-lgj 也在队列→直通 ustc-lgj（反证首发差异）
+  h.saveRegistry([
+    { provider: 'zai-coding-cn', model: 'glm-5.4' },
+    { provider: 'ustc-lgj', model: 'deepseek-v4-flash' },
+  ]);
+  try {
+    const leadId = 'udg5b-lead';
+    // 复刻生产 route-miss 状态：lastWinner=ustc-lgj(旧冠军)、currentKey=glm-5.4；宿主 current() 返回 glm-5.4
+    h.writeState({
+      lastWinners: { [leadId]: { provider: 'ustc-lgj', model: 'deepseek-v4-flash', at: Date.now(), currentKey: 'zai-coding-cn::glm-5.4' } },
+    });
+    const rt = { ctx: { get: (n) => {
+      if (n === 'sessions') return { list: () => [{ id: leadId, header: { id: leadId } }] };
+      if (n === 'agents') return { get: () => ({ model: { current: () => ({ provider: 'zai-coding-cn', model: 'glm-5.4' }) } }) };
+      return undefined;
+    } } };
+    const sent = [];
+    const next = async (p) => { sent.push(`${p.provider}::${p.model}`); return iterOf([okChunk, stopChunk]); };
+    const res = await h.intercept({ provider: 'zai-coding-cn', model: 'glm-5.4', sessionId: leadId }, next, rt, null, { sleepMs: 5, firstChunkTimeoutMs: 200, ledgerFile: LEDGER_TMP, preLoopDelayMs: 0 });
+    for await (const _ of res) {}
+    assert.ok(sent.length >= 1, '请求已真实发出');
+    assert.equal(sent[0], 'zai-coding-cn::glm-5.4', `修复后首发必须是手选 glm-5.4（实际 ${sent[0]}）——last-winner 旧冠军 ustc-lgj 不得覆盖用户手选 current`);
+    const st = h.readState();
+    assert.equal(st?.mainApis?.[leadId]?.provider, 'zai-coding-cn', '槽记手选 provider');
+  } finally {
+    apiMod.setPoolReader(prevReader);
+    h.writeState({});
+    h.saveRegistry([]);
+  }
+});
+
 test('清理: 还原持久件与假 profile', () => {
   for (const [p, b] of backups) {
     if (b === null) fs.rmSync(p, { force: true });
