@@ -905,34 +905,30 @@ t('AC27 启动点火（AI 无限续航底线，用户裁决 2026-12-08「重启�
   assert.equal(r2.kicked.find((k) => k.sessionId === 'sess-1'), undefined, '已点的幂等跳过');
   assert.equal(followups.filter((f2) => f2.sid === 'sess-1').length, 1, 'sess-1 只点火一次');
 });
-t('AC28 嵌套子代理链恢复（用户 2026-12-08「必须确保接续」）：主→A→B 三层都死，B 的 parent=A(裸子代理id)→上溯到活根父；A/B 各自点火链到根父 1 次（不重复）', async () => {
+t('AC28 子代理冷恢复（硬指标 2026-12-08「那个子代理从断的地方接上，不重派」）：主→A→B 残留，子代理经 promptSubagent 冷恢复自身（不点火父不重派）；根父自身残留 followup；同链去重', async () => {
   resetComm(); ac.resetKicked();
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
   const now = Date.now(), dead = 999_998;
   const w = (n, o) => fs.writeFileSync(path.join(ACTIVE_DIR, n), JSON.stringify(o));
-  // 主剩余自身 + 子代理A(裸UUID parent=主) + 孙代理B(裸UUID parent=A)
   w('n-1.json', { id: 'n-1', pid: dead, at: new Date(now).toISOString(), sessionId: 'session-root', api: null, payload: {} });
-  w('n-2.json', { id: 'n-2', pid: dead, at: new Date(now).toISOString(), sessionId: 'aaa-1111-5555', parentSession: 'root-uuid', api: null, payload: { messages: [] } });
+  w('n-2.json', { id: 'n-2', pid: dead, at: new Date(now).toISOString(), sessionId: 'aaa-1111-5555', parentSession: 'session-root', api: null, payload: { messages: [] } });
   w('n-3.json', { id: 'n-3', pid: dead, at: new Date(now).toISOString(), sessionId: 'bbb-2222-6666', parentSession: 'aaa-1111-5555', api: null, payload: { messages: [] } });
-  const live = { status: 'idle', followup: () => {}, id: 'root-live' };
-  const followups = [];
-  live.followup = () => followups.push(1);
-  // resolveAgent：root-uuid/aaa/bbb 都是「非活子代理」→ 返空；session-root 返活（根父）
-  const hit = new Set();
+  const live = { status: 'idle', followup: () => {}, id: 'session-root' };
+  const followups = []; live.followup = () => followups.push(1);
+  const resumed = [];
   const r = await ac.kickRecoveredSessions({
-    resolveAgent: async (sid) => {
-      if (/^session-root/.test(sid)) return live; // 根父活
-      hit.add(sid); return {}; // 子代理 sid → 空（不活）
-    },
+    resolveAgent: async (sid) => (/^session-root/.test(sid) ? live : {}), // 只有根父活
+    promptSubagent: async (childId, msg) => { resumed.push({ childId, text: msg.content[0].text }); return { messageId: 'm-' + childId.slice(0, 3) }; },
     resolveTimeoutMs: 300,
   });
-  // 根父只点火 1 次（A 和 B 都上溯到它，幂等去重）
-  assert.equal(followups.length, 1, '嵌套 A/B 都上溯到根父，只点火根 1 次');
-  const kicked = r.kicked.filter((k) => k.isSubagent);
-  assert.equal(kicked.length, 1, 'kicked 记录嵌套子代理（去重后）');
-  // 幂等：第二轮不再点
-  const r2 = await ac.kickRecoveredSessions({ resolveAgent: async () => {}, resolveTimeoutMs: 300 });
-  assert.equal(r2.kicked.length, 0, '已点火幂等');
+  assert.deepEqual(resumed.map((x) => x.childId).sort(), ['aaa-1111-5555', 'bbb-2222-6666'], 'A 和 B 都对自身冷恢复（不是点火父）');
+  for (const x of resumed) assert.equal(x.text, ac.SUBAGENT_RESUME_MESSAGE, '投递的是恢复提示');
+  assert.equal(r.resumed.length, 2, 'resumed=2');
+  assert.equal(followups.length, 1, '根父自身残留只 followup 1 次（不被子代理重复点火）');
+  assert.equal(r.kicked.length, 1, 'kicked=1（根父自身）');
+  // 幂等
+  const r2 = await ac.kickRecoveredSessions({ resolveAgent: async () => live, promptSubagent: async () => ({ messageId: 'x' }), resolveTimeoutMs: 300 });
+  assert.equal(r2.resumed.length + r2.kicked.length, 0, '已处理幂等跳过');
 });
 t('清理: 删临时目录', () => {
   ac.setActiveLedgerPath('');
