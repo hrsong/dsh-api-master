@@ -13,6 +13,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { createApiHandler, createKillswitch, collectProviders, normalizeConfig, resolveCredentialSpec, PROVIDER_CREDENTIAL_MAP, DEEPSEEK_BASE_URL_ENV, API_PATH, DEFAULT_DISABLE_MARKER, createModelPoolStore, DEFAULT_MODEL_POOL_PATH, SUBAGENT_MODEL_SELECTION_NS, apply } from '../lib/index.js';
+import { queuePlanOf, clearIdentityObservations } from '../lib/adapter/hook-core.mjs';
+import { setPoolReader } from '../lib/adapter/api-pool.mjs';
 import { createPoolStore } from '../lib/pool.mjs';
 import { resolveStatePath } from '../lib/state-path.mjs';
 import { bumpConfig, configVersionNow, configBumpedAt, configBumpSource, resetConfigSignalForTest } from '../lib/config-signal.mjs';
@@ -176,6 +178,61 @@ test('pool.clear：删除槽位 200 幂等；data.existed 报告', async () => {
   assert.equal(again.json.data.existed, false);
   const got = await call(handler, { method: 'pool.get', params: { sessionId: 'session-1111' } });
   assert.equal(got.json.data, null);
+});
+
+test('identity.current：无观测 → unknown:true（不猜类型）；缺 sessionId 也不 500', async () => {
+  clearIdentityObservations();
+  const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json') });
+  const missing = await call(handler, { method: 'identity.current', params: {} });
+  assert.equal(missing.status, 200);
+  assert.equal(missing.json.data.unknown, true);
+  const none = await call(handler, { method: 'identity.current', params: { sessionId: 'session-never-requested' } });
+  assert.equal(none.status, 200);
+  assert.deepEqual(none.json.data, { unknown: true, sessionId: 'session-never-requested' });
+});
+
+test('identity.current 与 queuePlanOf 的 taskKind 同源（normal/logic/multimodal 三例，值必须相等）', async () => {
+  clearIdentityObservations();
+  setPoolReader({
+    sessionAllowSet: () => null,
+    modelPool: () => ({ apiSwitches: [], pools: { logic: [{ provider: 'p-logic', model: 'm1' }], normal: [{ provider: 'p-normal', model: 'm1' }], multimodal: [{ provider: 'p-mm', model: 'm1' }] } }),
+    presetTaskMap: () => ({ 'expert-team': 'logic', 'expert-team-backend': 'normal' }),
+    nowMinute: () => 600,
+  });
+  const originalFetch = globalThis.fetch;
+  try {
+    const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json') });
+    const cases = [
+      { preset: 'expert-team', expect: 'logic', image: false },
+      { preset: 'expert-team-backend', expect: 'normal', image: false },
+      { preset: 'expert-team', expect: 'multimodal', image: true },
+    ];
+    for (const [i, c] of cases.entries()) {
+      const sessionId = `session-identity-${i}`;
+      const payload = c.image
+        ? { messages: [{ role: 'user', content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }] }] }
+        : { messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] };
+      const plan = queuePlanOf({
+        identity: { kind: 'subagent', name: '', sessionId, agentPreset: c.preset, depth: 1 },
+        payload,
+        requestApi: { provider: 'p-logic', model: 'm1' },
+        isMainDialogue: false,
+        rt: { ctx: { get: () => undefined } },
+      });
+      assert.equal(plan.taskKind, c.expect);
+      const { json } = await call(handler, { method: 'identity.current', params: { sessionId } });
+      assert.equal(json.data.unknown, false);
+      assert.equal(json.data.taskKind, plan.taskKind, '端点返回的任务类型必须与路由判定同一值');
+      assert.equal(json.data.identityKey, c.preset);
+      assert.equal(json.data.source, 'preset');
+      assert.equal(json.data.poolConfigured, true);
+      assert.ok(json.data.at, '带判定时刻');
+    }
+  } finally {
+    setPoolReader(null);
+    clearIdentityObservations();
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('providers.list：无凭据 provider 被过滤（根因修复——有路由不等于有凭据）', async () => {

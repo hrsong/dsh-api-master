@@ -175,7 +175,7 @@ test('factory 产出 apply 与可复用的导出面；inject=["slots"]（super-m
   assert.equal(typeof api.addPresetMapping, 'function', 'Preset 映射纯函数导出');
   assert.equal(typeof api.buildPresetTaskMapPayload, 'function');
   assert.equal(api.API_PATH, '/api/api-master/api');
-  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'pool.list', 'modelPool.get', 'modelPool.set', 'modelPool.silentNotices.set', 'allowedModels.get', 'allowedModels.set', 'presetTaskMap.get', 'presetTaskMap.set', 'presets.list', 'killswitch.get', 'killswitch.set', 'config.version']);
+  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'pool.list', 'modelPool.get', 'modelPool.set', 'modelPool.silentNotices.set', 'allowedModels.get', 'allowedModels.set', 'presetTaskMap.get', 'presetTaskMap.set', 'identity.current', 'presets.list', 'killswitch.get', 'killswitch.set', 'config.version']);
 });
 
 /* ---------- ② 三槽注册＋激活标记 ---------- */
@@ -329,7 +329,7 @@ test('徽标：pool.get 返回 useSystem=false 的槽位 → 徽标出现；useS
   } finally {
     globalThis.fetch = originalFetch;
   }
-  assert.equal(fetchBox.calls.map((c) => c.method).join(','), 'pool.get');
+  assert.equal(fetchBox.calls.map((c) => c.method).join(','), 'pool.get,identity.current');
   current = harness;
   harness.beginRender();
   const withBadge = api.ApiPoolButton({ sessionId: 'session-abcd1234' });
@@ -350,6 +350,42 @@ test('徽标：pool.get 返回 useSystem=false 的槽位 → 徽标出现；useS
   harness2.beginRender();
   const withoutBadge = api.ApiPoolButton({ sessionId: 'session-abcd1234' });
   assert.equal(findNode(withoutBadge, (n) => n.p?.['data-dsh-api-master'] === 'badge'), undefined, '系统默认 → 徽标不显示');
+});
+
+test('类型标签：identity.current 的 taskKind → 逻辑型/普通/多模态；unknown → 未判定；默认未拉取为未判定', async () => {
+  const cases = [
+    [{ taskKind: 'logic' }, '类型：逻辑型'],
+    [{ taskKind: 'normal' }, '类型：普通'],
+    [{ taskKind: 'multimodal' }, '类型：多模态'],
+    [{ unknown: true }, '类型：未判定'],
+  ];
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const [i, [data, expected]] of cases.entries()) {
+      const sessionId = `session-type-${i}`;
+      const harness = createHookHarness();
+      current = harness;
+      harness.beginRender();
+      api.ApiPoolButton({ sessionId });
+      const effects = activeEffects(harness);
+      assert.equal(effects.length, 3, 'useLife 清理＋订阅＋拉取（新增标签不新增 effect）');
+      const box = makeFetch({ 'pool.get': { useSystem: true, configureTeam: false, configureTask: false, apis: [], updatedAt: 1 }, 'identity.current': data });
+      globalThis.fetch = box.fetchImpl;
+      effects[1]();
+      effects[2]();
+      await flush();
+      current = harness;
+      harness.beginRender();
+      const tree = api.ApiPoolButton({ sessionId });
+      const node = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'identity-type');
+      assert.ok(node, '类型标签必须渲染在入口旁');
+      assert.equal(texts(node).join(''), expected);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(typeof api.identityTypeLabel, 'function');
+  assert.equal(api.identityTypeLabel({ unknown: true }), '未判定');
 });
 
 /* ---------- ⑥ 面板渲染与继承列 ---------- */
