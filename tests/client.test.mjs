@@ -1945,7 +1945,7 @@ test('停用插件开关：killswitch.set 失败 → 不动镜像，error 行如
   assert.match(String(harness.cells[index.error].value), /停用开关切换失败/, 'error 行如实提示');
 });
 
-test('静默重试提示：选项卡栏上方工具条渲染（勾选框＋标签＋说明句）；勾选即发 modelPool.silentNotices.set 并镜像＋toast；再切回恢复', async () => {
+test('静默重试提示（默认开启）：工具条渲染（缺省勾选＋标签＋说明句）；取消勾选即发 modelPool.silentNotices.set {silentNotices:false} 并镜像＋toast；再切回恢复', async () => {
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.open] = { value: true };
@@ -1955,14 +1955,15 @@ test('静默重试提示：选项卡栏上方工具条渲染（勾选框＋标�
   let checkbox = findNode(row, (n) => n.p?.['data-dsh-model-pool'] === 'silent-checkbox');
   assert.ok(checkbox, '静默重试提示勾选框存在');
   assert.equal(checkbox.p.type, 'checkbox', 'checkbox 控件');
-  assert.equal(checkbox.p.checked, false, '缺省未勾（存储缺键＝false）');
+  assert.equal(checkbox.p.checked, true, '缺省勾选（用户裁决「默认开启」：镜像初值 true＝静默）');
   assert.equal(checkbox.p['aria-label'], '静默重试提示', 'aria 标签');
   assert.match(texts(row).join(''), /静默重试提示/, '标签文案');
   const hint = findNode(row, (n) => n.p?.['data-dsh-model-pool'] === 'silent-hint');
-  assert.match(texts(hint).join(''), /尝试与失败提示不再显示在对话里/, '一句说明交代静默范围');
+  assert.match(texts(hint).join(''), /默认开启/, '说明句交代缺省态');
+  assert.match(texts(hint).join(''), /取消勾选后.*会显示在对话里/, '说明句交代取消勾选后的行为');
 
-  // 勾选 → modelPool.silentNotices.set {silentNotices:true} → 镜像置位＋toast（即时保存：服务端单键写）
-  const box = makeFetch({ 'modelPool.silentNotices.set': { saved: true, silentNotices: true, updatedAt: 1 } });
+  // 取消勾选 → modelPool.silentNotices.set {silentNotices:false} → 镜像复位＋toast（即时保存：服务端单键写，显式 false 落盘跨升级持久）
+  const box = makeFetch({ 'modelPool.silentNotices.set': { saved: true, silentNotices: false, updatedAt: 1 } });
   const originalFetch = globalThis.fetch;
   globalThis.fetch = box.fetchImpl;
   try {
@@ -1971,18 +1972,18 @@ test('静默重试提示：选项卡栏上方工具条渲染（勾选框＋标�
   } finally {
     globalThis.fetch = originalFetch;
   }
-  assert.deepEqual(box.calls.map((c) => c.method), ['modelPool.silentNotices.set'], '勾选即保存（独立单键端点，不带池/开关数据）');
-  assert.deepEqual(box.calls[0].params, { silentNotices: true }, 'set 参数＝{silentNotices:true}');
-  assert.equal(harness.cells[index.silentNotices].value, true, 'set 成功 → 镜像置位');
+  assert.deepEqual(box.calls.map((c) => c.method), ['modelPool.silentNotices.set'], '切换即保存（独立单键端点，不带池/开关数据）');
+  assert.deepEqual(box.calls[0].params, { silentNotices: false }, '取消勾选 → set 参数＝{silentNotices:false}');
+  assert.equal(harness.cells[index.silentNotices].value, false, 'set 成功 → 镜像复位（播报态）');
   assert.equal(harness.cells[index.silentBusy].value, false, '请求完成后 silentBusy 复位');
   assert.equal(harness.cells[index.dirty].value !== true, true, '即时保存不置 dirty（不属于面板未保存改动）');
-  const treeOn = renderModelDialog(harness);
-  checkbox = findNode(findNode(treeOn, (n) => n.p?.['data-dsh-model-pool'] === 'silent-toggle'), (n) => n.p?.['data-dsh-model-pool'] === 'silent-checkbox');
-  assert.equal(checkbox.p.checked, true, '开关勾选＝静默态');
-  assert.match(texts(findNode(treeOn, (n) => n.p?.['data-dsh-model-pool'] === 'toast')).join(''), /已静默/, 'toast 提示已静默');
+  const treeOff = renderModelDialog(harness);
+  checkbox = findNode(findNode(treeOff, (n) => n.p?.['data-dsh-model-pool'] === 'silent-toggle'), (n) => n.p?.['data-dsh-model-pool'] === 'silent-checkbox');
+  assert.equal(checkbox.p.checked, false, '未勾选＝播报态');
+  assert.match(texts(findNode(treeOff, (n) => n.p?.['data-dsh-model-pool'] === 'toast')).join(''), /已恢复显示/, 'toast 提示已恢复显示');
 
-  // 再切回 → {silentNotices:false} → 镜像复位＋恢复 toast
-  const box2 = makeFetch({ 'modelPool.silentNotices.set': { saved: true, silentNotices: false, updatedAt: 2 } });
+  // 再勾回 → {silentNotices:true} → 镜像置位＋静默 toast
+  const box2 = makeFetch({ 'modelPool.silentNotices.set': { saved: true, silentNotices: true, updatedAt: 2 } });
   globalThis.fetch = box2.fetchImpl;
   try {
     checkbox.p.onChange();
@@ -1991,18 +1992,20 @@ test('静默重试提示：选项卡栏上方工具条渲染（勾选框＋标�
     globalThis.fetch = originalFetch;
   }
   assert.deepEqual(box2.calls.map((c) => c.method), ['modelPool.silentNotices.set']);
-  assert.deepEqual(box2.calls[0].params, { silentNotices: false });
-  assert.equal(harness.cells[index.silentNotices].value, false, '恢复 → 镜像复位');
-  const treeOff = renderModelDialog(harness);
-  assert.match(texts(findNode(treeOff, (n) => n.p?.['data-dsh-model-pool'] === 'toast')).join(''), /已恢复显示/, 'toast 提示恢复');
+  assert.deepEqual(box2.calls[0].params, { silentNotices: true });
+  assert.equal(harness.cells[index.silentNotices].value, true, '勾回 → 镜像置位（静默态）');
+  const treeOn = renderModelDialog(harness);
+  assert.match(texts(findNode(treeOn, (n) => n.p?.['data-dsh-model-pool'] === 'toast')).join(''), /已静默/, 'toast 提示已静默');
 });
 
-test('静默重试提示：modelPool.silentNotices.set 失败 → 不动镜像，error 行如实提示（checkbox 视觉保持旧值）', async () => {
+test('静默重试提示：镜像缺省勾选（未拉取即 true）；modelPool.silentNotices.set 失败 → 不动镜像，error 行如实提示', async () => {
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.open] = { value: true };
   const tree = renderModelDialog(harness);
   const checkbox = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'silent-checkbox');
+  assert.equal(harness.cells[index.silentNotices].value, true, '镜像初值＝true（缺省开启，拉取前也勾选）');
+  assert.equal(checkbox.p.checked, true, '渲染缺省勾选');
   const failing = async () => ({ json: async () => ({ ok: false, error: 'invalid model pool: silentNotices must be a boolean' }) });
   const originalFetch = globalThis.fetch;
   globalThis.fetch = failing;
@@ -2012,18 +2015,19 @@ test('静默重试提示：modelPool.silentNotices.set 失败 → 不动镜像�
   } finally {
     globalThis.fetch = originalFetch;
   }
-  assert.equal(harness.cells[index.silentNotices].value, false, '失败 → 镜像不动');
+  assert.equal(harness.cells[index.silentNotices].value, true, '失败 → 镜像不动（保持缺省勾选）');
   assert.equal(harness.cells[index.silentBusy].value, false, '失败 → 在途复位');
   assert.match(String(harness.cells[index.error].value), /静默重试提示切换失败/, 'error 行如实提示');
 });
 
-test('静默重试提示：打开拉取 modelPool.get silentNotices:true → 勾选镜像置位；缺键 → 未勾选', async () => {
+test('静默重试提示（默认开启）：打开拉取 modelPool.get 缺键/未配置 → 勾选镜像；显式 false → 未勾选', async () => {
   const harness = createHookHarness();
   renderModelDialog(harness, { open: true });
   const effects = activeEffects(harness);
+  // 缺键（旧文件/未配置）→ 缺省开＝勾选
   const fetchBox = makeFetch({
     'killswitch.get': { disabled: false, markerPath: 'C:/x/api-master.disabled' },
-    'modelPool.get': { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] }, silentNotices: true },
+    'modelPool.get': { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } },
     'allowedModels.get': { source: 'none', enabled: false, allowedModels: [] },
     'providers.list': [],
     'presetTaskMap.get': { map: {}, taskKinds: ['logic', 'normal', 'multimodal'] },
@@ -2039,18 +2043,18 @@ test('静默重试提示：打开拉取 modelPool.get silentNotices:true → 勾
     globalThis.fetch = originalFetch;
   }
   const index = modelDialogCells();
-  assert.equal(harness.cells[index.silentNotices].value, true, 'silentNotices:true → 勾选镜像置位');
+  assert.equal(harness.cells[index.silentNotices].value, true, '存储缺键 → 缺省勾选（默认开启）');
   const treeOn = renderModelDialog(harness);
   const checkboxOn = findNode(treeOn, (n) => n.p?.['data-dsh-model-pool'] === 'silent-checkbox');
   assert.equal(checkboxOn.p.checked, true, '渲染勾选态');
 
-  // 缺键（旧文件/未配置）→ 未勾选
+  // 显式 false（用户曾取消勾选，盘上落 silentNotices:false）→ 未勾选
   const harness2 = createHookHarness();
   renderModelDialog(harness2, { open: true });
   const effects2 = activeEffects(harness2);
   const fetchBox2 = makeFetch({
     'killswitch.get': { disabled: false, markerPath: 'C:/x/api-master.disabled' },
-    'modelPool.get': { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } },
+    'modelPool.get': { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] }, silentNotices: false },
     'allowedModels.get': { source: 'none', enabled: false, allowedModels: [] },
     'providers.list': [],
     'presetTaskMap.get': { map: {}, taskKinds: ['logic', 'normal', 'multimodal'] },
@@ -2065,7 +2069,7 @@ test('静默重试提示：打开拉取 modelPool.get silentNotices:true → 勾
     globalThis.fetch = originalFetch;
   }
   const index2 = modelDialogCells();
-  assert.equal(harness2.cells[index2.silentNotices].value, false, '存储缺键 → 未勾选（缺省 false＝现状）');
+  assert.equal(harness2.cells[index2.silentNotices].value, false, '显式 false → 未勾选（播报态，跨升级持久）');
 });
 
 test('模型池面板：保存 → 并行 modelPool.set（全量）＋ allowedModels.set（普通池导出写回）；写回降级时 toast 如实提示', async () => {

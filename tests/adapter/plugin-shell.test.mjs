@@ -556,30 +556,40 @@ test('⑧ api-master apply 内挂钩子：apply 后 ctx 上有 llm/stream 与 se
   }
 });
 
-// ———— ⑨ 静默重试提示（2026-12-08，全局池开关 silentNotices → 过程播报整体不发）————
-test('⑨ 静默重试提示：createHookAdapter 装配的 reader 直读 modelPool.silentNotices——true 时 core.emitNotice 整体静默（零 append 零 stdout）；未配置/关闭照常；静默期不占去重窗口', async () => {
+// ———— ⑨ 静默重试提示（2026-12-08，全局池开关 silentNotices；用户裁决「默认开启」：缺省＝静默）————
+test('⑨ 静默重试提示：createHookAdapter 装配的 reader 直读 modelPool.silentNotices——缺省/未配置/true 时 core.emitNotice 整体静默（零 append 零 stdout）；显式 false 照常播报；静默期不占去重窗口', async () => {
   const { adapter, modelPoolStore, dir } = makeAdapter('silent');
   try {
-    // reader 在场但模型池未配置（get()=null）→ fail-open 照常播报（缺省 false＝现状）
+    // reader 在场但模型池未配置（get()=null）→ 缺省 true＝静默（用户裁决「默认开启」，零 append 零 stdout 即回归红线）
     const sink0 = [];
+    const logsBefore0 = logs.length;
     core.emitNotice('正在尝试 p / m…', { session: { append: (t, d) => { sink0.push([t, d]); } }, sessionId: 's-silent0', kind: 'trying:p::m', delayMs: 1 });
-    assert.equal(sink0.length, 2, '模型池未配置 → 照常播报（缺省 false，fail-open 与池消费面同口径）');
-    // 经真实 store 开静默（端到端：store.set → reader.modelPool() 现读）
-    await modelPoolStore.set({ apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] }, silentNotices: true });
-    const sink = [];
-    const before = logs.length;
-    core.emitNotice('正在尝试 p / m…', { session: { append: (t, d) => { sink.push([t, d]); } }, sessionId: 's-silent1', kind: 'trying:p::m', delayMs: 1 });
-    assert.equal(sink.length, 0, '静默开：零 command 对（不建 commandId、不发 command/run+done）');
-    assert.equal(logs.length, before, '静默开：零 stdout');
-    // 关静默 → 同会话同文案立即发出（静默期未占去重窗口）且结构正确
+    assert.equal(sink0.length, 0, '模型池未配置 → 静默（缺省 true＝默认开启；删 emitNotice 静默判断即本段红）');
+    assert.equal(logs.length, logsBefore0, '模型池未配置 → stdout 同样不发');
+    // 经真实 store 显式 false（用户取消勾选，落盘持久）→ 播报恢复
     await modelPoolStore.set({ apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] }, silentNotices: false });
+    const sink = [];
     core.emitNotice('正在尝试 p / m…', { session: { append: (t, d) => { sink.push([t, d]); } }, sessionId: 's-silent1', kind: 'trying:p::m', delayMs: 1 });
-    assert.equal(sink.length, 2, '静默关：一对 command/run+done（静默期未写去重窗口，关闭后立即可发）');
+    assert.equal(sink.length, 2, '显式 false：一对 command/run+done（先 run 后 done）');
     assert.equal(sink[0][0], 'command/run', '先 run');
     assert.equal(sink[1][0], 'command/done', '后 done');
     assert.equal(sink[1][1].text, '正在尝试 p / m…', '摘要＝提示正文');
-    assert.equal(logs.length, before + 1, '静默关：stdout 照常');
-    // 回归红线：若 emitNotice 里的静默判断被删，本用例第二段（零 append 零 stdout）即红
+    assert.equal(logs.length > logsBefore0, true, '显式 false：stdout 照常');
+    // 切回静默（显式 true，键不落盘＝缺省开）→ 静默且不占去重窗口
+    await modelPoolStore.set({ apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] }, silentNotices: true });
+    const sink2 = [];
+    let logsMark = logs.length;
+    core.emitNotice('正在尝试 p2 / m2…', { session: { append: (t, d) => { sink2.push([t, d]); } }, sessionId: 's-silent1', kind: 'trying:p2::m2', delayMs: 1 });
+    assert.equal(sink2.length, 0, '显式 true → 静默（键缺席＝缺省开）');
+    assert.equal(logs.length, logsMark, '显式 true → stdout 不发');
+    // 静默期不占去重窗口：静默中发过 textB（窗口未写），切回显式 false 后同会话同文案立即可发（若静默期写了窗口，5 秒内此处会被压即红）
+    await modelPoolStore.set({ apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] }, silentNotices: false });
+    core.emitNotice('正在尝试 p2 / m2…', { session: { append: (t, d) => { sink2.push([t, d]); } }, sessionId: 's-silent1', kind: 'trying:p2::m2', delayMs: 1 });
+    assert.equal(sink2.length, 2, '切回播报态：同会话同文案立即可发（静默期未写去重窗口）');
+    // 粘滞面：不带键的覆盖写（池保存/池清洗形态）不抹掉显式 false——重新落显式 false 后缺省写保留
+    await modelPoolStore.set({ apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] }, silentNotices: false });
+    await modelPoolStore.set({ apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } });
+    assert.equal(modelPoolStore.get().silentNotices, false, '不带键的 store.set 粘滞保留显式 false（回归防抹回缺省开）');
   } finally {
     adapter.detach();
     fs.rmSync(dir, { recursive: true, force: true });
