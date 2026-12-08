@@ -25,12 +25,12 @@
 - 用户曾要求「日志可以有、屏幕不能有」；后回归底线：**续航 > 无痕**。
 - 若实现「自动续跑」必须有一条可见短消息，接受它（续航优先）。不再因「无痕」否决续跑方案。
 
-## 当前实现状态（2026-12-08）
+## 当前实现状态（2026-12-08，生产 7dfde6e 已上线）
 | 机制 | 作用 | 满足底线 |
 |---|---|---|
 | 钩子层注入（takeResidualsFor→appendSystemText） | 请求来时把恢复详情注入 system，不写对话历史 | 恢复详情无痕 |
-| **启动点火（kickRecoveredSessions，待接 index.js）** | 重启后 followup 一条 `[api-master] 继续` 触发会话起跑 | **无限续航（底线一）** |
-| 子代理 checkpoint | 子代理残留注入父，父从中断点续跑 | 子代理续跑 |
+| **启动点火（kickRecoveredSessions，已接 index.js）** | 重启后 apply 即并发点火全部残留主会话（followup `[api-master] 继续`）；每 30s 巡检覆盖不重启场景；超 24h 陈旧残留清扫 | **无限续航（底线一）** |
+| **子代理冷恢复**（硬指标） | 宿主原生 `subagents.prompt`→`restoreTarget` 原样重建子代理自身（同 id、原上下文、从断点续跑）；嵌套链沿 parent 上溯到活根父。**不重派、不 checkpoint 转交** | 子代理续跑（沉没成本不归零） |
 | 目标续轮（setResumeGoalForInjection） | 续跑时重新武装 active goal | goal 连续 |
 
 ## 评审拒绝项

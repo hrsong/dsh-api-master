@@ -930,6 +930,32 @@ t('AC28 子代理冷恢复（硬指标 2026-12-08「那个子代理从断的地�
   const r2 = await ac.kickRecoveredSessions({ resolveAgent: async () => live, promptSubagent: async () => ({ messageId: 'x' }), resolveTimeoutMs: 300 });
   assert.equal(r2.resumed.length + r2.kicked.length, 0, '已处理幂等跳过');
 });
+t('AC29 发布审计缺口（2026-12-08）：超 24h 陈旧残留被清扫（C2/C3）；残留取走后同会话再中断可再点火（C4 kickedSids 出清）', async () => {
+  resetComm(); ac.resetKicked();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  const dead = 999_997;
+  // ① 陈旧残留（mtime 25h 前）
+  const staleFile = path.join(ACTIVE_DIR, 's-old.json');
+  fs.writeFileSync(staleFile, JSON.stringify({ id: 's-old', pid: dead, at: new Date().toISOString(), sessionId: 'sess-old', api: null, payload: {} }));
+  const past = new Date(Date.now() - 25 * 3600 * 1000);
+  fs.utimesSync(staleFile, past, past);
+  const r = await ac.kickRecoveredSessions({ resolveAgent: async () => ({}), promptSubagent: async () => ({}), resolveTimeoutMs: 100 });
+  assert.equal(fs.existsSync(staleFile), false, '超 24h 残留被清扫');
+  assert.equal(r.kicked.length + r.resumed.length, 0, '陈旧残留不点火');
+  // ② 同会话二次中断：首轮点火 → 残留被取走（模拟钩子删文件）→ 新残留 → 第二轮应再点火
+  const w = () => fs.writeFileSync(path.join(ACTIVE_DIR, 's-1.json'), JSON.stringify({ id: 's-1', pid: dead, at: new Date().toISOString(), sessionId: 'sess-1', api: null, payload: {} }));
+  let followups = 0;
+  const live = { status: 'idle', followup: () => { followups++; } };
+  const deps = { resolveAgent: async (sid) => (sid === 'sess-1' ? live : {}), promptSubagent: async () => ({}), resolveTimeoutMs: 100 };
+  w();
+  await ac.kickRecoveredSessions(deps);
+  assert.equal(followups, 1, '首轮点火 1 次');
+  fs.unlinkSync(path.join(ACTIVE_DIR, 's-1.json')); // 钩子取走
+  await ac.kickRecoveredSessions(deps); // 空扫一轮 → kickedSids 出清 sess-1
+  w(); // 同会话再次中断
+  await ac.kickRecoveredSessions(deps);
+  assert.equal(followups, 2, '二次中断后再点火（kickedSids 已出清）');
+});
 t('清理: 删临时目录', () => {
   ac.setActiveLedgerPath('');
   fs.rmSync(TMP, { recursive: true, force: true });
