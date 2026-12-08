@@ -2,17 +2,14 @@
 
 ## 1.0.3（2026-12-08）
 
-- **齿轮是唯一权威**：模型池只显示 DSH 齿轮（设置里的模型选择器）当前能用的模型。没登录、没凭据的 provider 不再出现；齿轮里删掉的模型从池里消失，不残留。
-- 修复：全新实例未配任何模型，池里却出现 zai-coding-cn 等模型——原因是迁移逻辑把家目录里的旧配置拉了进来。
-- 用独立 DSH_HOME 的多个实例现在是彻底独立的安装，不再读取家目录里的旧状态文件。
+首个公开版本。
 
-## 1.0.2（2026-12-08）
-
-- 状态文件改放 $DSH_HOME/data/plugins/api-master/（与生产 profile 配置同名），不再直接落在用户家目录根。
-- 从旧版升级（默认 DSH_HOME）：旧文件自动复制到新位置，旧文件保留。
-- README 重写为用户视角（你会遇到的问题 / 装上之后 / 怎么用 / 怎么确认它在工作），新增英文版。
-- 深层文档（DESIGN / DEPLOYMENT / UNATTENDED_RECOVERY / TESTING）不再打进 npm 包，改为链接到 GitHub。
-- 修复：装上后宿主启动即崩（TDZ）；装上但插件不加载（缺 dsh.bundle 声明）。
+- 每个对话一套可用的 API 白名单；三档任务池（逻辑型 / 普通 / 多模态）决定优先级；API 挂了自动切下一个。
+- DSH 定启后，正在跑的子代理从断点自动续跑。
+- 模型池只显示 DSH 设置（模型选择器）里当前能用的模型——没登录、没凭据的不会出现。
+- 用独立 `DSH_HOME` 的多个实例互不相干，状态文件各在各的 `$DSH_HOME/data/plugins/api-master/` 下。
+- 紧急停用开关：放一个标志文件即全链直通，不用改代码。
+- 中英文 README。
 
 ---
 
@@ -21,33 +18,33 @@
 分支 `feat/api-master-cc`（基点 `613d7d8`，自 master 创建于 2026-11-30）。以下逐条与 `git log --oneline` 一一对应，
 按「队列模型 / 全局池 UI / 会话池 / 总开关 / 打断与死链 / 唤醒 / 无障碍 / 部署与测试」归类；哈希为短哈希。
 
-## 无人值守永动（活跃通信台账＋重启恢复）
+## 无人值守永动（活跃通信台账＋定启恢复）
 
 详见 [docs/UNATTENDED_RECOVERY.md](<docs/UNATTENDED_RECOVERY.md>)。
 
-- 2026-12-04 `5149178` docs: 重启禁令落档——维护者 永久失去重启权限（设计决定 D22）。
-- 2026-12-04 `f58baed` feat(comm-ledger): 活跃 LLM 通信台账＋重启后恢复——进入钩子登记、合法退出删行、kill -9 残留重启后 resolveAgent→followup/steer 续跑。
-- 2026-12-04 `296af60` fix(comm-ledger): 关停时保留活跃通信文件——正常重启也要恢复。
+- 2026-12-04 `5149178` docs: 定启禁令落档——维护者 永久失去定启权限（设计决定 D22）。
+- 2026-12-04 `f58baed` feat(comm-ledger): 活跃 LLM 通信台账＋定启后恢复——进入钩子登记、合法退出删行、kill -9 残留定启后 resolveAgent→followup/steer 续跑。
+- 2026-12-04 `296af60` fix(comm-ledger): 关停时保留活跃通信文件——正常定启也要恢复。
 - 2026-12-04 `7c2b054` fix(comm-ledger): 审查四项——恢复消息形态（id/role/source）、tool-call 中断窗口硬约束、序列化永不丢、N7/N5。
 - 2026-12-04 `d1a62dc` test(comm-ledger): test.llmProbe 探针端点（仅非生产 profile）。
 - 2026-12-04 `628187d` fix(comm-ledger): 恢复解包 `{agent}`——真实 Agent 在包装内（用户实测 B 部分阻断）。
 - 2026-12-05 `0e806d1` fix(comm-ledger): sessionId 回填写回文件。
 - 2026-12-05 `d938c3f` fix(comm-ledger): 恢复扫描清扫孤儿 .tmp。
-- 2026-12-05 `4f4b27a` fix(comm-ledger): 红队 P1——信号处理器不再 process.exit（截断宿主 dispose）、辅助请求不恢复、同会话不重复注入、插值白名单。
-- 2026-12-05 `195cb67` fix(comm-ledger): 红队 P2——存活进程跳过、recoveredAt 幂等、瞬时错误重试、恢复铺开间隔。
+- 2026-12-05 `4f4b27a` fix(comm-ledger): 红队 P1——信号处理器不再 process.exit（截断宿主 dispose）、辅助请求不恢复、同会话不定复注入、插值白名单。
+- 2026-12-05 `195cb67` fix(comm-ledger): 红队 P2——存活进程跳过、recoveredAt 幂等、瞬时错误定试、恢复铺开间隔。
 - 2026-12-05 `1dcfeb2` test(comm-ledger): AC14 EventEmitter 时序证明 dispose 链未截断。
 - 2026-12-05 `0791b1b` feat(comm-ledger): 不归档，处理完即删（设计决定 D23）。
 - 2026-12-06 `b0d18ec` feat(comm-ledger): 工具执行阶段纳入台账（D24）。
 - 2026-12-06 `4f944a3` feat(comm-ledger): 恢复文案改为无人值守永动（D25）。
 - 2026-12-06 `e5465c1`/`2ac2704` feat(comm-ledger): 子代理恢复尝试走 AgentRegistry（后被 D26 取代，死代码已删）。
 - 2026-12-06 `4496083`/`3abed5b`/`c207045` feat(comm-ledger): 子代理 checkpoint 断点续传——记父、解析工具时序、父从中断点续跑；R4 长任务压缩清单、空 content 误判修复（D26）。
-- 2026-12-07 `a456215` feat(comm-ledger): 重启后 active 目标自动续轮（D27）+ 恢复处置日志 recover-log.jsonl 落盘（生产恢复失败无法归因的观测盲区）。
+- 2026-12-07 `a456215` feat(comm-ledger): 定启后 active 目标自动续轮（D27）+ 恢复处置日志 recover-log.jsonl 落盘（生产恢复失败无法归因的观测盲区）。
 
 ## 队列模型
 
 - 2026-12-01 `2b89aa7` feat(adapter): 候选计算改为全局池决定可用与顺序，池全不可用才兜底。
 - 2026-12-02 `3456c02` feat(queue): 队列改为全量＋有效/无效标记；池页独立勾选；子代理手选强制有效排池后。
-- 2026-12-02 `8047cfa` fix(queue): 废除 streamRetries: Infinity——429 不再流内热重发，交外层换 API（OOM 根因修复）。
+- 2026-12-02 `8047cfa` fix(queue): 废除 streamRetries: Infinity——429 不再流内热定发，交外层换 API（OOM 根因修复）。
 - 2026-12-02 `1c3f01d` revert: 回滚 `8047cfa`（保留 confirmSend 内部 streamRetries=Infinity 口径，用户「循环内不设上限」）。
 - 2026-12-02 `8f9fd11` feat(pool): 手选模型不 override 禁用时段——落队列接线（agent-103 暂存工作收口，维护者 代提交）。
 
@@ -102,7 +99,7 @@
 
 ## 部署与测试
 
-- 2026-11-30 `7fb743b` test(adapter): 三套适配器测试重定向家目录到临时目录，隔离真实 ~/.dsh 下的钩子停用标志。
+- 2026-11-30 `7fb743b` test(adapter): 三套适配器测试重定向用户主目录到临时目录，隔离真实 ~/.dsh 下的钩子停用标志。
 - 部署动作不产生本仓代码 commit：api-master 生产实装（`a775a68`→`c98bf0b`→`d0618c0` 三轮四闸）记录见
   `<internal-doc>` 与 docs/DEPLOYMENT.md。
 
@@ -115,7 +112,7 @@
 - `aa71b9f` fix(switch): 废除「未登记」差别待遇——所有 provider 自动登记勾选行（D16）。
 - `4c083c8` feat(model-follow): 模型库变更后模型池第一时间跟随——宿事件订阅＋config.version 轮询＋哈希兜底（D17）。
 - `d1cdfd9` fix(pool): 系统库变更时清洗磁盘池死条目（治本状态源；首版挂变化事件）。
-- `5d44458` fix(pool): 清洗改为每次 providers.list 对账——看状态不看变化事件（D18；修 d1cdfd9 重启失效）。
+- `5d44458` fix(pool): 清洗改为每次 providers.list 对账——看状态不看变化事件（D18；修 d1cdfd9 定启失效）。
 - `6e01bd0` feat(pool): 模型目录以 yml 为真相源——readProviderModelsFromYml（D19）。
 - `4ae0c67` fix(pool): 源 B 不得复活 yml 已删模型——yml 为真相时跳过源 B 合并（D20）。
 

@@ -136,7 +136,7 @@ agent-loop 走 request-error → image-offload 剔图打标 → retry → 图已
 3. **状态路径与迁移边界**：三个状态文件缺省落
    `$DSH_HOME/data/plugins/api-master/api-master-{pools,model-pools,preset-task-map}.json`；仅当 `DSH_HOME` 未设
    （即默认 `~/.dsh`）时才迁移旧位置 `~/.dsh_rule_api_master_*.json`（复制，旧文件保留）；设置了 `DSH_HOME` 的实例
-   不迁移、不读家目录旧状态，多个实例彼此彻底独立。
+   不读取用户主目录下的历史状态，多个实例彼此彻底独立。
 
 ## 13. 池清洗对账（设计决定（2026-12-03）「不要在记录过程，要看状态」）
 

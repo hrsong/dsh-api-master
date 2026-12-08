@@ -4,25 +4,16 @@ Give your DeepSeek Harness an **API dispatch hub**: each conversation gets its o
 
 > [中文](./README.md) | English
 
-## What it fixes
+## What it does for you
 
-DeepSeek Harness (DSH below) natively lets you pick exactly one provider/model. In practice you hit four walls:
+DSH natively lets you pick one provider/model at a time. With dsh-api-master you can:
 
-| Today | Where you get stuck |
+| What you want | How it helps |
 | --- | --- |
-| One API runs out of quota, gets rate-limited, or has a regional outage | The session dies mid-way; you must go to settings, switch models, and resend by hand |
-| Coding wants a strong reasoner, bulk file edits want something cheap, images need vision | There is one global choice and no way to route by task |
-| A long-running subagent conversation and a quick Q&A share one expensive model | You cannot limit which APIs a given conversation may use |
-| DSH restarts | Subagents that were running do not resume on their own — you have to remember to go back and nudge them |
-
-## What changes after install
-
-| After install | What is different |
-| --- | --- |
-| An API dies | The next one in pool order is tried automatically; the winner is remembered per conversation |
-| Different tasks need different models | Three task pools (Logic / Normal / Multimodal) are configured separately and requests land in the right one by type |
-| Different conversations need different permissions | Each conversation picks its own APIs; leave it blank to inherit from the level above |
-| DSH restarts | Running subagents are kicked back to life automatically. A restart is a pause, not a redo |
+| Keep a conversation going when an API runs out of quota or gets rate-limited | Switches to the next working API in the order you set; once one succeeds it is remembered and used first next time in that conversation |
+| Use a strong reasoner for coding, something cheap for bulk edits, a vision model for images | Three task pools (Logic / Normal / Multimodal) configured separately; requests land in the right one by type |
+| Give long-running subagents a cheap model while you chat with an expensive one | Each conversation picks which APIs it may use |
+| Have running subagents continue after DSH restarts | They are resumed automatically from where they stopped, not from scratch |
 
 ## Getting started
 
@@ -86,9 +77,7 @@ Three JSON files, all under `$DSH_HOME/data/plugins/api-master/` by default (`~/
 | `api-master-model-pools.json` | The three task pools plus the API master switches and disabled time windows |
 | `api-master-preset-task-map.json` | The agent type mapping |
 
-Upgrading from an older release (with the default `DSH_HOME`): the old version kept these files directly in your home directory (`~/.dsh_rule_api_master_*.json`). On startup, if the new location is empty and the old one has data, the old file is **copied** across (the old file is kept, so rolling back still works). If the new location already has data, nothing is overwritten.
-
-If you run several DSH instances with separate `DSH_HOME`s, each one is a fully independent install: its state lives under its own `$DSH_HOME`, it does **not** read old files from the home directory, and instances never step on each other. To put them somewhere else, set the `statePath` config keys shown above.
+If you run several DSH instances with separate `DSH_HOME`s, each one is a fully independent install: its state lives under its own `$DSH_HOME`, and instances never step on each other. To put them somewhere else, set the `statePath` config keys shown above.
 
 The emergency-stop marker lives at `~/.dsh/api-master.disabled` by default (it does not follow `DSH_HOME`).
 

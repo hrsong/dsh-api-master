@@ -30,11 +30,11 @@
 「清理: 还原持久件与假 profile」的 `✔`（`tests/adapter/hook-core.test.mjs:2208`）即全过，可安全 Ctrl-C 终止；
 summary 行 `pass 0 fail` 为准，不因进程不退出判败。该外观须按「泄漏句柄」另行排查，不在测试内掩盖。
 
-## 3. test:isolated（隔离家目录）
+## 3. test:isolated（隔离用户主目录）
 
-`npm run test:isolated` ＝ `pwsh -NoProfile -File scripts/test-isolated.ps1`（`package.json:24`）：把家目录重定向到
+`npm run test:isolated` ＝ `pwsh -NoProfile -File scripts/test-isolated.ps1`（`package.json:24`）：把用户主目录重定向到
 临时目录再跑，**根治测试与生产写同一份状态文件**（钩子停用标志/registry/state 的读写都在临时 home 内）。
-跑测试的默认姿势：改动 lib 后先 `npm run test:isolated` 再跑 `npm test`。适配器测试已内置家目录重定向
+跑测试的默认姿势：改动 lib 后先 `npm run test:isolated` 再跑 `npm test`。适配器测试已内置用户主目录重定向
 （commit `7fb743b`，隔离真实 `~/.dsh` 下的钩子停用标志）。
 
 ## 4. plugtest 行为级全链（实装前置闸零）
