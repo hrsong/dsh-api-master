@@ -956,6 +956,84 @@ t('AC29 发布审计缺口（2026-12-08）：超 24h 陈旧残留被清扫（C2/
   await ac.kickRecoveredSessions(deps);
   assert.equal(followups, 2, '二次中断后再点火（kickedSids 已出清）');
 });
+t('AC30 子代理冷恢复不依赖根父活（2026-12-08 生产事故：session-7e792667 空闲时两个在跑子代理重启后没恢复）：父空闲（resolveAgent 返回 null）+ 两个子代理残留 → promptSubagent 各冷恢复自身（不查根父链），主会话残留 unresolved 进重试台账', async () => {
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  const now = Date.now(), dead = 999_996;
+  const w = (n, o) => fs.writeFileSync(path.join(ACTIVE_DIR, n), JSON.stringify(o));
+  w('i-1.json', { id: 'i-1', pid: dead, at: new Date(now).toISOString(), sessionId: 'idle-parent', api: null, payload: {} });
+  w('i-2.json', { id: 'i-2', pid: dead, at: new Date(now).toISOString(), sessionId: 'child-a-idle', parentSession: 'idle-parent', api: null, payload: { messages: [] } });
+  w('i-3.json', { id: 'i-3', pid: dead, at: new Date(now).toISOString(), sessionId: 'child-b-idle', parentSession: 'idle-parent', api: null, payload: { messages: [] } });
+  const prompted = [];
+  let resolveCalls = 0;
+  const r = await ac.kickRecoveredSessions({
+    resolveAgent: async () => { resolveCalls++; return null; }, // 父空闲：宿主暂未装配其 Agent → 暂败
+    promptSubagent: async (childId, msg) => { prompted.push(childId); return { messageId: 'm-' + childId, text: msg.content[0].text }; },
+    resolveTimeoutMs: 300,
+  });
+  assert.deepEqual(prompted.sort(), ['child-a-idle', 'child-b-idle'], '两个子代理都被尝试冷恢复（宿主 subagents.prompt 只需子代理自身 sid）');
+  assert.equal(r.resumed.length, 2, 'resumed=2');
+  for (const x of r.resumed) assert.equal(x.rootSid, 'idle-parent', 'rootSid 取残留记录的 parentSession');
+  assert.equal(r.unresolved.length, 1, '只有主会话残留 unresolved');
+  assert.equal(r.unresolved[0].sessionId, 'idle-parent');
+  assert.equal(r.unresolved[0].isSubagent, false, 'unresolved 是主会话不是子代理');
+  assert.equal(r.unresolved[0].reason, 'no-live-root-after-chain');
+  assert.equal(r.unresolved[0].attempts, 1, 'unresolved 带重试计数（不是静默放弃）');
+  assert.equal(resolveCalls, 1, '子代理分支不再调 resolveAgent（只为主会话残留调 1 次，省 resolve 等待）');
+  assert.equal(fs.existsSync(path.join(ACTIVE_DIR, 'i-1.json')), true, '主会话残留保留（恢复成功前不得删除）');
+  assert.deepEqual(ac.unresolvedResiduals().map((u) => u.sessionId), ['idle-parent'], '重试台账只挂主会话（子代理成功即出清）');
+});
+t('AC31 主会话残留自动恢复（2026-12-08 无人类介入恢复标准「没有用户介入也要恢复工作状态」）：resolveAgent 暂败 → 残留保留进重试台账（带计数，端点数据源可查），不静默放弃；Agent 装配成功即点火并出清台账', async () => {
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, 'm-1.json'), JSON.stringify({ id: 'm-1', pid: 999_995, at: new Date().toISOString(), sessionId: 'main-idle', api: null, payload: {} }));
+  let prompted = 0;
+  // 第 1、2 轮：宿主暂未装配 Agent（writer 被持/服务未就绪形态）→ unresolved 保留残留，绝不静默放弃
+  const r1 = await ac.kickRecoveredSessions({ resolveAgent: async () => null, promptSubagent: async () => { prompted++; return {}; }, resolveTimeoutMs: 300 });
+  assert.equal(prompted, 0, '主会话残留不走子代理冷恢复通道');
+  assert.equal(r1.kicked.length + r1.resumed.length, 0);
+  assert.equal(r1.unresolved.length, 1);
+  assert.equal(r1.unresolved[0].sessionId, 'main-idle');
+  assert.equal(r1.unresolved[0].isSubagent, false);
+  assert.equal(r1.unresolved[0].reason, 'no-live-root-after-chain');
+  assert.equal(r1.unresolved[0].attempts, 1, '重试计数从 1 起');
+  assert.equal(fs.existsSync(path.join(ACTIVE_DIR, 'm-1.json')), true, '恢复成功前残留不得删除');
+  assert.deepEqual(ac.unresolvedResiduals().map((u) => u.sessionId), ['main-idle'], '重试台账可查（activeComms.interrupted.unresolved 数据源）');
+  const r2 = await ac.kickRecoveredSessions({ resolveAgent: async () => null, promptSubagent: async () => { prompted++; return {}; }, resolveTimeoutMs: 300 });
+  assert.equal(r2.unresolved[0].attempts, 2, '持续重试计数累计（不设只试一次）');
+  // 第 3 轮：Agent 装配成功（sessionController.resolveAgent 即宿主按 id 冷恢复通道）→ 点火恢复工作状态并出清台账
+  const live = { status: 'idle', followup: () => {} };
+  const r3 = await ac.kickRecoveredSessions({ resolveAgent: async () => ({ agent: live }), promptSubagent: async () => { prompted++; return {}; }, resolveTimeoutMs: 300 });
+  assert.equal(r3.kicked.length, 1, 'Agent 可得即点火，会话自动回到工作状态');
+  assert.equal(r3.kicked[0].sessionId, 'main-idle');
+  assert.equal(r3.unresolved.length, 0);
+  assert.deepEqual(ac.unresolvedResiduals(), [], '恢复成功后重试台账出清');
+});
+t('AC32 边界（无人类介入恢复标准）：子代理 promptSubagent 抛错（宿主恢复不了）→ 走 catch 记 unresolved 并进重试台账持续重试；不误调 resolveAgent；失败未记幂等，下轮重试成功并出清', async () => {
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, 'e-1.json'), JSON.stringify({ id: 'e-1', pid: 999_994, at: new Date().toISOString(), sessionId: 'child-err', parentSession: 'parent-x', api: null, payload: { messages: [] } }));
+  let attempts = 0;
+  let resolveCalls = 0;
+  const r = await ac.kickRecoveredSessions({
+    resolveAgent: async () => { resolveCalls++; throw new Error('resolver 不应被子代理分支调用'); },
+    promptSubagent: async () => { attempts++; throw new Error('subagents 服务不可得'); },
+    resolveTimeoutMs: 300,
+  });
+  assert.equal(attempts, 1, '尝试了冷恢复');
+  assert.equal(resolveCalls, 0, '子代理分支不调 resolver');
+  assert.equal(r.resumed.length, 0);
+  assert.equal(r.unresolved.length, 1);
+  assert.equal(r.unresolved[0].sessionId, 'child-err');
+  assert.equal(r.unresolved[0].isSubagent, true);
+  assert.match(r.unresolved[0].reason, /subagents 服务不可得/, 'catch 捕获宿主报错记入 reason');
+  assert.equal(r.unresolved[0].attempts, 1);
+  assert.equal(fs.existsSync(path.join(ACTIVE_DIR, 'e-1.json')), true, '失败残留保留');
+  assert.deepEqual(ac.unresolvedResiduals().map((u) => u.sessionId), ['child-err'], '失败进重试台账（不静默放弃）');
+  const r2 = await ac.kickRecoveredSessions({ resolveAgent: async () => null, promptSubagent: async () => ({ messageId: 'ok' }), resolveTimeoutMs: 300 });
+  assert.equal(r2.resumed.length, 1, '失败未进幂等表：下一轮仍重试并成功');
+  assert.deepEqual(ac.unresolvedResiduals(), [], '恢复成功后重试台账出清');
+});
 t('清理: 删临时目录', () => {
   ac.setActiveLedgerPath('');
   fs.rmSync(TMP, { recursive: true, force: true });
