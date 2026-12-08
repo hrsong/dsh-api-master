@@ -5,7 +5,7 @@
  * 对象：①llm/stream waterfall → 核心 intercept 的 next 语义桥接（makeNextAdapter）；②purpose 防重入；
  * ③session/event 事件订阅（原 model-switch-signal 十例并入）；④钩子总闸（主键 'api-master'＋旧键兼容）；
  * ⑤attach/detach 生命周期（用户硬约束：插件禁用即钩子零生效）；⑥池 reader 注入链。
- * 已废（用户裁决 4）：热加载（原 ⑤⑥ 两例删除）；跨仓池路径（原 ⑦b 改写为 store 注入断言）。
+ * 已废（设计决定 4）：热加载（原 ⑤⑥ 两例删除）；跨仓池路径（原 ⑦b 改写为 store 注入断言）。
  * 依据：docs/design/PLUGIN_REROUTE_FEASIBILITY.md（waterfall 语义/冻结边界/purpose 先例）＋壳头注 F1-F3。
  *
  * 隔离：三个状态文件 env 指向 os.tmpdir() 临时目录（核心模块加载时求值，须在 import 前设）；
@@ -252,7 +252,7 @@ test('②d isHookDisabled 直测：判定器抛错 → fail-open false；主键 
 });
 
 // ———— ③ 核心改路由返回替换流 ————
-test('③ 主代理默认 API＝手选，失败记忆不参与（2026-12-07 用户裁决「每一次判断独立」）：payload 手选 p1/m1 即使有近期失败记忆也直通，不队外改路由', async () => {
+test('③ 主代理默认 API＝手选，失败记忆不参与（2026-12-07 设计决定「每一次判断独立」）：payload 手选 p1/m1 即使有近期失败记忆也直通，不队外改路由', async () => {
   const { adapter } = makeAdapter('a3');
   const { ctx, calls, invoke } = makeCtx({
     sessions: { list: () => [{ id: 's3', header: { id: 's3', delegationDepth: 0 } }] },
@@ -296,7 +296,7 @@ test('③b 手选强制可用（R1 覆盖但 payload 无近期失败记忆）：
   } finally { att.dispose(); }
 });
 
-// ———— ③c 钩子层注入（用户裁决 2026-12-07「手动发消息 low，队列排队时送不到」）————
+// ———— ③c 钩子层注入（设计决定（）「手动发消息 low，队列排队时送不到」）————
 test('③c 钩子层注入：重启后有本会话残留 → 恢复提示注入首条消息 content 并随请求发出；残留删；辅助请求不注入；目标续轮触发', async () => {
   const ac = await import('../../lib/adapter/active-comm.mjs');
   const { adapter } = makeAdapter('a3c');
@@ -471,7 +471,7 @@ test('⑥ createHookAdapter 把三个 store 包成 poolReader 注入核心；横
   assert.equal(reader.modelPool(), null, '模型池未配置 → null');
   await modelPoolStore.set({ apiSwitches: [], pools: { logic: [], normal: [{ provider: 'x', model: 'y' }], multimodal: [] } });
   assert.equal(reader.modelPool().pools.normal[0].provider, 'x', 'reader.modelPool 读 modelPoolStore');
-  // 2026-12-01 用户裁决「身份标识与全局 API 策略绑定」：store 文件不存在时的初始值由 {} 改为预填 DEFAULT_PRESET_TASK_MAP（旧断言「未配置 → {}」作废）
+  // 2026-12-01 设计决定「身份标识与全局 API 策略绑定」：store 文件不存在时的初始值由 {} 改为预填 DEFAULT_PRESET_TASK_MAP（旧断言「未配置 → {}」作废）
   assert.deepEqual(reader.presetTaskMap(), { ...DEFAULT_PRESET_TASK_MAP, ...BUILTIN_PRESET_TASK_MAP }, 'presetTaskMap 文件不存在 → reader 读到 BUILTIN∪预填默认映射（2026-12-03 缺省补齐）');
   // 横幅：有槽无 WARN
   const { ctx } = makeCtx({ sessions: { list: () => [] } });
@@ -628,7 +628,7 @@ test('事件订阅（原①）attach 不抛：root 上恰挂一个 session/event
   } finally { att.dispose(); }
 });
 
-test('工具执行台账（可研 FEASIBILITY_TOOL_RECOVERY_20261206）：session/event 广播 tool/call → 台账登记 kind=tool；tool/result → 按 callId 退出删文件', async () => {
+test('工具执行台账（可研 <内部档案>）：session/event 广播 tool/call → 台账登记 kind=tool；tool/result → 按 callId 退出删文件', async () => {
   const ac = await import('../../lib/adapter/active-comm.mjs');
   const { adapter } = makeAdapter('s-tool');
   const { root, listeners } = sigRoot();
@@ -664,7 +664,7 @@ test('工具执行台账（可研 FEASIBILITY_TOOL_RECOVERY_20261206）：sessio
   } finally { att.dispose(); ac.setActiveLedgerPath(''); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('子代理 checkpoint 登记记父（FEASIBILITY_SUBAGENT_CHECKPOINT_20261206）：makeParentOf 经 ctx.get(agents) 查 header.parentSession；子代理→父 sid，主会话/未知→null，agents 缺席/抛错→null 不抛；beginComm 透传 parentSession 落盘', async () => {
+test('子代理 checkpoint 登记记父（<内部档案>）：makeParentOf 经 ctx.get(agents) 查 header.parentSession；子代理→父 sid，主会话/未知→null，agents 缺席/抛错→null 不抛；beginComm 透传 parentSession 落盘', async () => {
   const ac = await import('../../lib/adapter/active-comm.mjs');
   const { makeParentOf } = await import('../../lib/adapter/plugin-shell.mjs');
   assert.equal(typeof makeParentOf, 'function', '导出 makeParentOf');

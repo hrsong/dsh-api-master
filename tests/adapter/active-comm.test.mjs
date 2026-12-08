@@ -11,7 +11,7 @@
  *   AC5 超上限 200 → 拒登记＋WARN（payload 不落盘）
  *   AC6 24h 以上残留（pid≠当前）→ 归档 stale 不恢复
  *   AC7 流未消费完＝仍在活跃（wrapStreamThenEnd：success 出口的流被消费到 done 才删行；流中途 throw→error）
- *   AC8 正常关停：exit 钩子标 interrupted-by-shutdown 并保留文件（296af60 用户裁决）
+ *   AC8 正常关停：exit 钩子标 interrupted-by-shutdown 并保留文件（296af60 设计决定）
  *   AC9 payload 序列化永不丢记录（审查 A4）：循环引用／BigInt／函数／宿主对象各落盘 1 文件并带占位
  *   AC10 resolveAgent 超时（审查 N7）：挂死条目归 unrecoverable(resolve-timeout)，后续条目照常恢复
  *   AC11 IMAGE_OFFLOAD 放回宿主（审查 N5）：outcome=error 而非 loop-enter
@@ -194,7 +194,7 @@ t('AC3 模拟重启：残留 → resolveAgent 被调、followup 消息为合规 
   assert.equal(r.recovered.length, 1);
   assert.equal(r.recovered[0].via, 'followup');
   assert.equal(r.recovered[0].risk, 'tool-call-possibly-lost', 'recovered 行带 risk 标签');
-  // 用户裁决 2026-12-05「不归档，恢复完即删」：磁盘不留任何对话副本，处理结果只在内存行
+  // 设计决定（）「不归档，恢复完即删」：磁盘不留任何对话副本，处理结果只在内存行
   assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '残留已删（恢复完即删）');
   assert.equal(fs.existsSync(ARCHIVE_DIR) ? jsonFiles(ARCHIVE_DIR).length : 0, 0, '不归档：归档目录无新文件');
   assert.equal(r.recovered[0].archivedTo, 'deleted', '行标记 deleted（内存）');
@@ -333,7 +333,7 @@ t('AC7 流未消费完＝仍在活跃；流 throw → error；调用方提前 re
   const c = ac.beginComm({ sessionId: 'killed', payload: { big: 'payload' } });
   assert.equal(jsonFiles(ACTIVE_DIR).length, 1, '未退出的通信留在目录');
   const rec = JSON.parse(fs.readFileSync(c.file, 'utf8'));
-  assert.deepEqual(rec.payload, { big: 'payload' }, 'payload 完整存（用户裁决）');
+  assert.deepEqual(rec.payload, { big: 'payload' }, 'payload 完整存（设计决定）');
   assert.equal(rec.phase, 'enter');
   assert.equal(rec.pid, process.pid);
   assert.match(rec.id, /^\d+-\d+-[0-9a-f]+$/);
@@ -368,7 +368,7 @@ t('AC8 正常关停：exit 钩子把活跃表标 interrupted-by-shutdown 并**�
   const filesBefore = jsonFiles(ACTIVE_DIR);
   ac.markShutdownForTest('SIGTERM');
   assert.equal(ac.activeComms.size, 0, '关停标记后内存表清空（不再活跃）');
-  assert.equal(jsonFiles(ACTIVE_DIR).length, 2, '关停标记后目录**保留**（用户裁决 2026-12-04：重启中断的钩子重启后应恢复——正常关停也是重启，删了就检测不到）');
+  assert.equal(jsonFiles(ACTIVE_DIR).length, 2, '关停标记后目录**保留**（设计决定（）：重启中断的钩子重启后应恢复——正常关停也是重启，删了就检测不到）');
   const kept = JSON.parse(fs.readFileSync(path.join(ACTIVE_DIR, filesBefore[0]), 'utf8'));
   assert.equal(kept.shutdown, 'SIGTERM', '保留文件写入 shutdown 标记');
   assert.ok(typeof kept.shutdownAt === 'string', '保留文件写入 shutdownAt');
@@ -647,7 +647,7 @@ t('AC22 工具残留恢复（可研 §5 R1）：kind=tool 残留 → followup，
   assert.match(text, /write（callId call_x）/, '列出被中断的工具名与 callId');
   assert.match(text, /可能已部分执行、也可能完全没执行/, '如实声明结果未知');
   assert.ok(ac.RECOVERY_HARD_CONSTRAINT_PHRASES.every((p) => text.includes(p)), '关键句：自行核实／不等待确认／不重复');
-  assert.doesNotMatch(text, /等待确认后再|等待用户确认后再|先向用户汇报/, '无人值守永动（用户裁决 2026-12-06）：不得要求停下问人');
+  assert.doesNotMatch(text, /等待确认后再|等待用户确认后再|先向用户汇报/, '无人值守永动（设计决定（））：不得要求停下问人');
   assert.match(text, /自行核实该操作是否已经生效/, '要求自行核实（LLM 自己做，不是问人）');
   assert.match(text, /参数：\{"file_path":"C:\/x"\}/, '附 arguments 摘要，LLM 能自判该操作是否已生效');
   assert.equal(r.recovered[0].risk, 'tool-call-possibly-lost');
@@ -719,7 +719,7 @@ t('AC11 IMAGE_OFFLOAD 放回宿主（审查 N5）：outcome 记 error 而非 loo
   ac.endComm(comm, { ledgerFile: LEDGER });
 });
 
-t('AC24 子代理 checkpoint 断点续传（FEASIBILITY_SUBAGENT_CHECKPOINT_20261206，不动宿主）：有 parentSession 的子代理残留→followup 父+附 checkpoint（已完成/进行中工具调用）；父不可达→unrecoverable；无 parentSession→走主会话流程', async () => {
+t('AC24 子代理 checkpoint 断点续传（<内部档案>，不动宿主）：有 parentSession 的子代理残留→followup 父+附 checkpoint（已完成/进行中工具调用）；父不可达→unrecoverable；无 parentSession→走主会话流程', async () => {
   resetComm();
   const now = Date.now();
   const parentSid = 'session-parent-aaaa';
@@ -797,7 +797,7 @@ t('AC24 子代理 checkpoint 断点续传（FEASIBILITY_SUBAGENT_CHECKPOINT_2026
   assert.equal(r3.recovered.length, 1); assert.equal(r3.recovered[0].isSubagent, undefined, '主会话不标 isSubagent'); assert.doesNotMatch(mainMsgs[0].content[0].text, /恢复·子代理/, '主会话用主会话文案');
 });
 
-t('AC25 目标续轮（用户裁决 2026-12-07「自动 resume active 目标」）：主会话恢复后调 resumeGoal(agent, sid)；resumed→row.goalResume；无目标/非 active/抛错→不阻断恢复；recover-log.jsonl 落盘', async () => {
+t('AC25 目标续轮（设计决定（）「自动 resume active 目标」）：主会话恢复后调 resumeGoal(agent, sid)；resumed→row.goalResume；无目标/非 active/抛错→不阻断恢复；recover-log.jsonl 落盘', async () => {
   resetComm();
   const now = Date.now();
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
@@ -837,7 +837,7 @@ t('AC25 目标续轮（用户裁决 2026-12-07「自动 resume active 目标」�
   assert.ok(lines.some((l) => l.rows.some((x) => x.goalResume?.resumed === true)), '行含 goalResume 结果');
 });
 
-t('AC26 钩子层注入（用户裁决 2026-12-07「手动发消息 low，队列排队时送不到」）：takeResidualsFor 按会话取走 self/subagent 残留并删文件；排除本进程在飞/辅助/其他活进程/stale；residualSystemText 拼恢复文案', () => {
+t('AC26 钩子层注入（设计决定（）「手动发消息 low，队列排队时送不到」）：takeResidualsFor 按会话取走 self/subagent 残留并删文件；排除本进程在飞/辅助/其他活进程/stale；residualSystemText 拼恢复文案', () => {
   resetComm();
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
   const now = Date.now();
@@ -872,7 +872,7 @@ t('AC26 钩子层注入（用户裁决 2026-12-07「手动发消息 low，队列
   assert.deepEqual(ac.takeResidualsFor(''), []);
 });
 
-t('AC27 启动点火（AI 无限续航底线，用户裁决 2026-12-08「重启后无外部触发必须自动续跑」+「5 秒一条是扯淡」）：并发点火全部残留（不串行）；子代理点火父；辅助不点；服务未就绪→unresolved 交回重试且残留保留', async () => {
+t('AC27 启动点火（AI 无限续航底线，设计决定（）「重启后无外部触发必须自动续跑」+业务量要求并发）：并发点火全部残留（不串行）；子代理点火父；辅助不点；服务未就绪→unresolved 交回重试且残留保留', async () => {
   resetComm();
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
   const now = Date.now(), dead = 999_999;

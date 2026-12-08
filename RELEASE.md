@@ -50,7 +50,7 @@
 # ① 冻结目录解压到位
 Expand-Archive api-master-7dfde6e.zip -DestinationPath "$env:USERPROFILE\.dsh\installed\"
 # ② 在目标 profile 的 package.json 加依赖指向（file: 形式，避免覆盖式重装）
-#    "dependencies": { "dsh-api-master": "file:C:/Users/<你>/.dsh/installed/api-master-7dfde6e" }
+#    "dependencies": { "dsh-api-master": "file:C:UsersLenovo/.dsh/installed/api-master-7dfde6e" }
 cd "$env:USERPROFILE\.dsh\profiles\<profile>"
 pnpm install
 # ③ 重启 DSH 宿主
@@ -77,7 +77,7 @@ pnpm install
 - 恢复详情走钩子层注入（请求进 intercept 时取残留→注入 system→删残留），不写对话历史、不依赖会话队列。
 - 子代理默认 API＝上次胜出（lastWinners[自身 sid]），无则 leader 槽兜底。
 - 目标续轮：有 self 残留时经 setResumeGoalForInjection 重新武装 active 目标。
-- 启动点火：apply 后立即并发处理全部残留（主会话 followup 点火；子代理经宿主 `subagents.prompt` 冷恢复自身，非重派非 checkpoint 转交）；每 30s 巡检（不重启场景的二次中断）；超 24h 陈旧残留清扫；sessionController 未就绪的会话每 500ms 只重试未点着的（最多 20 次，~10s），已点火的幂等跳过（2026-12-08「5 秒一条是扯淡」裁决）。
+- 启动点火：apply 后立即并发处理全部残留（主会话 followup 点火；子代理经宿主 `subagents.prompt` 冷恢复自身，非重派非 checkpoint 转交）；每 30s 巡检（不重启场景的二次中断）；超 24h 陈旧残留清扫；sessionController 未就绪的会话每 500ms 只重试未点着的（最多 20 次，~10s），已点火的幂等跳过（2026-12-08业务量要求并发）。
 - testkit(3082) hook-core 测试进程跑完主体后不退出（既有基建）；npm test 11 套件 383/383 通过。
 
 - `route-miss.jsonl` 当前写在台账目录内（诊断文件），非正式归档路径。

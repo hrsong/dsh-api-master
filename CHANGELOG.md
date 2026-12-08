@@ -7,7 +7,7 @@
 
 详见 [docs/UNATTENDED_RECOVERY.md](<docs/UNATTENDED_RECOVERY.md>)。
 
-- 2026-12-04 `5149178` docs: 重启禁令落档——lead 永久失去重启权限（用户裁决 D22）。
+- 2026-12-04 `5149178` docs: 重启禁令落档——维护者 永久失去重启权限（设计决定 D22）。
 - 2026-12-04 `f58baed` feat(comm-ledger): 活跃 LLM 通信台账＋重启后恢复——进入钩子登记、合法退出删行、kill -9 残留重启后 resolveAgent→followup/steer 续跑。
 - 2026-12-04 `296af60` fix(comm-ledger): 关停时保留活跃通信文件——正常重启也要恢复。
 - 2026-12-04 `7c2b054` fix(comm-ledger): 审查四项——恢复消息形态（id/role/source）、tool-call 中断窗口硬约束、序列化永不丢、N7/N5。
@@ -18,7 +18,7 @@
 - 2026-12-05 `4f4b27a` fix(comm-ledger): 红队 P1——信号处理器不再 process.exit（截断宿主 dispose）、辅助请求不恢复、同会话不重复注入、插值白名单。
 - 2026-12-05 `195cb67` fix(comm-ledger): 红队 P2——存活进程跳过、recoveredAt 幂等、瞬时错误重试、恢复铺开间隔。
 - 2026-12-05 `1dcfeb2` test(comm-ledger): AC14 EventEmitter 时序证明 dispose 链未截断。
-- 2026-12-05 `0791b1b` feat(comm-ledger): 不归档，处理完即删（用户裁决 D23）。
+- 2026-12-05 `0791b1b` feat(comm-ledger): 不归档，处理完即删（设计决定 D23）。
 - 2026-12-06 `b0d18ec` feat(comm-ledger): 工具执行阶段纳入台账（D24）。
 - 2026-12-06 `4f944a3` feat(comm-ledger): 恢复文案改为无人值守永动（D25）。
 - 2026-12-06 `e5465c1`/`2ac2704` feat(comm-ledger): 子代理恢复尝试走 AgentRegistry（后被 D26 取代，死代码已删）。
@@ -31,7 +31,7 @@
 - 2026-12-02 `3456c02` feat(queue): 队列改为全量＋有效/无效标记；池页独立勾选；子代理手选强制有效排池后。
 - 2026-12-02 `8047cfa` fix(queue): 废除 streamRetries: Infinity——429 不再流内热重发，交外层换 API（OOM 根因修复）。
 - 2026-12-02 `1c3f01d` revert: 回滚 `8047cfa`（保留 confirmSend 内部 streamRetries=Infinity 口径，用户「循环内不设上限」）。
-- 2026-12-02 `8f9fd11` feat(pool): 手选模型不 override 禁用时段——落队列接线（agent-103 暂存工作收口，lead 代提交）。
+- 2026-12-02 `8f9fd11` feat(pool): 手选模型不 override 禁用时段——落队列接线（agent-103 暂存工作收口，维护者 代提交）。
 
 ## 全局池 UI（模型池设置弹层）
 
@@ -43,13 +43,13 @@
 - 2026-12-02 `3bf2ab1` feat(preview): 生效预览纳入会话池——选对话＋选席位，显示池内可用→过会话池后可用。
 - 2026-12-02 `91d8d46` fix(client): 映射防覆盖收紧＋保存结果如实分项呈报（语义审查 C#3/#4）。
 - 2026-12-02 `9c1b76d` feat(pool): 三池页全量 provider×model 打勾＋拖动排序；总开关页时间条多禁用段（disabledWindows）。
-- 2026-12-02 `ad485bf` style(pool): 时间条明度差配色＋滑块阴阳双色芯（用户裁决 2026-12-02 12:06）。
-- 2026-12-02 `03d2bae` feat(pool): 禁用段起止时刻可手输——芯片内两枚 HH:MM 文本框，blur/Enter 校验写回（用户裁决 2026-12-02 12:23）。
-- 2026-12-02 `9367eb8` feat(pool): 模型池设置新增独立选项卡「agent 类型映射」——三池页底部映射节整体迁入（用户裁决「全局模型池再加一页」）。
+- 2026-12-02 `ad485bf` style(pool): 时间条明度差配色＋滑块阴阳双色芯（设计决定）。
+- 2026-12-02 `03d2bae` feat(pool): 禁用段起止时刻可手输——芯片内两枚 HH:MM 文本框，blur/Enter 校验写回（设计决定）。
+- 2026-12-02 `9367eb8` feat(pool): 模型池设置新增独立选项卡「agent 类型映射」——三池页底部映射节整体迁入（设计决定「全局模型池再加一页」）。
 - 2026-12-02 `b58a078` fix(pool): agent 类型映射页两处瑕疵——候选下拉占位文案被截断、添加被拒提示页顶与就地两处同显。
 - 2026-12-02 `432c3eb` fix(pool): agent 类型映射页候选下拉——无候选状态下放开 maxWidth，占位提示不再被截断。
-- 2026-12-02 `b4cd113` feat(switch): API 总开关页改 provider 分块两层（provider 总闸＋API 级覆盖，apiSwitchVerdictOf 两层判定；用户裁决 2026-12-02）。
-- 2026-12-02 `a198721` feat(globalpool): 全局池三页固定位置＋按 provider 分块（用户裁决 2026-12-02 20:03）。
+- 2026-12-02 `b4cd113` feat(switch): API 总开关页改 provider 分块两层（provider 总闸＋API 级覆盖，apiSwitchVerdictOf 两层判定；设计决定（2026-12-02））。
+- 2026-12-02 `a198721` feat(globalpool): 全局池三页固定位置＋按 provider 分块（设计决定）。
 
 ## 会话池（每对话 API 权限池）
 
@@ -86,7 +86,7 @@
 
 - 2026-11-30 `7fb743b` test(adapter): 三套适配器测试重定向家目录到临时目录，隔离真实 ~/.dsh 下的钩子停用标志。
 - 部署动作不产生本仓代码 commit：api-master 生产实装（`a775a68`→`c98bf0b`→`d0618c0` 三轮四闸）记录见
-  `reports/PROD_DEV_SEPARATION_20261130/APIMASTER_DEPLOY.md` 与 docs/DEPLOYMENT.md。
+  `<internal-doc>` 与 docs/DEPLOYMENT.md。
 
 ## 2026-12-03（模型库真相源＋即时跟随＋死条目清洗）
 
@@ -108,4 +108,4 @@
   临时文件 rename 原子替换＋内存 map；杀开关（API_MASTER_DISABLE / 标志文件 → 全方法 403 零副作用）。
 - 客户端：`conversation.input.right` 入口按钮＋`conversation.input.overlay` Modal 面板（使用系统值、团队席/任务席
   单独配置、三列勾选表、继承列只读镜像）。
-- 测试：单测 4 文件；plugtest 全链证据 reports/API_MASTER_TEST1.md。
+- 测试：单测 4 文件；plugtest 全链证据 <内部档案>。

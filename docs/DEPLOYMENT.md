@@ -1,13 +1,13 @@
 # DEPLOYMENT — api-master 部署运维
 
-> 台账源：`reports/PROD_DEV_SEPARATION_20261130/APIMASTER_DEPLOY.md`（三轮实装全记录）、`FREEZE_PROTECT.md`、
+> 台账源：`<internal-doc>`（三轮实装全记录）、`FREEZE_PROTECT.md`、
 > `GATE0_APIMASTER_A775A68.md`；入口源码 `dev/deploy-gate/bin/deploy.mjs`。以下路径均实测过。
 
 ## 1. 总则：现役/开发分离与四闸
 
 现役＝`~/.dsh/installed/` 冻结副本＋`~/.dsh/profiles/web/`；开发＝`.worktrees/api-master-cc`（改动只在此，测试只对
 开发副本）。部署是独立动作，顺序＝**闸零（行为级证据档）→ 闸一（建冻结副本）→ 闸二（经 D05 入口改依赖）→
-闸三（重启＋真实请求冒烟）→ 闸四（a–h 核验）**，任一闸失败即回滚（rev-067/rev-073/rev-075；裁决原文见
+闸三（重启＋真实请求冒烟）→ 闸四（a–h 核验）**，任一闸失败即回滚（<修订号>/<修订号>/<修订号>；裁决原文见
 docs/DECISIONS.md D11）。
 
 ## 2. 冻结副本机制（FREEZE_PROTECT）
@@ -23,27 +23,27 @@ docs/DECISIONS.md D11）。
 
 ## 3. D05 部署入口三步（`dev/deploy-gate/bin/deploy.mjs`）
 
-revisions 部署登记行仅本入口可写（形态 A 写权隔离，deploy.mjs:4-6）。**`DEPLOY_ENTRY_TOKEN` 由入口执行者自铸
+revisions 部署登记行仅本入口可写（形态 A 写权隔离，deploy.mjs:4-6）。**`<ENTRY_TOKEN>` 由入口执行者自铸
 （`randomBytes(32).hex`），不是用户持有的秘密**——第一轮实装曾因此误解被阻塞，第二轮纠正（APIMASTER_DEPLOY.md
 第二轮引言；deploy.mjs:18-21）。
 
 | 步 | 命令 | 要点 |
 | --- | --- | --- |
-| 登记 | `$env:DEPLOY_ENTRY_TOKEN=<自铸>`；`deploy.mjs --register "<json>"` | 登记行只存 `sha256(token)`（原始通证不落台账，防重放，deploy.mjs:45-52） |
-| 回查 | `deploy.mjs --verify <evidenceDoc.json>` | 判定①-④；判定①（实锚三要素）可走豁免通道：`$env:DEPLOY_J1_WAIVER_DOC=<闸零证据档>`，以「人工核验替代」放行——先例 cuthot-20261130 / autoresume-20261201 / apimaster-20261202（用户批语「批豁免走 gate」；deploy.mjs:55-58），豁免留痕写回 evidenceDoc＋部署台账行，写不进＝整体拒（fail-closed） |
+| 登记 | `$env:<ENTRY_TOKEN>=<自铸>`；`deploy.mjs --register "<json>"` | 登记行只存 `sha256(token)`（原始通证不落台账，防重放，deploy.mjs:45-52） |
+| 回查 | `deploy.mjs --verify <evidenceDoc.json>` | 判定①-④；判定①（实锚三要素）可走豁免通道：`$env:DEPLOY_J1_WAIVER_DOC=<闸零证据档>`，以「人工核验替代」放行——先例 cuthot-20261130 / autoresume-20261201 / apimaster-20261202（设计决定「批豁免走 gate」；deploy.mjs:55-58），豁免留痕写回 evidenceDoc＋部署台账行，写不进＝整体拒（fail-closed） |
 | 部署 | `deploy.mjs --deploy <evidenceDoc.json>` | 过判定后入口**自铸**短时通证（marker {token,pid,expires=+15min}，用后即焚）；逐文件 备份→原子替换→哈希复核→登记 deploy-done→闸三冒烟→失败自动回滚（deploy.mjs:12-14） |
 
 退出码：0 成功／1 参数异常／2 判定未过／3 冒烟未过（已回滚）。闸三冒烟默认 equivalent 模式（spawn 新进程加载
-部署后副本，rev-075 口径）；live-host 需 `D05_LIVE_SMOKE_APPROVED=1`（用户批语后由 lead 设置）。
+部署后副本，<修订号> 口径）；live-host 需 `D05_LIVE_SMOKE_APPROVED=1`（设计决定后由 维护者 设置）。
 
 ## 4. 杀开关与紧急停用（热加载型生产插件必带）
 
-- 生产标志文件：`C:/Users/Lenovo/.dsh/data/plugins/api-master/api-master.disabled`（经 config `disableMarkerPath`
+- 生产标志文件：`~/.dsh/data/plugins/api-master/api-master.disabled`（经 config `disableMarkerPath`
   指定；默认 `~/.dsh/api-master.disabled`）——**标志存在即端点全方法 403、钩子直通原生流，零副作用，无需重启**
   （`lib/index.js:146-165`；APIMASTER_DEPLOY 闸四 g 项实测：建 marker→403→删→200）。
 - 环境变量 `API_MASTER_DISABLE=1` 同效；钩子入口另认旧名 `LLM_PRE_SEND_DISABLE`/`~/.dsh_llm_pre_send_disable`
   （`hook-core.mjs:2161-2173`）；外部总闸 `hooksKillswitch.isDisabled('api-master')`（`plugin-shell.mjs:280-293`）。
-- 紧急例外仅限停用开关与回滚两项（用户裁决 2026-11-22），其余改动一律走四闸。
+- 紧急例外仅限停用开关与回滚两项（设计决定（2026-11-22）），其余改动一律走四闸。
 
 ## 5. 回滚
 

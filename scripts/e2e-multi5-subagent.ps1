@@ -2,9 +2,12 @@
 # 5 并行子代理恢复 E2E：主会话派 5 子代理 → 等 m5-*.txt 标记（≥3 个写了 step1=至少 3 个子代理过第一步）→ kill → 重启 → 无人干预 → kick 点火父 → 核：
 #  ①父被点火（日志 重启延续/本轮点火）②父请求进钩子取走全部子代理残留并注入 ③残留清空 ④父续跑行为
 $ErrorActionPreference = 'Continue'
-$e2e = 'C:\Users\Lenovo\Desktop\dsh_rule\.worktrees\verify-head\reports\e2e'
-$rp = 'C:\Users\Lenovo\Desktop\dsh_rule\reports\PROD_DEV_SEPARATION_20261130'
-$ledger = "$e2e\home-3081\state\api-master-pools-active-llm\active-llm"
+# Configurable: $env:E2E_DIR = <testkit>\reports\e2e (holds start-3082.mjs and the isolated home);
+#               $env:E2E_RP  = directory of driver scripts and logs; $env:E2E_HOME = isolated home name.
+$e2e = if ($env:E2E_DIR) { $env:E2E_DIR } else { Join-Path $env:USERPROFILE 'testkit\reports\e2e' }
+$rp = if ($env:E2E_RP) { $env:E2E_RP } else { Join-Path $env:USERPROFILE 'testkit\reports\e2e-run' }
+$home1 = if ($env:E2E_HOME) { $env:E2E_HOME } else { 'home-e2e' }
+$ledger = "$e2e\$home1\state\api-master-pools-active-llm\active-llm"
 $hostLog = "$e2e\host-3081.out.log"
 $log = "$rp\multi5.log"
 "=== 5 并行子代理恢复 E2E $(Get-Date -Format o) ===" | Out-File $log -Encoding utf8

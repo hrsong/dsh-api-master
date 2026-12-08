@@ -197,7 +197,7 @@ test('DEFAULT_MODEL_POOL_PATH：默认路径为 ~/.dsh_rule_api_master_model_poo
 
 /* ---------- ③ 候选计算（关键防偷跑） ---------- */
 
-test('computeCandidates：关闭 apiSwitches 某 provider 后，三个池的候选都排除它（防偷跑，用户裁决核心）', () => {
+test('computeCandidates：关闭 apiSwitches 某 provider 后，三个池的候选都排除它（防偷跑，设计决定核心）', () => {
   const mp = samplePool();
   const result = computeCandidates(mp, { nowMinute: 12 * 60 + 0 });
   // deepseek-official enabled=false → 三个池全部排除
@@ -210,7 +210,7 @@ test('computeCandidates：关闭 apiSwitches 某 provider 后，三个池的候�
 });
 
 test('computeCandidates：时段窗过滤——时段内保留、时段外排除；留空＝全天；表外 provider 自动可用（2026-12-03 裁决：旧 reason=unmanaged 剔除作废）', () => {
-  // 2026-12-03 用户裁决「所有勾选直接反映状态」取代 2026-12-01「表非空时表外不可用」：表外 provider 视为
+  // 2026-12-03 设计决定「所有勾选直接反映状态」取代 2026-12-01「表非空时表外不可用」：表外 provider 视为
   // enabled:true 且无禁用段 → 保留；仅表内 enabled:false / 禁用段内 才剔除。
   const mp = {
     apiSwitches: [
@@ -312,7 +312,7 @@ test('resolveProfileYml：DSH_PROFILE/DSH_HOME 两级解析（testkit 隔离家�
   assert.equal(web, path.join(os.homedir(), '.dsh', 'profiles', 'web', 'cordis.patch.yml'), '缺省 web profile');
 });
 
-/* ---------- ⑥ presetTaskMap 存储（合并 A 方案新增，用户裁决 2：逻辑型按 agentPreset 映射） ---------- */
+/* ---------- ⑥ presetTaskMap 存储（合并 A 方案新增，设计决定 2：逻辑型按 agentPreset 映射） ---------- */
 
 test('validatePresetTaskMap/normalizePresetTaskMap：合法映射通过；非法值/空键/非对象拒绝', () => {
   assert.deepEqual(validatePresetTaskMap({ reviewer: 'logic', worker: 'normal', vision: 'multimodal' }), { ok: true, errors: [] });
@@ -329,7 +329,7 @@ test('createPresetTaskMapStore：set 落盘原子写＋内存读；非法不落�
   const dir = tmpDir();
   const p = path.join(dir, 'preset.json');
   const store = createPresetTaskMapStore({ statePath: p, fs: nodeFs });
-  // 2026-12-01 用户裁决「身份标识与全局 API 策略绑定」：文件不存在时的初始值由 {} 改为预填 DEFAULT_PRESET_TASK_MAP；
+  // 2026-12-01 设计决定「身份标识与全局 API 策略绑定」：文件不存在时的初始值由 {} 改为预填 DEFAULT_PRESET_TASK_MAP；
   // 2026-12-03「agent 类型内置」：读取侧恒 BUILTIN ∪ 用户数据（缺省补齐），文件不存在时为 BUILTIN∪DEFAULT。
   assert.deepEqual(store.get(), { ...DEFAULT_PRESET_TASK_MAP, ...BUILTIN_PRESET_TASK_MAP }, '文件不存在 → BUILTIN∪预填默认映射');
   const r = await store.set({ reviewer: 'logic', worker: 'normal' });
@@ -464,7 +464,7 @@ test('isSwitchActive 跨零点时段：22:00-08:00 → 23:00 与 03:00 在窗内
   assert.equal(isSwitchActive({ ...sw, enabled: false }, min(23, 0)), false, '关闭恒不可用');
 });
 
-/* ---------- 禁用段 disabledWindows（用户裁决 2026-12-02：时间条＋成对滑块，可有多个时段；旧 window 只读兼容） ---------- */
+/* ---------- 禁用段 disabledWindows（设计决定（2026-12-02）：时间条＋成对滑块，可有多个时段；旧 window 只读兼容） ---------- */
 
 const minOf = (h, m = 0) => h * 60 + m;
 
@@ -598,7 +598,7 @@ test('validateModelPool / normalizeModelPool：disabledWindows 校验与归一�
   assert.deepEqual(none.data.apiSwitches, [{ provider: 'a', enabled: true, disabledWindows: [] }], '字段缺席 → []');
 });
 
-test('validateModelPool / normalizeModelPool：apis（API 级覆盖，用户裁决 2026-12-02 两层）——校验、normalize 剥 inherit 多余字段、去重、非法拒收', () => {
+test('validateModelPool / normalizeModelPool：apis（API 级覆盖，设计决定（2026-12-02） 两层）——校验、normalize 剥 inherit 多余字段、去重、非法拒收', () => {
   // 合法：inherit:false 带 enabled+disabledWindows；inherit:true 可带但忽略；缺省/空数组合法
   assert.equal(validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, apis: [
     { model: 'm1', inherit: false, enabled: false, disabledWindows: ['02:00-06:00'] },

@@ -2,7 +2,7 @@
  * tests/api.test.mjs — 服务端 HTTP handler 单测（node 直跑，不启宿主）
  *
  * 覆盖（任务书 §7）：API 分发（未知 method 400、缺参 400、四方法正路）、服务端杀开关
- * （killswitch.get/set 状态读写；2026-12-03 用户定调：停用只停钩子路由干预，端点数据方法照常 200
+ * （killswitch.get/set 状态读写；2026-12-03 设计决定调：停用只停钩子路由干预，端点数据方法照常 200
  * 可读写，不再 403；钩子直通由 hook-core 侧既有用例覆盖）。
  * handler 直调（Request 构造），全部用临时目录，不触真实 ~。
  */
@@ -730,7 +730,7 @@ test('presets.list：服务缺席（presetsSource 返回 undefined）或抛错 �
   assert.deepEqual(r3.json.data, { source: 'unavailable', presets: [] }, '未注入源 → unavailable');
 });
 
-/* ---------- ⑩ 模型库跟随（2026-12-03 用户令「系统模型库变化后模型池第一时间获悉并跟随」） ---------- */
+/* ---------- ⑩ 模型库跟随（2026-12-03 设计决定「系统模型库变化后模型池第一时间获悉并跟随」） ---------- */
 
 /** 可变的 llm/credentials mock：`setModels(id, models)` 改清单，模拟 yml 加/删模型后宿主 listModels 的返回变化。
  *  口径照既有用例（:141-142 / :167）：listProviders 同步返回；listModels async 返回 [{provider, id, name}]。 */

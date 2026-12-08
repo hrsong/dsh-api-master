@@ -3,7 +3,7 @@
  *
  * 背景（reports/MEMORY_LEAK_AUDIT.md §一.A.1、§五.1）：宿主 `SessionStore.store = new Map()`
  * （dsh-session/lib/index.js:1724）终身持有全部活会话（各含全量事件数组与 projectedMessages），
- * 无任何淘汰——长驻 GUI 下内存按「活会话数 × 事件量」单调增长，GC 不回落。用户裁决：独立插件封堵。
+ * 无任何淘汰——长驻 GUI 下内存按「活会话数 × 事件量」单调增长，GC 不回落。设计决定：独立插件封堵。
  *
  * 可行性判定（B 案，动笔前只读核验，2026-11-22）：
  *   - A 案不成立：SessionStore 无公开 dispose/evict/release/close（公开面＝registerMessageProjection/
@@ -31,7 +31,7 @@
  * 已知边界（README 详述）：逐出后首次访问有冷读代价（zstd 日志解压+全事件折叠，审计 §一.A.5）；
  * entry.detach() 属「对象上可达但未文档化」的接口面，dsh-session 升级需复核。
  *
- * 紧急停用开关（红线卡 rev-067：热加载型生产插件必须自带，不得依赖改代码止血）：
+ * 紧急停用开关（红线卡 <修订号>：热加载型生产插件必须自带，不得依赖改代码止血）：
  * 环境变量 MEMORY_GUARD_DISABLE 非空白，或停用标志文件（默认 ~/.dsh/memory-guard.disabled）存在
  * ——满足其一即不注册定时器、扫描直通。
  */

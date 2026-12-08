@@ -11,14 +11,14 @@
   跨仓文件契约已废除（`lib/adapter/api-pool.mjs:1-9`）。
 - 钩子壳只做三件事：桥接 `llm/stream` waterfall 到核心 `intercept`（`makeNextAdapter`，`plugin-shell.mjs:71`）、
   订阅 `session/event` `model/selection` 镜像 leader 手选（`attachSignalSubscription`，`plugin-shell.mjs:316`）、注入
-  poolReader；核心静态 import（放弃热加载，用户裁决 4，`plugin-shell.mjs:42`）。
+  poolReader；核心静态 import（放弃热加载，设计决定 4，`plugin-shell.mjs:42`）。
 
 ## 2. 队列模型（全量＋available 标记）
 
 注册表 `loadRegistry()` 载入全部流经 API；`maintainQueue`（`hook-core.mjs:1396-1431`）四步：
 ①全置 `available=false`（:1398）→ ②按 `queuePlanOf` 计划（身份编排＋来源标注 request-payload/leader-slot/allowlist/
 model-current/legacy-state）对**全量**逐项打标记（:1400-1410）→ ③leader 跳过允许清单（:1418）→ ④可用项按计划
-优先级排序、恒 false 项保持注册表原序垫底（:1420-1429）。**队列＝全量＋有效/无效标记**（用户裁决 2026-12-02，
+优先级排序、恒 false 项保持注册表原序垫底（:1420-1429）。**队列＝全量＋有效/无效标记**（设计决定（2026-12-02），
 commit `3456c02`）：不可用项不参与尝试但留在队列里可观测；大循环只试 `available=true` 项（`hook-core.mjs:2018-2019`）。
 可用性判定链：任务池条目 `taskPoolEntries`（池页勾选 false＝占位不进队列，reason='pool-unchecked'）→ 总开关
 `switchVerdictOf` → 会话池 `poolAllowsCandidate`，被剔除项分别记 `excludedBySwitch`/`excludedByPool`
@@ -30,13 +30,13 @@ commit `3456c02`）：不可用项不参与尝试但留在队列里可观测；�
 `hook-core.mjs:474`），每段依次查三条触发：
 1. **bumpConfig store 写入**：poolStore/modelPoolStore/presetTaskMapStore 每次写成功即 `bumpConfig`（`lib/pool.mjs:263,280`；
    `lib/model-pool.mjs:721,833`），版本号 +1 唤醒全部 `sleepConfigSignal` 等待者（`lib/config-signal.mjs:25-61`）；
-   用户裁决原话「任何一个依赖项发生变化，都必须触发 continue」（config-signal.mjs:2）。
+   设计决定原话「任何一个依赖项发生变化，都必须触发 continue」（config-signal.mjs:2）。
 2. **W1 分槽比对**：`syncMainApiOnWait`（`hook-core.mjs:1857-1928`）leader 侧取宿主 `model.current()` 与在跑路由/分槽
    比对，不同则刷新在跑路由＋按 'model-current' 写槽＋置 changed（:1877-1891）；子代理侧观察 leader 会话同口径落槽
    （:1910-1923）。
 3. **B′ 失明世界退化**：`sessionModelCurrentOf` 不可达（服务缺席/抛错/thenable 归一 null）时，R1 实时比对与队列签名
    全盲——订阅镜像写下的分槽是唯一活信号，读槽与在跑基线不同即采纳槽值唤醒（`hook-core.mjs:1893-1907`；
-   根因报告 `.worktrees/verify-head/reports/HANDPICK_SWITCH_NOWAKE_ROOTCAUSE.md`，修复 commit `d0618c0`）。
+   根因报告 `.worktrees/<testkit>/<内部档案>`，修复 commit `d0618c0`）。
 
 段末重建队列比对可用键签名（`queueSignatureOf`，键＋来源双要素）与 leader 分槽键，任一变化即提前结束等待
 （`hook-core.mjs:1959-1965`）；5 分钟总时长（`LOOP_WAIT_MS`，用户亲定）不变。
@@ -48,14 +48,14 @@ commit `3456c02`）：不可用项不参与尝试但留在队列里可观测；�
   （:76-93）；客户端镜像同规则（`lib/client.js` sessionPoolAllows）。
 - 旧数据兼容三态：旧行原样保留（validate 不强转，`lib/pool.mjs:46-48`）；面板旧行＝组头级勾选＋标注
   「（旧版 provider 级，保存后转换为逐 API 勾选）」，用户点组头即固化（`lib/client.js:31-34`）；QA 实测
-  G-1 转换保留数据（`VERIFY_SESSIONPOOL_API.md` A5，修复 commit `d23ca30`）。
+  G-1 转换保留数据（`<内部档案>.md` A5，修复 commit `d23ca30`）。
 
 ## 5. 继承链
 
-**全局普通池 → 主对话 → 团队席 → 任务席**（用户裁决 2026-12-02）：`sessionAllowSetOf`（`api-pool.mjs:71-82`）——
+**全局普通池 → 主对话 → 团队席 → 任务席**（设计决定（2026-12-02））：`sessionAllowSetOf`（`api-pool.mjs:71-82`）——
 `useSystem=true` → null（不限制＝由全局池兜底）；团队席未单独配置 → 取 main；任务席未单独配置 → 取**团队席有效列**
 （QA SG-2 发现「面板与路由两套口径」，路由级修复 commit `a775a68`，判别用例见
-`reports/PROD_DEV_SEPARATION_20261130/GATE0_APIMASTER_A775A68.md` §3.1）。存储层镜像 `resolveEffectiveApis`
+`<internal-doc>` §3.1）。存储层镜像 `resolveEffectiveApis`
 （`lib/pool.mjs:97-100`）；面板「主对话默认继承全局普通池」＝useSystem 时主对话列镜像全局普通池条目（`lib/client.js:30`）。
 
 ## 6. disabledWindows 禁用段语义
@@ -79,7 +79,7 @@ commit `3456c02`）：不可用项不参与尝试但留在队列里可观测；�
 
 死链根因＝钩子把 `IMAGE_OFFLOAD_REQUIRED` 当普通失败吞进大循环无限换 API，宿主 dsh-compaction-image-offload 的
 request-error handler 永不触发、图永不标 offloaded，每次重发从原始 payload 带图永远超预算
-（`.worktrees/verify-head/reports/image_offload_residue_rootcause.md` §结论 3）。修复（commit `c98bf0b`）：
+（`.worktrees/<testkit>/<内部档案>` §结论 3）。修复（commit `c98bf0b`）：
 `handleDisallowed` 轮内命中 image 类错误且未被用户打断时，直接 `errorFinishStream(r.err, signal)` 放回宿主——
 agent-loop 走 request-error → image-offload 剔图打标 → retry → 图已脱标收敛；failure 必须透传原始 r.err
 （`offloadImages` 字段不能丢，宿主 :142 判 void 则不剔图）（`hook-core.mjs:2052-2061`）。
@@ -87,9 +87,9 @@ agent-loop 走 request-error → image-offload 剔图打标 → retry → 图已
 ## 9. requestApiOverride 与 getter 口径
 
 `reqCtx.requestApi` 不是冻结常量，而是 `defineRequestApiGetter` 挂的惰性访问器（`hook-core.mjs:2193-2203`）：
-- get 口径：lead＝`sessionModelCurrentOf()`（实时选择恒优先，R1）→ `requestApiOverride`（等待段采纳值，W3 残余形态
-  兜底）→ 本请求 payload；非 lead＝`requestApiOverride ?? payload`。
-- set 口径＝只记 `this.requestApiOverride`（W1/W3 采纳通道，`hook-core.mjs:2202`）；`resolveMainApiForQueue` 对 lead
+- get 口径：维护者＝`sessionModelCurrentOf()`（实时选择恒优先，R1）→ `requestApiOverride`（等待段采纳值，W3 残余形态
+  兜底）→ 本请求 payload；非 维护者＝`requestApiOverride ?? payload`。
+- set 口径＝只记 `this.requestApiOverride`（W1/W3 采纳通道，`hook-core.mjs:2202`）；`resolveMainApiForQueue` 对 维护者
   且有采纳值时首跳取采纳值（:1173-1176）。
 - R4 约束：payload 基线每次现取 `pickApi(reqCtx?.payload)`、不经 getter（否则与 model.current() 比对恒等、R1 覆盖
   永不发生）——这正是 W1② 死代码教训的机制根源（docs/INCIDENTS.md 第 5 行）。
@@ -100,7 +100,7 @@ agent-loop 走 request-error → image-offload 剔图打标 → retry → 图已
   标记行 `[api-master:identity <key>]` 由 `appendIdentityMark` 追加在发送拷贝 messages[0] 末尾、经
   `identityKeyFromPayload`（:170）读回。
 - 任务类型：`taskKindOf`（:241-247）——请求带 image 块 → multimodal（身份优先、带图改走多模态）；否则
-  `presetTaskMap[identityKey]`；未命中 → normal。队列维护每次现读映射表与全局池（用户裁决 2026-12-01
+  `presetTaskMap[identityKey]`；未命中 → normal。队列维护每次现读映射表与全局池（设计决定（2026-12-01）
   「每次队列维护时重新读取生成」，:24）。
 
 ## 11. 杀开关
@@ -112,7 +112,7 @@ agent-loop 走 request-error → image-offload 剔图打标 → retry → 图已
 `hooksKillswitch.isDisabled('api-master')`（旧键 'llm-pre-send' 兼容，`plugin-shell.mjs:280-293`）。
 命中时端点全方法 403、钩子直通原生流，不读不写任何存储。
 
-## 12. 模型目录以 yml 为真相源（用户裁决 2026-12-03「池读 yml」）
+## 12. 模型目录以 yml 为真相源（设计决定（2026-12-03）「池读 yml」）
 
 - **背景**：`providers.list` 早期以宿主 `llm.listModels`（pi-ai 适配器）为模型目录源。pi-ai 装目录自带显式
   `models` 时本应完全替换（`resolveRouteModels`：`configured.length>0 ? configured : defaults`），但运行时实测
@@ -124,7 +124,7 @@ agent-loop 走 request-error → image-offload 剔图打标 → retry → 图已
 - **边界**：source B（subagent-model-selection-settings allowedModels）对目录来自 yml 的 provider 跳过合并，
   不复活 yml 已删的模型（D20，4082 实爆第二层根因）；目录来自宿主的照并（保留「宿主 UI 加的模型进池」D15）。
 
-## 13. 池清洗对账（用户裁决 2026-12-03「不要在记录过程，要看状态」）
+## 13. 池清洗对账（设计决定（2026-12-03）「不要在记录过程，要看状态」）
 
 - `prunePoolAgainstCatalog`（`lib/index.js`）在**每次** `providers.list` 对账时清洗磁盘池：三池里宿主目录
   （yml 真相源）已知且不含该 model 的条目剔除并回写，有变更才写。

@@ -18,7 +18,7 @@
 | 10 | `tests/adapter/memory-guard.test.mjs` | dsh-memory-guard 包 |
 
 **计数基线演进（全绿口径）**：`305`（`d0618c0`，2026-12-02 15:2x 闸零档 GATE0_APIMASTER_D0618C0.md）→ `313`
-（`efb6952`，VERIFY_SESSIONPOOL_API.md B13，日志 verify-sessionpool/npm-test-b13.log）→ `321`（HEAD `a198721` 及其后）→
+（`efb6952`，<内部档案>.md B13，日志 verify-sessionpool/npm-test-b13.log）→ `321`（HEAD `a198721` 及其后）→
 **当前基线 `351`**（HEAD `4ae0c67`；从 `321` 起 +30 全部来自 2026-12-03：手选 UDG 组 + 池自动跟随/源 B + 未登记废除 +
 模型库跟随 + yml 源 + 死条目清洗 + 内置目录回归，均随 4c083c8~4ae0c67）。只增不减：新增行为必须带新用例，
 改口径先改测试。以本仓 `npm test` 实跑复核为准。
@@ -40,26 +40,26 @@ summary 行 `pass 0 fail` 为准，不因进程不退出判败。该外观须按
 ## 4. plugtest 行为级全链（实装前置闸零）
 
 一切插件（新增/升级/配置变更）先在专用测试 profile 完成全链验证，全过才准入 web profile 实装四闸
-（rev-073；裁决原文 docs/DECISIONS.md D11）：
+（<修订号>；裁决原文 docs/DECISIONS.md D11）：
 
-1. **隔离环境**：plugtest profile 用隔离 home（如 `home-3081`）＋**独立端口**（3081；生产 3080 不进测试），
+1. **隔离环境**：plugtest profile 用隔离 home（如 `<testkit-home>`）＋**独立端口**（3081；生产 3080 不进测试），
    测试环境不设在役端口、不写在役状态。
 2. **全链项**：启动无激活错误（日志无 `failed to import`/`did not activate`）→ 插件加载（`__DSH_BOOT__.entries`
    取到 `@local/api-master` 并核对下发 client 特征串/SHA256＝被测 commit）→ 界面注册（槽位渲染）→ 端点应答
    （`POST /api/api-master/api` 信封 `{method, params}`）→ 一次冒烟（最小无害请求）。
-3. **证据档四要素**（rev-075）：命令（可复跑）、输出（会话/进程级摘录）、台账行（plugtest 专属 evidence 路径与
+3. **证据档四要素**（<修订号>）：命令（可复跑）、输出（会话/进程级摘录）、台账行（plugtest 专属 evidence 路径与
    行号）、判读（PASS 判据对照）。「插件加载」验收＝**以新进程加载新副本后的行为级冒烟**，直调函数不算全链。
-4. **行为级口径**（rev-100）：未过 e2e 的产物只能标「未验证」，不得报「完成/可用」；等价路径（单测绿、静态检查、
+4. **行为级口径**（<修订号>）：未过 e2e 的产物只能标「未验证」，不得报「完成/可用」；等价路径（单测绿、静态检查、
    日志零命中）不构成 e2e 通过。
 
 ## 5b. 无人值守恢复（comm-ledger）——单测 AC1-AC25 + testkit 真 kill + recover-log
 
 单测：`node tests/adapter/active-comm.test.mjs`（AC1–AC25）+ `plugin-shell.test.mjs`（工具 listener、makeParentOf）。每条核心分支有反证（禁分支→对应 AC 红）。全量基线 379。
 
-testkit 真 kill E2E（脚本在 `reports/PROD_DEV_SEPARATION_20261130/`，均单 pwsh 调用内起→造在飞→kill -9→重启→核）：
+testkit 真 kill E2E（脚本在 `<internal-doc>/`，均单 pwsh 调用内起→造在飞→kill -9→重启→核）：
 `r2-kill-test.ps1`（LLM 流）、`toolrecover-test.ps1`（工具阶段）、`permanent-test.ps1`（无人值守 f1→kill→f2/f3 自动写）、`cke2e.ps1`（子代理 checkpoint，三轮 kill 点第 3/3/1 步后）、`goale2e.ps1`（目标续轮）、`multie2e.ps1`（多会话同时中断）。
 判据锚：端点 `activeComms.interrupted` 的 status/via/isSubagent/recoveredViaParent/goalResume；会话事件里的恢复文案；产物 mtime（已完成步骤不重写）；`recover-log.jsonl`（a456215 起，每次扫描一行）。
-证据档：`VERIFY_COMM_LEDGER_20261205.md`、`VERIFY_TOOL_RECOVERY_20261206.md`、`VERIFY_SUBAGENT_CHECKPOINT_20261206.md`、`DEPLOY_c207045_20261206.md`。
+证据档：`<内部档案>.md`、`<内部档案>.md`、`<内部档案>.md`、`DEPLOY_c207045_20261206.md`。
 
 ## 5c. hook-core 整套件挂尾（node:test runner 行为，既有）
 
@@ -90,11 +90,11 @@ ode tests/adapter/hook-core.test.mjs > out.txt\（输出会停在清理测试附
 
 ## 7. 报告模板（指向既有先例）
 
-报告落 `reports/`，模板与先例（均在 `.worktrees/verify-head/reports/`）：
-- `VERIFY_SESSIONPOOL_API.md`——功能验证标准形：§0 版本基线核验（先证「测的是新代码」）→ §1 测试总表
+报告落 `<internal-doc>`，模板与先例（均在 `<internal-doc>/`）：
+- `<内部档案>.md`——功能验证标准形：§0 版本基线核验（先证「测的是新代码」）→ §1 测试总表
   （项/结论/判据事实/证据锚）→ §2 函数级证据形态说明。
-- `VERIFY_INHERIT.md`——先报缺项（对方尚不能直接用的东西）表＋判别性用例设计。
-- `VERIFY_FIXES.md` / `VERIFY_FIXES_R2.md`——修复复测：失败场景完整复现＋五场景对照＋特征串 PRESENT/ABSENT 核验。
+- `<内部档案>.md`——先报缺项（对方尚不能直接用的东西）表＋判别性用例设计。
+- `<内部档案>.md` / `<内部档案>.md`——修复复测：失败场景完整复现＋五场景对照＋特征串 PRESENT/ABSENT 核验。
 - 根因报告（只读排查）：`HANDPICK_SWITCH_NOWAKE_ROOTCAUSE.md`（版本基线先行＋静态链路逐项判定＋宿主侧判定）。
 - 行为级交互方法基准：headless Edge + CDP（`Input.dispatchMouseEvent/dispatchKeyEvent` 真实输入、
   `Runtime.evaluate` 读 DOM、`Page.javascriptDialogOpening` 同步应答原生 confirm）。

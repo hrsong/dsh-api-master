@@ -2,7 +2,9 @@
 // 用法：node multi5-drive.mjs <token> create
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
-const tok = process.argv[2], phase = process.argv[3], sidIn = process.argv[4], PORT = 3082, RP = 'C:/Users/Lenovo/Desktop/dsh_rule/reports/PROD_DEV_SEPARATION_20261130';
+import os from 'node:os';
+// RP（会话 cwd / 标记文件目录）可由环境变量 E2E_RP 配置，缺省落到用户目录下的 testkit 占位
+const tok = process.argv[2], phase = process.argv[3], sidIn = process.argv[4], PORT = 3082, RP = process.env.E2E_RP || `${os.homedir()}/testkit/reports/e2e-run`;
 function rpc(method, args, timeoutMs = 180000) {
   return new Promise((resolve) => {
     const data = JSON.stringify({ type: 'client-request', rpcId: randomUUID(), method, payload: { args } });

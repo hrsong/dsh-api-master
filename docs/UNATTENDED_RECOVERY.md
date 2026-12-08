@@ -13,15 +13,15 @@
 | L3 | 子代理（origin=subagent）| followup 父 + 附 checkpoint 清单，父从中断点续跑 | 4496083/3abed5b/c207045 |
 | L4 | 目标（goal，自动续轮授权）| `goals.resume(agent, ref)` 重新武装 | a456215 |
 
-**不动宿主**（用户裁决 2026-12-06「尽量不改宿主」）。全部在 api-master 钩子层与宿主开放服务面实现。
+**不动宿主**（设计决定（2026-12-06）「尽量不改宿主」）。全部在 api-master 钩子层与宿主开放服务面实现。
 
 ## 2. 台账形态
 
 - 目录：`<activeLedgerPath>/active-llm/<pid>-<seq>-<8hex>.json`，一通信一文件。生产路径 `~/.dsh/data/plugins/api-master/api-master-pools-active-llm/`。
 - 原子落盘：tmp + rename。合法退出（流消费完 / tool/result）→ unlink。崩溃（kill -9）→ 文件残留 = 恢复对象。
-- 记录字段：`id, pid, phase, at, sessionId, parentSession（子代理→父；主会话 null）, identity, api{provider,model}, purpose, kind('llm'|'tool'), tool{callId,name}, payload`（用户裁决：完整 payload）。
+- 记录字段：`id, pid, phase, at, sessionId, parentSession（子代理→父；主会话 null）, identity, api{provider,model}, purpose, kind('llm'|'tool'), tool{callId,name}, payload`（设计决定：完整 payload）。
 - 内存索引 `activeComms`：Map 只存索引不存 payload，上限 `ACTIVE_COMMS_MAX=200`（超限 WARN 拒登记，防泄漏）。
-- **不归档**（用户裁决 2026-12-05「不归档，恢复完即删」）：残留处理完即 unlink。
+- **不归档**（设计决定（2026-12-05）「不归档，恢复完即删」）：残留处理完即 unlink。
 - 观测：`<activeLedgerPath>/recover-log.jsonl` 每次扫描追加一行（pid/scanned/各 status 计数/每条 reason/via/goalResume）。
 
 ## 3. 恢复流程 `recoverInterruptedComms(deps)`
@@ -51,10 +51,10 @@ sessionId 与已恢复的同会话 → merged，不重复注入
 原调用栈已死、接收方不存在；重放 = 绕过宿主 ToolCallRecovery。恢复动作是「让会话自己继续」：宿主在会话重开时把「有 tool-call 无 tool/result」的调用合成 error result（`TOOL_OUTCOME_UNKNOWN`，dsh-session `repair.js:13-18`），不重执行。工具重复执行的真正防线在宿主。
 
 ### 3.2 恢复文案（无人值守永动，4f944a3）
-用户裁决：「可以知道自己被麻醉过，但是必须能自然醒来恢复全部机能」。原文案「先向用户汇报并等待确认」在无人场景 = 死锁，改为「自行核实 → 直接继续 → 不要停下来等待用户确认 → 不要重复已生效操作」。`RECOVERY_HARD_CONSTRAINT_PHRASES = ['自行核实','不要停下来等待用户确认','不要重复执行']` 为测试锚。工具分支附 `argsSummary`（200 字单行脱敏）。
+设计决定：「可以知道自己被麻醉过，但是必须能自然醒来恢复全部机能」。原文案「先向用户汇报并等待确认」在无人场景 = 死锁，改为「自行核实 → 直接继续 → 不要停下来等待用户确认 → 不要重复已生效操作」。`RECOVERY_HARD_CONSTRAINT_PHRASES = ['自行核实','不要停下来等待用户确认','不要重复执行']` 为测试锚。工具分支附 `argsSummary`（200 字单行脱敏）。
 
 ### 3.3 子代理 checkpoint（4496083）
-- **为什么不能恢复子代理 Agent 进程**（可研 FEASIBILITY_SUBAGENT_RESUME）：`sessionController.resolveAgent(子代理sid)` 对 `origin=subagent` 返回 `{}`/`session/agent-busy`（`hasApiSessionSubagentOwner`）；`getService('agents').resume(sid)` 返回 `{}`——子代理 Agent 是进程内对象，重启后不可重建。
+- **为什么不能恢复子代理 Agent 进程**（可研 <内部档案>）：`sessionController.resolveAgent(子代理sid)` 对 `origin=subagent` 返回 `{}`/`session/agent-busy`（`hasApiSessionSubagentOwner`）；`getService('agents').resume(sid)` 返回 `{}`——子代理 Agent 是进程内对象，重启后不可重建。
 - **为什么能续跑**：子代理每次 `llm/stream` 的 `payload.messages` 含完整工具调用时序（3082 实证）= 细粒度 checkpoint。
 - **登记记父**：`makeParentOf(ctx)`（plugin-shell）经 `ctx.get('agents').get(sid).session.header.parentSession` 取父 sid，hook-core 调 `beginComm` 时传 `parentSession`。
 - **解析**：`checkpointSummary(rec)`——tool-call 建条目，`role=tool` 按 `source.callId` 标完成（不论 content 空否，c207045 修）。
@@ -62,7 +62,7 @@ sessionId 与已恢复的同会话 → merged，不重复注入
 - 父 LLM 据此判断「前 N 步已完成」自行接管或重派，从中断点续跑。
 
 ### 3.4 目标续轮（a456215）
-宿主 `dsh-goal/lib/index.js:600-602`：`agent/created` 时强制 `setActivation(disarmed)`——续轮授权不跨进程（`:623` human-authorized resume）。恢复会话后若目标 `phase=active` 则调服务层 `goals.resume(agent, {id, revision})`（服务层无「人 turn」门；该门在 `dsh-tool-goal` 工具层）。只动 active：complete/paused/blocked 不动，already-armed 跳过，exhausted 不动。用户裁决 2026-12-07「自动 resume active 目标」。
+宿主 `dsh-goal/lib/index.js:600-602`：`agent/created` 时强制 `setActivation(disarmed)`——续轮授权不跨进程（`:623` human-authorized resume）。恢复会话后若目标 `phase=active` 则调服务层 `goals.resume(agent, {id, revision})`（服务层无「人 turn」门；该门在 `dsh-tool-goal` 工具层）。只动 active：complete/paused/blocked 不动，already-armed 跳过，exhausted 不动。设计决定（2026-12-07）「自动 resume active 目标」。
 
 ## 4. 关键宿主签名（零静态宿主依赖，运行时解析）
 
@@ -94,7 +94,7 @@ AC21 工具台账登记/退出；AC22 工具残留恢复；AC24 子代理 checkp
 plugin-shell：工具 listener 行为、`makeParentOf`（子代理→父、主会话/未知/缺席/抛错→null）。
 每条核心分支均有反证（禁分支 → 对应 AC 红）。
 
-### 6.2 testkit 3082 E2E（真 kill -9 + 真重启，脚本在 `reports/PROD_DEV_SEPARATION_20261130/`）
+### 6.2 testkit 3082 E2E（真 kill -9 + 真重启，脚本在 `<internal-doc>/`）
 | 脚本 | 验证 | 结果 |
 |---|---|---|
 | `r2-kill-test.ps1` / `noarch-btest.ps1` | LLM 流中断 → 恢复 → 续跑 | PASS |
@@ -107,10 +107,10 @@ plugin-shell：工具 listener 行为、`makeParentOf`（子代理→父、主�
 | `ledger-watch.mjs` + `ledger-analyze.mjs` | 生产 23 分钟：seq 131→290、在飞峰值 4、tmp=0、archive=false | 无泄漏无死账 |
 
 ### 6.3 生产实证
-主会话恢复 4+ 次真实发生（含 lead 自己被恢复多次）；`c207045` 部署时生产 5 会话同时恢复；`a456215` 重启 recover-log：`scanned=5 recovered=5`，`goalResume` 五种形态全对（resumed / complete 不动 / already-armed 跳过）。
+主会话恢复 4+ 次真实发生（含 维护者 自己被恢复多次）；`c207045` 部署时生产 5 会话同时恢复；`a456215` 重启 recover-log：`scanned=5 recovered=5`，`goalResume` 五种形态全对（resumed / complete 不动 / already-armed 跳过）。
 
 ## 7. 已知边界（如实）
-- 宿主 UI「已停止」瞬时显示消不掉（宿主控件），恢复在 5s 后自动续。
+- 宿主 UI「已停止」瞬时显示消不掉（宿维护者件），恢复在 5s 后自动续。
 - 子代理续跑由父 LLM 决定「自行接管」或「重派」（E2E 三轮都选接管）；超 120 步中间省略。
 - 父不可达（父会话不可 resume）→ 子代理残留 unrecoverable，reason 含父 sid。
 - 重启前**没有在飞**的会话无恢复对象（正常闲置）。

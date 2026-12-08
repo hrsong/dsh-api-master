@@ -6,17 +6,17 @@ DSH 宿主侧插件：面板管理「全局三类任务池 ＋ API 总开关 ＋
 ## 1. 功能总览
 
 **模型池设置弹层（侧栏底部入口，`sidebar.footer.action` 槽，root 作用域）六选项卡**
-（`lib/client.js:137-144`；三池页固定位置＋按 provider 分块为用户裁决 2026-12-02 20:03，commit `a198721`）：
+（`lib/client.js:137-144`；三池页固定位置＋按 provider 分块为设计决定，commit `a198721`）：
 
 | 选项卡 | 内容 |
 | --- | --- |
 | 逻辑型 / 普通 / 多模态 | 三类任务池页（固定位置）：全量 provider×model 打勾＋拖动排序（勾选＝入池，取消＝占位不参与队列、顺序保留）；已勾选项按池顺序排上方、整行 draggable |
-| agent 类型映射 | 独立选项卡（用户裁决 2026-12-02，commit `9367eb8`）：preset 名 → 逻辑型/普通/多模态 三选一映射表＋候选下拉（宿主 agentPreset） |
+| agent 类型映射 | 独立选项卡（设计决定（2026-12-02），commit `9367eb8`）：preset 名 → 逻辑型/普通/多模态 三选一映射表＋候选下拉（宿主 agentPreset） |
 | API 总开关 | provider 分块两层（commit `b4cd113`）：provider 块头折叠/勾选/计数/时间条＋API 行继承/独立/勾选/时间条；provider 勾选＝总闸，独立只能 override 时段不能 override 总闸；时间条多禁用段（disabledWindows）、起止可手输 HH:MM |
 | 生效预览 | 含会话池选择：选对话＋选席位，显示「池内可用 → 过会话池后可用」两态（commit `3bf2ab1`） |
 
 **本对话 API 权限面板（输入区「API 池」按钮，`conversation.input.right`＋`conversation.input.overlay` 槽）**：
-对话池 API 粒度（用户裁决 2026-12-02「粒度必须是 api」，commit `efb6952`）——行＝全量 provider×model、按 provider
+对话池 API 粒度（设计决定（2026-12-02）「粒度必须是 api」，commit `efb6952`）——行＝全量 provider×model、按 provider
 分组、勾选值写 `provider::model` 键；旧裸 provider 行＝组头级勾选，向后兼容、保存后转换为逐 API 勾选；
 继承链与三席位（主对话｜团队席｜任务席）勾选语义见 §2。
 
@@ -25,10 +25,10 @@ DSH 宿主侧插件：面板管理「全局三类任务池 ＋ API 总开关 ＋
 - **最终可用 ＝ 任务池顺序 ∩ 会话池 ∩ 总开关（apiSwitches.enabled ＋ 不在禁用段）**，按任务池顺序出队
   （`lib/model-pool.mjs:23`；服务端判定 `lib/adapter/api-pool.mjs` `taskPoolCandidates`/`switchVerdictOf`，
   客户端预览同口径镜像）。
-- **会话池继承链（用户裁决 2026-12-02，commit `e54af4d`/`a775a68`）**：全局普通池 → 主对话 → 团队席 → 任务席。
+- **会话池继承链（设计决定（2026-12-02），commit `e54af4d`/`a775a68`）**：全局普通池 → 主对话 → 团队席 → 任务席。
   `useSystem=true` → 不限制（等价继承全局普通池）；团队席未单独配置 → 取主对话列；任务席未单独配置 →
   取团队席有效列（`lib/adapter/api-pool.mjs:71-82` `sessionAllowSetOf`；路由级落点 `a775a68`）。
-- **手选两层规则（用户裁决 2026-12-02「手选模型可以 override 手动取消勾选，但不能 override 禁用时段」）**：
+- **手选两层规则（设计决定（2026-12-02）「手选模型可以 override 手动取消勾选，但不能 override 禁用时段」）**：
   手选（leader-slot / request-payload 来源）跳过池过滤并 override `disabled`/`unmanaged`；落禁用段
   （outside-window/invalid-window）→ 队列全量首位但 `available=false`，可用项自动顺位下一个
   （`lib/adapter/api-pool.mjs:294-312` `manualPickAvailability`；落队接线 commit `8f9fd11`）。
@@ -46,11 +46,11 @@ DSH 宿主侧插件：面板管理「全局三类任务池 ＋ API 总开关 ＋
 | `lib/client.js` | 浏览器端面板：六选项卡弹层＋对话池面板＋槽位注册；判定与匹配函数与服务端同口径镜像（面板不能 import 服务端模块） |
 | `lib/pool.mjs` | 会话池存储层：schema 校验 `validatePool`（:51）、继承 `resolveEffectiveApis`（:97）、单文件分槽＋临时文件 rename 原子写＋内存 map；`pool.set/clear` 写成功即 `bumpConfig('sessionPool')`（:263/:280） |
 | `lib/model-pool.mjs` | 全局模型池存储层：apiSwitches（两层 apis）＋三任务池＋presetTaskMap；时段校验 `validateTimeSegment`/`validateTimeWindow`、判定 `isWithinWindow`（:97）/`switchTimeVerdict`、候选 `computeCandidates`（:510）；写入即 `bumpConfig`（:721/:833） |
-| `lib/config-signal.mjs` | 配置变更信号：`bumpConfig`（:25）版本号＋等待者集合，并记最近一次 bump 时刻/来源（`configBumpedAt`/`configBumpSource`，2026-12-03）；`sleepConfigSignal`（:40）可被打断的睡眠（用户裁决 2026-12-02「任一依赖变化必须触发 continue」） |
+| `lib/config-signal.mjs` | 配置变更信号：`bumpConfig`（:25）版本号＋等待者集合，并记最近一次 bump 时刻/来源（`configBumpedAt`/`configBumpSource`，2026-12-03）；`sleepConfigSignal`（:40）可被打断的睡眠（设计决定（2026-12-02）「任一依赖变化必须触发 continue」） |
 | `lib/adapter/plugin-shell.mjs` | 钩子适配层：桥接宿主 `llm/stream` waterfall 到核心 `intercept`（`makeNextAdapter` :71）、订阅 `session/event` `model/selection` 镜像 leader 手选（`attachSignalSubscription` :316）、钩子总闸查询 `isHookDisabled`（:281）、注入 poolReader |
 | `lib/adapter/hook-core.mjs` | 钩子核心（v3→v4.2x 演进史见文件头注）：身份解析 `resolveIdentity`（:914）、mainAPI 两级解析 `resolveMainApiForQueue`（:1168）、队列维护 `maintainQueue`（:1396）、无限重试大循环 `handleDisallowed`（:1975）、入口 `intercept`（:2206） |
 | `lib/adapter/api-pool.mjs` | 池消费面（纯函数）：判定链 `switchVerdictOf`（:273）/`apiSwitchVerdictOf`（:345）/`manualPickAvailability`（:307）/`sessionAllowSetOf`（:76）/`sessionPoolAllows`（:115）/`poolAllowsCandidate`（:122）；任务类型 `taskKindOf`（:241）；候选规划 `planCandidates`（:399 起） |
-| `lib/adapter/active-comm.mjs` | **活跃 LLM 通信台账＋重启后恢复**（用户 2026-12-04）：`beginComm`/`endComm`（进入钩子登记、合法退出删行；目录形态 `<activeLedgerPath>/active-llm/<id>.json`，payload 完整存）、内存表 `activeComms`（只存索引、上限 200）、`recoverInterruptedComms`（启动扫残留 → `sessionController.resolveAgent` → `followup`/`steer` 让会话自己继续，不重放 payload）、`installExitHooks`（正常关停标 `interrupted-by-shutdown` 删行，只有 kill -9／崩溃才留残留）；见 §6.5 |
+| `lib/adapter/active-comm.mjs` | **活跃 LLM 通信台账＋重启后恢复**（设计决定 2026-12-04）：`beginComm`/`endComm`（进入钩子登记、合法退出删行；目录形态 `<activeLedgerPath>/active-llm/<id>.json`，payload 完整存）、内存表 `activeComms`（只存索引、上限 200）、`recoverInterruptedComms`（启动扫残留 → `sessionController.resolveAgent` → `followup`/`steer` 让会话自己继续，不重放 payload）、`installExitHooks`（正常关停标 `interrupted-by-shutdown` 删行，只有 kill -9／崩溃才留残留）；见 §6.5 |
 
 ## 4. HTTP API（`POST /api/api-master/api`）
 
@@ -107,9 +107,9 @@ WARN 提示手动迁移（`hook-core.mjs:430-437`，迁移记录见 docs/DEPLOYM
 - 钩子总闸（第二道）：外部插件 `@local/dsh-hooks-killswitch` 服务 `hooksKillswitch.isDisabled('api-master')`，
   旧键 `'llm-pre-send'` 兼容（`lib/adapter/plugin-shell.mjs:24-26,280-293`）。
 
-### 6.5 活跃 LLM 通信台账＋重启后恢复（用户 2026-12-04；`lib/adapter/active-comm.mjs`）
+### 6.5 活跃 LLM 通信台账＋重启后恢复（设计决定 2026-12-04；`lib/adapter/active-comm.mjs`）
 
-用户原话：「增加一个活跃llm通信台账，进入钩子注册，通过合法途径离开钩子则退出，目的是检测因意外强行中断的llm通信，
+设计决定：「增加一个活跃llm通信台账，进入钩子注册，通过合法途径离开钩子则退出，目的是检测因意外强行中断的llm通信，
 如重启，要存储完备的llm通信信息，重启中断的钩子在重启后应恢复」。恢复语义用户定：「应重发，注意，要避免工具重复执行问题」
 「宿主不会主动重发。一个真正的ai需要脱离身体硬件自治运行，你要自己掌控自己」。存储粒度用户定：**完整 payload**。
 
@@ -139,13 +139,13 @@ WARN 提示手动迁移（`hook-core.mjs:430-437`，迁移记录见 docs/DEPLOYM
   ＝一律标 `risk:'tool-call-possibly-lost'`（`activeComms.interrupted` 每条带此字段），恢复文案为硬约束（上段原文，
   首句禁止直接调工具）。这是「强提示＋用户确认」，不是「机制保证」；行为级验证须在 3082 以 kill -9＋幂等标记文件实测
   （审查报告 §4 R3/R4）。
-- **结局不归档、处理完即删**（用户裁决 2026-12-05「不归档，恢复完即删」）：残留处理完 `unlink`，磁盘不留任何对话副本；
+- **结局不归档、处理完即删**（设计决定（2026-12-05）「不归档，恢复完即删」）：残留处理完 `unlink`，磁盘不留任何对话副本；
   结局只记入内存行（`activeComms.interrupted` 端点读，进程重启即丢）：`recovered`（已让会话继续，`via` 标明 followup/steer）／
   `retry`（瞬时错误 `resolve-timeout`／`writer-held`，文件保留下次启动再试，超 3 次终态）／
   `unrecoverable`（会话已删 `session/not-found`、无 sessionId、sessionController 不可得——带 `reason`）／
   `stale`（mtime 超 24h 且 pid≠当前，不尝试恢复）／`auxiliary`（compaction/session-title 等辅助请求，不恢复）／
   `merged`（同会话多条残留并入首条）／`skipped`（pid 仍存活＝另一实例在飞，原地保留不处理）。
-- **正常关停也恢复**（`296af60`，用户裁决「重启中断的钩子在重启后应恢复」）：`installExitHooks` 在 `process.on('exit')`／
+- **正常关停也恢复**（`296af60`，设计决定「重启中断的钩子在重启后应恢复」）：`installExitHooks` 在 `process.on('exit')`／
   SIGINT／SIGTERM 把活跃表标 `interrupted-by-shutdown` 并**保留文件**（写入 `shutdown`/`shutdownAt`），重启后与 kill -9 残留
   走同一条恢复路径。Windows `Stop-Process` 走 TerminateProcess 不触发这三个钩子，文件自然残留。
 - **payload 永不丢记录**（审查 A4）：`safeStringify` 带 replacer——BigInt→`"<bigint:N>"`、函数→`"<fn>"`、循环引用→
@@ -153,7 +153,7 @@ WARN 提示手动迁移（`hook-core.mjs:430-437`，迁移记录见 docs/DEPLOYM
   任何情况都落盘（此前循环引用／BigInt 会让 `beginComm` 返 null 整条丢）。
 - **防泄露**：内存表 `activeComms` 只存索引（不存 payload）、退出必删；上限 `ACTIVE_COMMS_MAX`=200，超限 WARN 并拒登记
   （payload 不落盘）。`beginComm`/`endComm`/恢复全程 try/catch，写盘失败不影响请求。
-- **宿主签名依据**（lead 在 3082 实测时对照）：`resolveAgent` `dsh-api-session-controller/lib/index.js:3979-3981` →
+- **宿主签名依据**（维护者 在 3082 实测时对照）：`resolveAgent` `dsh-api-session-controller/lib/index.js:3979-3981` →
   `:175-211` 返回 Agent 或 `{error}`；`followup`/`steer` `dsh-agent/lib/types/runtime-types.d.ts:220/:228`
   （`status: 'idle'|'running'` :174）；`UserMessage` 字段 `dsh-llm/lib/types/message.d.ts:124-146`，宿主 `createUserMessage`
   `dsh-llm/lib/index.js:60-65`（`id: brandString(randomUUID())`，`brandString` 运行时恒等 `dsh-brand/lib/index.js:20-22`）。
@@ -189,10 +189,10 @@ plugtest 行为级全链（隔离 home＋独立端口＋四要素证据档）与
 | [docs/DEPLOYMENT.md](<docs/DEPLOYMENT.md>) | 部署运维：冻结副本、D05 入口、杀开关、回滚、迁移、生产实例备忘 |
 | [docs/TESTING.md](<docs/TESTING.md>) | 测试指南：十套件基线、test:core 已知外观、test:isolated、plugtest 流程、报告模板 |
 | [docs/INCIDENTS.md](<docs/INCIDENTS.md>) | 事故与排查索引：现象/根因/修复 commit/详细报告路径 |
-| [docs/RESTART_BAN.md](<docs/RESTART_BAN.md>) | **重启禁令**（用户裁决 2026-12-04）：lead 永久不得重启任何宿主、不得派子代理重启、「批准一次」≠「批准一类」；含四次事故链 |
+| [docs/RESTART_BAN.md](<docs/RESTART_BAN.md>) | **重启禁令**（设计决定（2026-12-04））：维护者 永久不得重启任何宿主、不得派子代理重启、「批准一次」≠「批准一类」；含四次事故链 |
 
-**pre-send 并入（用户裁决 2026-11-30 A 方案；并入完成于本分支基点 `613d7d8` 之前，`lib/index.js:5-6` 头注）**：
+**pre-send 并入（设计决定（2026-11-30） A 方案；并入完成于本分支基点 `613d7d8` 之前，`lib/index.js:5-6` 头注）**：
 dsh-llm-pre-send 整体并入本插件，
 `inject=[]` 不阻塞宿主启动序（`lib/index.js:22-26`）；钩子在 apply 内挂 `llm/stream`＋`session/event`，
 dispose 即卸载（`lib/index.js:645-655`）；跨仓文件契约废除（池数据进程内直读，`lib/adapter/api-pool.mjs:1-9`）。
-改名迁移 26 类对照见 `lib/adapter/hook-core.mjs:372-380` 与 reports/PRE_SEND_MERGE_PLAN.md。
+改名迁移 26 类对照见 `lib/adapter/hook-core.mjs:372-380` 与 <内部档案>。

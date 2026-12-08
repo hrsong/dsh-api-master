@@ -98,7 +98,7 @@ const modelPoolOf = (over = {}) => ({
 });
 
 test('P1 角色映射 poolColumnOf: lead→main 列（2026-11-30 修订：作兜底候选集源）、teammate→team、subagent→task、未知身份→main 回落', () => {
-  assert.equal(api.poolColumnOf('lead'), 'main', '2026-11-30 用户原话「主对话手动选择的模型优先，不可用时使用为主对话设置的api池」——lead 回 main 列，作手选失败后的兜底候选集（不再豁免）；手选 provider 本身不过池由 hook-core leader 分支保证');
+  assert.equal(api.poolColumnOf('lead'), 'main', '2026-11-30 设计决定「主对话手动选择的模型优先，不可用时使用为主对话设置的api池」——lead 回 main 列，作手选失败后的兜底候选集（不再豁免）；手选 provider 本身不过池由 hook-core leader 分支保证');
   assert.equal(api.poolColumnOf('teammate'), 'team');
   assert.equal(api.poolColumnOf('subagent'), 'task');
   for (const k of ['unknown', 'cron', 'auto-review', undefined, 'whatever']) {
@@ -144,7 +144,7 @@ test('P7 列全不勾 → 空 Set（限制语义：自动候选全剔除，设�
     { name: 'beta', main: '', team: '', task: '' },
   ] }) });
   const set = api.resolvePoolAllowSet('s1', 'subagent');
-  assert.ok(set instanceof Set && set.size === 0, '空 Set≠null：全不勾＝明确配置全关（可依用户批语反转）');
+  assert.ok(set instanceof Set && set.size === 0, '空 Set≠null：全不勾＝明确配置全关（可依设计决定反转）');
 });
 
 test('P8 坏档/reader 缺席 → null（fail-open，不抛错）——合并后口径：store 槽位非法时 load 期即被丢弃，钩子读到 null', async () => {
@@ -179,13 +179,13 @@ test('P9 poolAllowsCandidate: null 集恒放行；leader-slot/request-payload �
   assert.equal(api.isPoolAutoSource('allowlist'), true);
 });
 
-// —— 会话池粒度改 API（用户裁决 2026-12-02「可以基于 provider 分类，但是粒度必须是 api」） ——
+// —— 会话池粒度改 API（设计决定（2026-12-02）「可以基于 provider 分类，但是粒度必须是 api」） ——
 
 test('P9c sessionPoolAllows/会话池 API 粒度：精确 API 键命中；同 provider 不同 model 不命中；旧裸 provider 值命中全部 model；null 恒放行', () => {
   const set = new Set(['p1::m1', 'p-legacy']); // 新键一行 ＋ 旧 provider 级一行（normalize 原样保留）
   assert.equal(api.sessionPoolAllows(null, 'p1', 'm1'), true, 'null＝不限制');
   assert.equal(api.sessionPoolAllows(set, 'p1', 'm1'), true, 'provider::model 精确命中');
-  assert.equal(api.sessionPoolAllows(set, 'p1', 'm2'), false, '同 provider 不同 model 不命中（粒度=API，用户裁决）');
+  assert.equal(api.sessionPoolAllows(set, 'p1', 'm2'), false, '同 provider 不同 model 不命中（粒度=API，设计决定）');
   assert.equal(api.sessionPoolAllows(set, 'p-legacy', 'any'), true, '旧裸 provider 值命中该 provider 任意 model');
   assert.equal(api.sessionPoolAllows(set, 'p-legacy', ''), true, '旧裸 provider 值命中无 model 候选');
   assert.equal(api.sessionPoolAllows(set, 'p2', 'm1'), false, '其他 provider 不命中');
@@ -231,7 +231,7 @@ test('P9e planCandidates 会话池 API 粒度：excludedBySessionPool 按 provid
   assert.equal(r2.excludedBySessionPool.length, 4, '全量行记入 excludedBySessionPool');
 });
 
-test('P9b 继承链路由级（QA 实测 SG-2 修复，用户裁决 2026-12-02）：任务席未单独配置 → 取团队席有效列，不再直接跳 main', () => {
+test('P9b 继承链路由级（QA 实测 SG-2 修复，设计决定（2026-12-02））：任务席未单独配置 → 取团队席有效列，不再直接跳 main', () => {
   // 判别性池：configureTeam=true（团队席独立且≠主对话）、configureTask=false
   const pool = { useSystem: false, configureTeam: true, configureTask: false, apis: [
     { name: 'zai', main: 'zai', team: '', task: '' },
@@ -298,7 +298,7 @@ test('P12 集成·teammate 建队: configureTeam=true → allowlist 按团队列
   assert.deepEqual(allow, ['beta'], '团队席：允许清单按 team 列过滤（alpha 不在团队列被剔除）');
 });
 
-test('P13 集成·leader 手选优先＋任务池兜底（2026-11-30 用户原话「主对话手动选择的模型优先，不可用时使用为主对话设置的api池」）: 手选 provider 恒在候选首位，任务池 ∩ 会话池 main 列 ∩ 开关作兜底候选；手选 provider 本身不过池不过开关', async () => {
+test('P13 集成·leader 手选优先＋任务池兜底（2026-11-30 设计决定「主对话手动选择的模型优先，不可用时使用为主对话设置的api池」）: 手选 provider 恒在候选首位，任务池 ∩ 会话池 main 列 ∩ 开关作兜底候选；手选 provider 本身不过池不过开关', async () => {
   await writePool({ lead1: slotOf() }); // 会话池 main 列＝{alpha}
   await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [{ provider: 'alpha', model: 'mp-alpha' }, { provider: 'beta', model: 'mp-beta' }, { provider: 'gamma', model: 'g1' }], multimodal: [] } }));
   h.writeState({ mainApis: {} });
@@ -348,7 +348,7 @@ test('P14 集成·自动兜底候选被滤: 请求不在场时 model-current/leg
 });
 
 test('P15 集成·未知身份直调口径: allowlist 按 main 列回落过滤（槽键＝unknown 会话的链根）；mainAPI 链（豁免面）不滤', async () => {
-  // 2026-12-01 用户裁决「全局池决定可用与顺序」后：池内候选非空时允许清单不再入队，本例要观察的「unknown→main 列回落」
+  // 2026-12-01 设计决定「全局池决定可用与顺序」后：池内候选非空时允许清单不再入队，本例要观察的「unknown→main 列回落」
   // 只在池空走兜底时可见，故显式写空模型池（原先依赖前序用例残留的池，旧口径下允许清单无条件入队所以不冲突）。
   await writePool({ 'unk-lead': slotOf() });
   await writeModelPool(modelPoolOf({ pools: { logic: [], normal: [], multimodal: [] } })); // 该类型池为空 → 子代理/直调走兜底
@@ -366,7 +366,7 @@ test('P15 集成·未知身份直调口径: allowlist 按 main 列回落过滤�
 });
 
 test('P16 集成·池 set 后下一次建队即生效（池内候选随会话池列翻转；槽键＝leader 链根）', async () => {
-  // 2026-12-01 用户裁决「全局池决定可用与顺序」后：池内候选非空时允许清单不入队，本例改为观察 model-pool 来源随 pool.set 翻转。
+  // 2026-12-01 设计决定「全局池决定可用与顺序」后：池内候选非空时允许清单不入队，本例改为观察 model-pool 来源随 pool.set 翻转。
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   const rt = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [
@@ -391,7 +391,7 @@ test('P16 集成·池 set 后下一次建队即生效（池内候选随会话池
   assert.deepEqual(plan.items.filter((it) => it.source === 'model-pool').map((it) => it.api.provider), ['beta'], '下一请求（重建队）即用新池值');
 });
 
-// ===== P23–P27 leader 手选优先＋池兜底（2026-11-30 用户原话）——集成换挡行为 =====
+// ===== P23–P27 leader 手选优先＋池兜底（2026-11-30 设计决定）——集成换挡行为 =====
 const okChunkP = { type: 'token' };
 const stopChunkP = { type: 'finish', reason: { kind: 'stop' } };
 const iterOfP = (chunks) => (async function* g() { yield* chunks; })();
@@ -451,7 +451,7 @@ test('P25 集成·池含 provider Y 而手选 X 失败→换到 Y: 池 main 只�
 });
 
 test('P26 useSystem:true 时不限制（走原有 leader 逻辑）: poolSet=null → 池内候选不受会话池约束但仍有候选；总开关表为空则全放行', async () => {
-  // 2026-12-01 用户裁决「全局池决定可用」（lead 推定表外 provider 不可用、用户未反对）：旧 fixture 用 apiSwitches:[] 模拟「无开关全放行」
+  // 2026-12-01 设计决定「全局池决定可用」（lead 推定表外 provider 不可用、用户未反对）：旧 fixture 用 apiSwitches:[] 模拟「无开关全放行」
   // 已不成立（空表＝全部未登记＝全不可用），改为登记全开；「空表全不可用」单独断言在末尾。
   await writePool({ 's-p26': slotOf({ useSystem: true }) }); // useSystem=true → 不限制
   await writeModelPool(modelPoolOf());                         // 总开关 alpha/beta/gamma 全开 → 池内候选 = normal 全量
@@ -581,7 +581,7 @@ test('M2 payloadHasImage: messages[].content 含 image 命中；无 messages 时
 });
 
 test('M3 taskKindOf: 请求含 image → multimodal（请求级优先于标识映射）；标识命中 → 映射值；未命中 → normal', () => {
-  // 2026-12-01 用户裁决「system 身份标识绑定全局 API 池」：入参 agentPreset 改为 identityKey（payload 标记优先，回落 identity 的角色名/preset 名）；
+  // 2026-12-01 设计决定「system 身份标识绑定全局 API 池」：入参 agentPreset 改为 identityKey（payload 标记优先，回落 identity 的角色名/preset 名）；
   // 判定规则不变：带图走多模态（身份优先、带图改走多模态），否则查 presetTaskMap[identityKey]，未命中 normal。旧断言按新签名改写。
   const map = { reviewer: 'logic', vision: 'multimodal', worker: 'normal' };
   assert.equal(api.taskKindOf({ payload: { messages: [{ content: [{ type: 'image' }] }] }, identityKey: 'reviewer', presetTaskMap: map }), 'multimodal', 'image 优先于 标识=logic');
@@ -596,7 +596,7 @@ test('M3 taskKindOf: 请求含 image → multimodal（请求级优先于标识�
 });
 
 test('M4 switchVerdictOf/switchAllowsCandidate: 表内关闭 → disabled；时段窗外 → outside-window；表外未登记 → 自动可用（reason=unregistered-auto-on）；空表/无表放行（unmanaged）；手选来源恒放行', () => {
-  // 2026-12-03 用户裁决「所有勾选直接反映状态」取代 2026-12-01「表非空时表外不可用」：表外 provider 视为
+  // 2026-12-03 设计决定「所有勾选直接反映状态」取代 2026-12-01「表非空时表外不可用」：表外 provider 视为
   // enabled:true 且无禁用段 → 放行 reason='unregistered-auto-on'（新 reason 仅日志/展示用）；仅表内 enabled:false / 禁用段内 才不可用。
   // 空表（size 0）与无表（switchTable 为 null，开关面缺席）仍都放行（reason='unmanaged'，lead 裁定 2026-12-01）。
   const table = api.switchTableOf({ apiSwitches: [
@@ -622,7 +622,7 @@ test('M4 switchVerdictOf/switchAllowsCandidate: 表内关闭 → disabled；时�
   assert.equal(api.isManualSource('allowlist'), false);
 });
 
-test('M4b switchVerdictOf（disabledWindows 口径，用户裁决 2026-12-02 多禁用段）: 落在任一禁用段 → outside-window；跨零点段两侧禁用；24:00 终点；非法段 → invalid-window；与旧 window 数据同口径', () => {
+test('M4b switchVerdictOf（disabledWindows 口径，设计决定（2026-12-02） 多禁用段）: 落在任一禁用段 → outside-window；跨零点段两侧禁用；24:00 终点；非法段 → invalid-window；与旧 window 数据同口径', () => {
   const table = api.switchTableOf({ apiSwitches: [
     { provider: 'night', enabled: true, disabledWindows: ['22:00-06:00'] },
     { provider: 'lunch', enabled: true, disabledWindows: ['12:00-13:00', '18:00-19:00'] },
@@ -647,7 +647,7 @@ test('M4b switchVerdictOf（disabledWindows 口径，用户裁决 2026-12-02 多
   assert.deepEqual(api.switchVerdictOf(table, 'off-missing', m(12)), { allowed: true, reason: 'unregistered-auto-on' }, '表外未登记 → 自动可用（2026-12-03 裁决，reason=unregistered-auto-on）');
 });
 
-test('M4d apiSwitchVerdictOf（用户裁决 2026-12-02「provider 分块两层」）: provider 总闸关 → 其下所有 API 全不可用（即使独立设为可用）；provider 开＋inherit/无覆盖 → 跟 provider 时段；provider 开＋独立 → 自己的 enabled/时段；provider 时段内但 API 独立时段外 → 不可用', () => {
+test('M4d apiSwitchVerdictOf（设计决定（2026-12-02）「provider 分块两层」）: provider 总闸关 → 其下所有 API 全不可用（即使独立设为可用）；provider 开＋inherit/无覆盖 → 跟 provider 时段；provider 开＋独立 → 自己的 enabled/时段；provider 时段内但 API 独立时段外 → 不可用', () => {
   const table = api.switchTableOf({ apiSwitches: [
     { provider: 'main-off', enabled: false, disabledWindows: [], apis: [{ model: 'm1', inherit: false, enabled: true, disabledWindows: [] }] },
     { provider: 'ghost', enabled: true, disabledWindows: ['12:00-13:00'], apis: [] },
@@ -681,7 +681,7 @@ test('M4d apiSwitchVerdictOf（用户裁决 2026-12-02「provider 分块两层�
   assert.deepEqual(api.manualPickAvailability(table, { provider: 'base', model: 'own-window' }, m(20, 30)), { available: false, reason: 'outside-window' }, '独立自己在禁用段 → 手选不 override，不可用');
 });
 
-test('M4c manualPickAvailability 三态（用户裁决 2026-12-02「手选模型可以 override 手动取消勾选，但不能 override 禁用时段」）: on → 可用；disabled → 可用（manual-override:disabled）；表外 unregistered-auto-on → 自动可用（2026-12-03 裁决，不再需要 override）；outside-window / invalid-window → 不可用', () => {
+test('M4c manualPickAvailability 三态（设计决定（2026-12-02）「手选模型可以 override 手动取消勾选，但不能 override 禁用时段」）: on → 可用；disabled → 可用（manual-override:disabled）；表外 unregistered-auto-on → 自动可用（2026-12-03 裁决，不再需要 override）；outside-window / invalid-window → 不可用', () => {
   const table = api.switchTableOf({ apiSwitches: [
     { provider: 'always', enabled: true, disabledWindows: [] },
     { provider: 'off', enabled: false, disabledWindows: [] },
@@ -769,7 +769,7 @@ test('M7 会话池收窄（subagent）: 池内候选须同时在会话池 task �
   ] } : undefined) } };
   const plan = h.queuePlanOf({ identity: { kind: 'subagent', sessionId: 'm7-sub' }, isMainDialogue: false, requestApi: { provider: 'zai-coding-cn', model: 'glm-5.3' }, rt });
   const poolItems = plan.items.filter((it) => it.source === 'model-pool');
-  // 2026-12-01 用户裁决「全局池决定可用与顺序，其他首选兜底」：alpha 以 model-pool 来源入队（旧断言「allowlist 首来源保留、model-pool 为空」作废）
+  // 2026-12-01 设计决定「全局池决定可用与顺序，其他首选兜底」：alpha 以 model-pool 来源入队（旧断言「allowlist 首来源保留、model-pool 为空」作废）
   assert.deepEqual(poolItems.map((it) => `${it.api.provider}::${it.api.model}`), ['alpha::m1'], 'beta 不在会话池 task 列被收窄掉；alpha 以池内候选身份入队');
   assert.deepEqual(plan.items.filter((it) => it.source === 'allowlist'), [], '池内候选非空 → 允许清单不入队');
   assert.deepEqual(plan.excludedByPool, [], 'alpha::m1 本在全局池内（同键由 model-pool 承载），不算被全局池排除；beta 不在允许清单');
@@ -869,8 +869,8 @@ test('M12 agentPreset 经 resolveIdentity 从 session.header 读入并驱动映�
   assert.equal((await presetTaskMapStore.set({})).ok, true);
 });
 
-// ———— I 系列：system 身份标识绑定全局 API 池 ＋ 去请求级缓存（用户裁决 2026-12-01） ————
-// 用户原话：「每个agent都应该有一个身份标识，可以放在system，身份标识与全局API策略绑定，这也就知道应该读取哪个池的顺序了。
+// ———— I 系列：system 身份标识绑定全局 API 池 ＋ 去请求级缓存（设计决定（2026-12-01）） ————
+// 设计决定：「每个agent都应该有一个身份标识，可以放在system，身份标识与全局API策略绑定，这也就知道应该读取哪个池的顺序了。
 // ……决定顺序的池是变化的了，不再是固定的，需要在每次队列维护时重新读取生成」。标识取值（用户选定）：preset 名为主，团队角色名覆盖；
 // 带图（用户选定）：身份优先，带图改走多模态。
 /** 宿主同款深度冻结（dsh-llm 对请求 payload 做 deepFreeze；此处复刻以验证 appendIdentityMark 不改原对象）。 */
@@ -1086,8 +1086,8 @@ test('M13 台账 sources 含 model-pool 新枚举: maintainQueue 挂的 sources 
   assert.ok(!Object.values(sources).includes('pool-fallback'), '旧枚举不出现');
 });
 
-test('M14 无请求级缓存（2026-12-01 用户裁决「决定顺序的池是变化的，需要在每次队列维护时重新读取生成」）: 同一 reqCtx 二次 queuePlanOf 读到新会话池，且 reqCtx 上不落缓存字段', async () => {
-  // 旧断言「同 reqCtx 复用 poolSet/modelPool/switchTable，pool.set 对在跑请求不生效」作废（依据上述用户原话）；改为每次现算。
+test('M14 无请求级缓存（2026-12-01 设计决定「决定顺序的池是变化的，需要在每次队列维护时重新读取生成」）: 同一 reqCtx 二次 queuePlanOf 读到新会话池，且 reqCtx 上不落缓存字段', async () => {
+  // 旧断言「同 reqCtx 复用 poolSet/modelPool/switchTable，pool.set 对在跑请求不生效」作废（依据上述设计决定）；改为每次现算。
   await writePool({ 'm14': slotOf() });
   await writeModelPool(modelPoolOf());
   h.writeState({ mainApis: {} });
@@ -1135,7 +1135,7 @@ test('M16 旧 env API_MASTER_POOLS_FILE 兼容: 设置后核心不读该文件�
   }
 });
 
-// ===== 阶段 2 第一项：总开关接入候选计算 + excludedBySwitch 可观测性（用户裁决 2026-11-30；2026-12-01 修订表外不可用） =====
+// ===== 阶段 2 第一项：总开关接入候选计算 + excludedBySwitch 可观测性（设计决定（2026-11-30）；2026-12-01 修订表外不可用） =====
 // 口径：总开关约束自动候选（allowlist/model-current/legacy-state/model-pool）与池内候选；
 // 手选来源（leader-slot/request-payload）豁免；**未登记 provider 不可用 reason=unmanaged**（lib/model-pool.mjs computeCandidates 同口径）。
 // 旧来源 pool-fallback 已被 model-pool（全局池候选）替代（hook-core.mjs queuePlanOf 头注），S6 按 model-pool 测。
@@ -1228,7 +1228,7 @@ test('S4 跨零点时段（固定 now）: alpha 22:00-08:00，23:30 与 03:00 �
 });
 
 test('S5 表外 provider 自动可用（computeCandidates 同口径，2026-12-03 裁决取代）: 开关表无 delta，delta 作任务池候选直接可用；仅表内关闭的 alpha 剔除并记 reason=disabled', async () => {
-  // 2026-12-03 用户裁决「所有勾选直接反映状态」：未登记 provider 自动可用（视为 enabled:true 且无禁用段），
+  // 2026-12-03 设计决定「所有勾选直接反映状态」：未登记 provider 自动可用（视为 enabled:true 且无禁用段），
   // 不再记 reason=unmanaged（旧 2026-12-01「表外不可用」作废，出处 lib/model-pool.mjs computeCandidates 与
   // lib/adapter/api-pool.mjs switchVerdictOf）。
   await writePool({ 's5-lead': slotOf({ useSystem: true }) });
@@ -1325,7 +1325,7 @@ test('S9 excludedBySwitch 始终为数组（三个 scope 分支都带该字段�
   assert.deepEqual(q.filter((e) => e.available).map((e) => h.keyOf(e)), ['hand::hp', 'alpha::m1', 'beta::m2'], '新字段不破坏建队');
 });
 
-// ===== 2026-12-01 用户裁决：「全局池决定的是顺序和可用，对话池决定的是可用，主对话手选优先，其他首选兜底」 =====
+// ===== 2026-12-01 设计决定：「全局池决定的是顺序和可用，对话池决定的是可用，主对话手选优先，其他首选兜底」 =====
 // "其他首选兜底"＝首选池，池全不可用才兜底。全局池（modelPool.pools[taskKind]）决定可用与顺序；对话池在全局池范围内进一步剔除；
 // 主对话＝手选＋池内候选；团队席/任务席＝leader-slot＋池内候选＋（仅池内为空时）允许清单/本请求 payload/model-current/旧状态兜底。
 // 总开关表外（未登记）provider 不可用（reason unmanaged）。纯函数 planCandidates 直测＋queuePlanOf 集成。
@@ -1596,7 +1596,7 @@ test('N18 行为级·maintainQueue 队列顺序反映全局池顺序: 全局池 
   assert.equal(sources['beta::m2'], 'model-pool'); assert.equal(sources['alpha::m1'], 'model-pool');
 });
 
-// ===== 2026-12-02 用户裁决：「如果手选模型因为进入禁用时段导致的不可用，则手选模型从 api 池中顺位切换下一个。
+// ===== 2026-12-02 设计决定：「如果手选模型因为进入禁用时段导致的不可用，则手选模型从 api 池中顺位切换下一个。
 // 也就是说，手选模型可以 override 手动取消勾选，但不能 override 禁用时段」 =====
 // 口径：手选项（主对话 request-payload／子代理 leader-slot 与 request-payload／直调）可用性按 manualPickAvailability——
 // disabled、unmanaged → 手选 override，可用；outside-window、invalid-window → 不可用：仍占 all 原位（主对话恒 all[0]）但

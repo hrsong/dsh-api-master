@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// —— 防回潮静态断言（用户裁决 2026-11-21）：llm-pre-send 钩子不得直接向会话日志写 llm/retry 型事件 ——
+// —— 防回潮静态断言（设计决定（2026-11-21））：llm-pre-send 钩子不得直接向会话日志写 llm/retry 型事件 ——
 //
 // 背景：v4.11 之前的旧 emitRetryEvent 直接 session.append('llm/retry', …)，写出的事件违反宿主加载期
 // 关系校验（dsh-session-persistence-jsonl worker.cjs:12258-12281，链号必须递增、retryId 链内复用、

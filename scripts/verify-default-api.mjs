@@ -1,11 +1,13 @@
 // 独立验证子代理默认 API 三路（7767ab1 入口逻辑），带硬超时，不依赖 hook-core 套件
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'udg89-'));
 process.env.API_MASTER_STATE_FILE = path.join(tmp, 'state.json');
 process.env.API_MASTER_REGISTRY_FILE = path.join(tmp, 'registry.json');
 process.env.API_MASTER_LIMITS_FILE = path.join(tmp, 'limits.json');
 process.env.API_MASTER_DEV = '1';
-const W = 'C:/Users/Lenovo/Desktop/dsh_rule/.worktrees/api-master-cc';
+// W = 仓库根；可由环境变量 API_MASTER_REPO 配置，缺省取本脚本所在目录的上一级
+const W = process.env.API_MASTER_REPO || path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const h = await import('file:///' + W + '/lib/adapter/hook-core.mjs');
 const apiMod = await import('file:///' + W + '/lib/adapter/api-pool.mjs');
 apiMod.setPoolReader(null);

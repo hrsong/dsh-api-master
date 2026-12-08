@@ -6,12 +6,12 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-// ===== dev 副本（2026-11-22，rev-067 开发/部署分离）：本文件以现役 tests/adapter/hook-core.test.mjs 为底本，
+// ===== dev 副本（2026-11-22，<修订号> 开发/部署分离）：本文件以现役 tests/adapter/hook-core.test.mjs 为底本，
 // 改「实现模块去哪找」一处；v4.21（feat/read-chain-live）在其后追加读链实时用例 X1-X5（R1-R5 判据），
 // 既有 83 例不改。现役 implementation 与现役测试一律只读，禁止用本文件跑现役。
 //
 // 用法（PowerShell；三个状态变量必须指向临时文件，切勿指回 ~ 下的生产状态）：
-//   $env:API_MASTER_IMPL='C:\...\dsh_rule\dev\llm-pre-send\index.mjs'    # 可选：指向别的实现副本
+//   $env:API_MASTER_IMPL='<repo>\dev\llm-pre-send\index.mjs'    # 可选：指向别的实现副本
 //   $env:API_MASTER_STATE_FILE='C:\...\.tmp-ar\dev-verify\<时间戳>\state.json'
 //   $env:API_MASTER_REGISTRY_FILE='C:\...\.tmp-ar\dev-verify\<时间戳>\registry.json'
 //   $env:API_MASTER_LIMITS_FILE='C:\...\.tmp-ar\dev-verify\<时间戳>\limits.json'
@@ -144,7 +144,7 @@ test('L1 adaptForApi: 切换 provider/model + maxTokens 按上限收敛（种子
   assert.equal(p3.maxTokens, undefined, '无 maxTokens 不造值');
 });
 
-test('L1b reasoningEffort 收敛（用户裁定 2026-11-20）: bedrock 目标删除字段、zai 保留、原 payload 不变、缓存其他条目不受影响', () => {
+test('L1b reasoningEffort 收敛（设计决定（2026-11-20））: bedrock 目标删除字段、zai 保留、原 payload 不变、缓存其他条目不受影响', () => {
   h.saveRegistry([]);
   const bedrock = { provider: 'amazon-bedrock', model: 'amazon.nova-2-lite-v1:0' };
   const zai = { provider: 'zai-coding-cn', model: 'glm-5.3' };
@@ -389,7 +389,7 @@ test('D1 身份解析五路: 主对话/队友/子代理/auto-review/注册表不
 
   const rtSub = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [{ id: 's-sub2', header: { id: 's-sub2', origin: 'subagent', delegationDepth: 2 } }] } : undefined) } };
   assert.deepEqual(h.resolveIdentity({ sessionId: 's-sub2' }, rtSub), { kind: 'subagent', name: '', sessionId: 's-sub2', depth: 2, agentPreset: null, source: 'sessions' }, '子代理');
-  // 合并新增（用户裁决 2）：会话头带 agentPreset 时读入 identity.agentPreset（任务类型映射输入）
+  // 合并新增（设计决定 2）：会话头带 agentPreset 时读入 identity.agentPreset（任务类型映射输入）
   const rtPreset = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [{ id: 's-p', header: { id: 's-p', agentPreset: 'reviewer' } }] } : undefined) } };
   assert.equal(h.resolveIdentity({ sessionId: 's-p' }, rtPreset).agentPreset, 'reviewer', 'agentPreset 从 session.header 读入');
 
@@ -428,7 +428,7 @@ test('D2 身份只解析一次: 队外多轮循环内不重复解析（tryMember
   const out = [];
   for await (const c of res) out.push(c);
   assert.ok(out.length > 0, '最终成功');
-  // v4.20（用户令 2026-11-22 A）：子代理建队要实时读 leader 分槽，故每请求多一次「leader 会话 id 解析」——
+  // v4.20（设计决定（2026-11-22） A）：子代理建队要实时读 leader 分槽，故每请求多一次「leader 会话 id 解析」——
   // ①resolveIdentity 判 teammate 身份（第 1 次 tryMembership）；②resolveLeaderSessionId 解析 leader root
   // （第 2 次 tryMembership，结果缓存在 reqCtx.leaderId）。v3.2「身份只解析一次」的口径不变：结果仍不随
   // 轮次/分段等待增长，两轮循环后总数仍是 2（若每轮重解析会是 4 次以上）。
@@ -688,7 +688,7 @@ test('F8 重发用尽（网络类）: ok=false 携带最后一次 failure 并落
   assert.ok(!fs.readFileSync(LEDGER_TMP, 'utf8').includes('"event":"stream-error"'), 'stream-error 不再逐条落台账');
 });
 
-test('F8b 确定性/限流类不流内重发（B-1 用户裁决 2026-12-03）: RATE_LIMIT 同一 API 只试 1 次即返回失败交外层换 API', async () => {
+test('F8b 确定性/限流类不流内重发（B-1 设计决定（））: RATE_LIMIT 同一 API 只试 1 次即返回失败交外层换 API', async () => {
   let calls = 0;
   const next = async () => {
     calls += 1;
@@ -945,7 +945,7 @@ test('C3 leader 不写回: 主对话在大循环换档成功后 model.select 零
   for await (const c of res) out.push(c);
   assert.equal(out[out.length - 1].reason.kind, 'stop', 'leader 在大循环换档成功');
   assert.ok(calls >= 7, `确实经过大循环换档路径（实际尝试 ${calls} 次）`);
-  assert.deepEqual(selects, [], 'leader 请求一律不写回（用户原话「改默认这个对leader无效哈」）');
+  assert.deepEqual(selects, [], 'leader 请求一律不写回（设计决定「改默认这个对leader无效哈」）');
 });
 
 test('C4 写回失败不阻断: model.select 抛错时内容流照常返回且只打一行失败', async () => {
@@ -1165,7 +1165,7 @@ test('N4 多槽去重: 隔位重放被拦（v4.5 单槽拦不住的形态），�
   assert.equal(a.arr.length, 8, '非重试类文案窗口公式不变');
 });
 
-// —— v4.15：mainAPI 两级正源（用户裁决：mainAPI＝leader 会话实际采用的 API；所有 agent 任何情况下
+// —— v4.15：mainAPI 两级正源（设计决定：mainAPI＝leader 会话实际采用的 API；所有 agent 任何情况下
 //    必须拿到可用 mainAPI，取不到不可接受）——Q1-Q6 六组故障注入（次级正源 model.current() 三故障形态
 //    × leader/子代理身份）＋Q7 死锁回归（payload 与全局默认分叉）＋Q8 次级正源正路径与来源标注 ——
 const rtAgentFault = (sid, currentImpl, header) => ({ ctx: { get: (n) => {
@@ -1254,7 +1254,7 @@ test('Q8 次级正源正路径（请求不在场的维护时机）: model.curren
   assert.ok(!q.some((e) => h.keyOf(e) === 'fake-alpha::m1' && e.available), 'leader 不读允许清单（v4.12 A 不变）');
 });
 
-// —— v4.19 ⑤（用户裁决 2026-11-21，依据 QUEUE_MAINAPI_STALE.md＋REQUEST_IDENTITY_AVAILABILITY.md）：
+// —— v4.19 ⑤（设计决定（），依据 QUEUE_MAINAPI_STALE.md＋REQUEST_IDENTITY_AVAILABILITY.md）：
 //    mainAPI 按 leader 会话分槽，禁止跨工作区/跨子代理覆写；旧单键只读 fallback ——
 test('M5 mainAPI 分槽（v4.19 ⑤）: 两个 leader 各自一槽互不覆写；子代理/未知身份不写槽；旧单键只读 fallback；子代理按 parentSession 链根读 leader 槽', async () => {
   writeFixture([{ provider: 'fake-alpha', model: 'm1' }, { provider: 'fake-beta', model: 'm2' }]);
@@ -1365,7 +1365,7 @@ test('T2 计数口径（③）: leader「可用 X 项（mainAPI）/ 共 Y 项（
   writeFixture([{ provider: 'fake-alpha', model: 'm1' }, { provider: 'fake-beta', model: 'm2' }]);
 });
 
-// —— v4.17：中断收尾放行 DSH 原生流程自然闭环（用户裁定 2026-11-21，规格 reports/ABORT_CONTRACT.md §5.1）——
+// —— v4.17：中断收尾放行 DSH 原生流程自然闭环（设计决定（2026-11-21），规格 <内部档案> §5.1）——
 
 test('V1 循环中 abort 放行原生流（①）: intercept 返回 next(payload) 的那条原生流，零自定义错误串，aborted 台账照落', async () => {
   writeFixture([{ provider: 'ghost-a', model: 'g1' }]);
@@ -1763,8 +1763,8 @@ test('W1 等待提示时间戳＋去重窗口（v4.18 ③／v4.19 ③）: stdout
   writeFixture([{ provider: 'fake-alpha', model: 'm1' }, { provider: 'fake-beta', model: 'm2' }]);
 });
 
-// —— v4.20（用户令 2026-11-22，三项一单）——
-// 用户原话（逐字）：①「子代理必须能够实时获取其主对话leader的实时mainAPI，也就是说，如果leader切换了API，
+// —— v4.20（设计决定（2026-11-22），三项一单）——
+// 设计决定：①「子代理必须能够实时获取其主对话leader的实时mainAPI，也就是说，如果leader切换了API，
 // 那么该api以后会实时进入其旗下所有子代理的可用范围」；②「如果子代理的可用队列更新了，也应立即生效」；
 // ③「大循环中每个api是否也应允许尝试3次，避免偶然网络抖动带来的误判」＋本轮选定「3 次，只对网络类错误」。
 // 判据三条：A 身份编排（子代理队列＝leader 分槽＋允许清单＋本请求 payload，leader 分槽在前并随读随变）；
@@ -1790,7 +1790,7 @@ test('U1 子代理队列身份编排（v4.20 A）: leader=deepseek、子代理�
   assert.deepEqual(avail, ['deepseek-ai::deepseek-v4', 'zai-coding-cn::glm-5.3'], `子代理队列同时含 leader API 与本请求 API，且 leader 分槽在前（实际 ${JSON.stringify(avail)}）`);
   assert.deepEqual(h.queueSourcesOf(q), { 'deepseek-ai::deepseek-v4': 'leader-slot', 'zai-coding-cn::glm-5.3': 'request-payload' }, '每项来源标注：leader-slot／request-payload（修复前子代理自身 API 占住 mainAPI 位置，leader API 进不了队列）');
   const qLead = h.maintainQueue({ identity: { kind: 'lead', sessionId: 'lead-u1' }, isMainDialogue: true, requestApi: { provider: 'deepseek-ai', model: 'deepseek-v4' }, rt: rtU1 });
-  assert.deepEqual(qLead.filter((e) => e.available).map((e) => h.keyOf(e)), ['deepseek-ai::deepseek-v4'], 'leader 队列仍只有 mainAPI（v4.12 用户原话不动）');
+  assert.deepEqual(qLead.filter((e) => e.available).map((e) => h.keyOf(e)), ['deepseek-ai::deepseek-v4'], 'leader 队列仍只有 mainAPI（v4.12 设计决定不动）');
 });
 
 test('U2 leader 切第三个 API 后子代理队列随读随变（v4.20 A）: 每次建队实时读分槽，不是首请求快照', async () => {
@@ -1925,7 +1925,7 @@ test('U4 每 API 每轮 3 次（仅网络类）（v4.20 C）: 网络类 3 次才
   fs.rmSync(ledger, { force: true });
 });
 
-// —— v4.21（用户原话 2026-11-21 23:57「子代理必须能够实时获取其主对话leader的实时mainAPI，也就是说，如果
+// —— v4.21（设计决定（2026-11-21） 23:57「子代理必须能够实时获取其主对话leader的实时mainAPI，也就是说，如果
 // leader切换了API，那么该api以后会实时进入其旗下所有子代理的可用范围」；缺陷取证
 // reports/SWITCH_NOT_PROPAGATED.md §6/§9.3——07a2aaa0 实测：leader 请求 payload 命中即返回、永不查
 // model.current()；leaderSlotKeyOf 对 leader 返回空串使等待期键签名恒等；reqCtx.requestApi 冻结使
@@ -2041,8 +2041,8 @@ test('X5 reqCtx.requestApi 惰性求值（v4.21 R4）: leader 每次访问拿当
   assert.deepEqual(noSvc.requestApi, { provider: 'pay-p', model: 'pm' }, 'leader 服务不可得：回落本请求 payload');
 });
 
-// —— v4.21（用户令 2026-11-22「切换即写槽」，依据 reports/SWITCH_NOT_PROPAGATED.md §9.2 W1-W3）——
-// 用户原话（逐字）：「不管是 leader 还是子代理，都需要能够收到信号，也就是说，需要一个插件，只要切换了api，
+// —— v4.21（设计决定（2026-11-22）「切换即写槽」，依据 reports/SWITCH_NOT_PROPAGATED.md §9.2 W1-W3）——
+// 设计决定：「不管是 leader 还是子代理，都需要能够收到信号，也就是说，需要一个插件，只要切换了api，
 // 就必须触发mainAPI更新，而不是等到LLM调用，子代理api表也是同理」。
 // 判据三条：W1 等待段实时比对写槽（切换 ≤ 一段即写槽+唤醒+循环跟随新路由，槽 source=model-current）；
 // W2 单飞门前写槽（后来者进等待前槽已按其 payload 写入）；W3 门登记 requestUpdates（后来者路由不丢弃）。
@@ -2146,11 +2146,11 @@ test('SW3 切换前后两轮台账来源（W1 落账）: 切换前轮 sources=re
   fs.rmSync(ledger, { force: true });
 });
 
-/* ---------- 2026-12-02 用户裁决「手选模型可以 override 手动取消勾选，但不能 override 禁用时段」（池 reader 注入面回归） ----------
+/* ---------- 2026-12-02 设计决定「手选模型可以 override 手动取消勾选，但不能 override 禁用时段」（池 reader 注入面回归） ----------
  * 主线精细断言在 api-pool.test.mjs W1–W4／M4c；本例只在 hook-core 侧补一层池 reader 注入的端到端：主对话手选 hand 夜间禁用、
  * alpha 全天 → maintainQueue 可用队列＝[alpha, beta]，手选不进来源表（顺位切换下一个）；无 reader（fail-open）时手选恒可用。
  * 测前/测后必须把 api-pool 全局 reader 还原回缺席（null）——hook-core 其余 165 例都假设「无池配置＝fail-open」。 */
-test('X6-2026-12-02 池 reader 注入面·手选进禁用段 → 顺位切换下一个（用户裁决）; 无 reader fail-open 手选恒可用', async () => {
+test('X6-2026-12-02 池 reader 注入面·手选进禁用段 → 顺位切换下一个（设计决定）; 无 reader fail-open 手选恒可用', async () => {
   const apiMod = await import('../../lib/adapter/api-pool.mjs');
   const rtLead = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [{ id: 'x6-lead', header: { id: 'x6-lead', isSeeded: false } }] } : undefined) } };
   const ctx = () => ({ identity: { kind: 'lead', sessionId: 'x6-lead' }, isMainDialogue: true, requestApi: { provider: 'hand', model: 'hp' }, rt: rtLead });
@@ -2236,7 +2236,7 @@ test('清理: 还原持久件与假 profile', () => {
   fs.rmSync(ISOL_HOME, { recursive: true, force: true });
 });
 
-/* ---------- 图片超预算放回宿主（用户裁决 2026-12-02，姿势 (c) errorFinishStream） ---------- */
+/* ---------- 图片超预算放回宿主（设计决定（），姿势 (c) errorFinishStream） ---------- */
 
 test('IMG-OFFLOAD 图片超预算: confirmSend 返回 IMAGE_OFFLOAD_REQUIRED(带 offloadImages) → handleDisallowed 直接返回 error finish 放回宿主,不空转 5 分钟,offloadImages 透传', async () => {
   h.saveRegistry([{ provider: 'fake-alpha', model: 'm1', available: true }]);
@@ -2270,7 +2270,7 @@ test('IMG-OFFLOAD abort 时不放回: 中断时同错误走 abort 收环而非 e
   assert.equal(calls <= 1, true, 'abort 下不重试');
 });
 
-/* ---------- 用户裁决回归组（UDG·手选强制可用，2026-12-03 最高优先级裁决） ----------
+/* ---------- 设计决定回归组（UDG·手选强制可用，2026-12-03 最高优先级裁决） ----------
  * 用户实测：手选 ustc-ping 报「当前 API 不在可用队列（队外请求）」——手选行 available=false 时
  * 入口队内判定不放行，违反「手选必须可用（除非禁用时段）」。三例锁死 manualRowHit：
  *   UDG-1 池页未勾选（available=false, reason=pool-unchecked）→ 放行
@@ -2292,7 +2292,7 @@ test('UDG-3 手选行 reason=outside-window（禁用时段）→ 拦截（手选
 test('UDG-4 手选不在队列 → false（队外请求，走处理循环）', () => {
   assert.equal(h.manualRowHit([{ api: { provider: 'other', model: 'x' }, available: true }], { provider: 'ustc-ping', model: 'deepseek-v4-flash' }), false, '队外判定不变');
 });
-/* ---------- UDG 既定效果组 v2（2026-12-03 用户令「测试的目的是检验既定效果」） ----------
+/* ---------- UDG 既定效果组 v2（2026-12-03 设计决定「测试的目的是检验既定效果」） ----------
  * 与 UDG-1~4（叶子函数）的本质区别：本组从 h.intercept 真实入口驱动，断言用户可见行为——
  * 「手选 X → 请求发往 X」「刚失败旧 API → 不直通」「面板停用 → 钩子真停」。
  * 判据：实现完全重写但行为符合裁决时仍须绿；断言一律对用户可观测结果（next 收到的 provider、

@@ -4,9 +4,12 @@
 #   ②assistant 回应体现知道被中断（提到中断/继续/核实）
 #   ③active-llm 残留已删 ④recover-log 不再新增（主动扫描已删）
 $ErrorActionPreference = 'Continue'
-$e2e = 'C:\Users\Lenovo\Desktop\dsh_rule\.worktrees\verify-head\reports\e2e'
-$rp = 'C:\Users\Lenovo\Desktop\dsh_rule\reports\PROD_DEV_SEPARATION_20261130'
-$ledger = "$e2e\home-3081\state\api-master-pools-active-llm\active-llm"
+# Configurable: $env:E2E_DIR = <testkit>\reports\e2e (holds start-3082.mjs and the isolated home);
+#               $env:E2E_RP  = directory of driver scripts and logs; $env:E2E_HOME = isolated home name.
+$e2e = if ($env:E2E_DIR) { $env:E2E_DIR } else { Join-Path $env:USERPROFILE 'testkit\reports\e2e' }
+$rp = if ($env:E2E_RP) { $env:E2E_RP } else { Join-Path $env:USERPROFILE 'testkit\reports\e2e-run' }
+$home1 = if ($env:E2E_HOME) { $env:E2E_HOME } else { 'home-e2e' }
+$ledger = "$e2e\$home1\state\api-master-pools-active-llm\active-llm"
 $hostLog = "$e2e\host-3081.out.log"
 $log = "$rp\inje2e.log"
 "=== 钩子层注入 E2E $(Get-Date -Format o) ===" | Out-File $log -Encoding utf8
@@ -41,7 +44,7 @@ $out = & node "$rp\inj-drive.mjs" $h2.token continue $sid 2>&1 | Out-String
 ($out -split "`n" | Where-Object { $_.Trim() }) | ForEach-Object { L "  $($_.Trim())" }
 Start-Sleep -Seconds 3
 L "续跑后残留=$(@(Get-ChildItem $ledger -Filter *.json -ErrorAction SilentlyContinue).Count)（应 0=取走即删）"
-$rlog = "$e2e\home-3081\state\api-master-pools-active-llm\recover-log.jsonl"
+$rlog = "$e2e\$home1\state\api-master-pools-active-llm\recover-log.jsonl"
 $before = if (Test-Path $rlog) { @(Get-Content $rlog).Count } else { 0 }; L "recover-log 行数=$before（本次不应新增；旧行是历史）"
 # 核会话事件：无 user 角色的恢复消息；assistant 文本
 $ev = & node "$rp\r3-lastturn.mjs" $h2.token $sid 2>&1 | Out-String

@@ -1,9 +1,12 @@
 ﻿param()
 # 底线一验收：无人值守自动续跑。3082 起宿主 → 主会话发长任务→在飞 kill → 重启 → 无人干预 → 核点火触发续跑
 $ErrorActionPreference = 'Continue'
-$e2e = 'C:\Users\Lenovo\Desktop\dsh_rule\.worktrees\verify-head\reports\e2e'
-$rp = 'C:\Users\Lenovo\Desktop\dsh_rule\reports\PROD_DEV_SEPARATION_20261130'
-$ledger = "$e2e\home-3081\state\api-master-pools-active-llm\active-llm"
+# Configurable: $env:E2E_DIR = <testkit>\reports\e2e (holds start-3082.mjs and the isolated home);
+#               $env:E2E_RP  = directory of driver scripts and logs; $env:E2E_HOME = isolated home name.
+$e2e = if ($env:E2E_DIR) { $env:E2E_DIR } else { Join-Path $env:USERPROFILE 'testkit\reports\e2e' }
+$rp = if ($env:E2E_RP) { $env:E2E_RP } else { Join-Path $env:USERPROFILE 'testkit\reports\e2e-run' }
+$home1 = if ($env:E2E_HOME) { $env:E2E_HOME } else { 'home-e2e' }
+$ledger = "$e2e\$home1\state\api-master-pools-active-llm\active-llm"
 $hostLog = "$e2e\host-3081.out.log"
 $log = "$rp\unending-e2e.log"
 "=== 无人值守自动续跑 E2E $(Get-Date -Format o) ===" | Out-File $log -Encoding utf8

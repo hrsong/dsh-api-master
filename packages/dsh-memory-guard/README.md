@@ -51,7 +51,7 @@
 
    ```json
    "devDependencies": {
-     "@local/dsh-memory-guard": "file:../../Desktop/dsh_rule/dsh-llm-pre-send/packages/dsh-memory-guard"
+     "@local/dsh-memory-guard": "file:<repo>/packages/dsh-memory-guard"
    }
    ```
 
@@ -64,7 +64,7 @@
      memory-guard:
        scanIntervalMs: 900000   # 15 分钟；最低 60000
        idleHours: 2             # 冷会话窗口（小时）
-       ledgerPath: C:/Users/Lenovo/Desktop/dsh_rule/dsh-llm-pre-send/state/evidence/memory-guard.jsonl
+       ledgerPath: <repo>/state/evidence/memory-guard.jsonl
        dryRun: false            # 首次部署建议先 true 观察一轮台账
    ```
 

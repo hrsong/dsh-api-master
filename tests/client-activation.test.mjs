@@ -10,8 +10,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+import os from 'node:os';
 
-const CORDIS = 'file:///C:/Users/Lenovo/AppData/Roaming/npm/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/cordis/lib/index.js';
+// cordis 取自 DSH 宿主安装树（npm 全局）；可用环境变量 DSH_CORDIS_PATH 覆盖
+const CORDIS = process.env.DSH_CORDIS_PATH || pathToFileURL(path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'npm/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/cordis/lib/index.js')).href;
 const CLIENT = new URL('../lib/client.js', import.meta.url).href;
 
 /** 捕获 __ModuleLoader__.load 的注册定义。 */

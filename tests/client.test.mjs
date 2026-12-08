@@ -170,7 +170,7 @@ test('factory 产出 apply 与可复用的导出面；inject=["slots"]（super-m
   assert.equal(typeof api.ModelPoolDialog, 'function');
   assert.equal(typeof api.initEditState, 'function');
   assert.equal(typeof api.initModelPoolState, 'function');
-  assert.equal(typeof api.expandPoolList, 'function', '池数组全量展开（固定位置构建，用户裁决 2026-12-02 20:03）');
+  assert.equal(typeof api.expandPoolList, 'function', '池数组全量展开（固定位置构建，设计决定（2026-12-02） 20:03）');
   assert.equal(typeof api.poolViewRows, 'function');
   assert.equal(typeof api.addPresetMapping, 'function', 'Preset 映射纯函数导出');
   assert.equal(typeof api.buildPresetTaskMapPayload, 'function');
@@ -397,7 +397,7 @@ test('面板渲染：portal 到 body 的独立浮层（mask＋dialog）；标题
   assert.equal(useSystemSwitch.p.checked, true, '默认勾选');
   const body = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'body');
   assert.ok(body, '找不到面板主体容器');
-  assert.equal(body.p.style, undefined, '继承态（useSystem=true）下不再灰显整表：三列勾选可见为继承结果（用户裁决 2026-12-02）');  assert.equal(body.p.style?.pointerEvents, undefined, '继承态不禁用点击：改任一列即脱离继承');
+  assert.equal(body.p.style, undefined, '继承态（useSystem=true）下不再灰显整表：三列勾选可见为继承结果（设计决定（2026-12-02））');  assert.equal(body.p.style?.pointerEvents, undefined, '继承态不禁用点击：改任一列即脱离继承');
 });
 
 test('面板渲染：两个选项行（团队席/任务席 单独配置，默认不勾）＋表头三列＋行高 32px', () => {
@@ -582,7 +582,7 @@ test('重置为默认：调 pool.clear，成功后编辑态回默认且徽标熄
   const after = renderDialogOnce(harness);
   assert.equal(harness.cells[index.useSystem].value, true, '重置后回默认勾选系统值');
   const body = findNode(after, (n) => n.p?.['data-dsh-api-master'] === 'body');
-  assert.equal(body.p.style, undefined, '重置后回继承态：不再灰显整表，三列勾选为继承结果（用户裁决 2026-12-02）');
+  assert.equal(body.p.style, undefined, '重置后回继承态：不再灰显整表，三列勾选为继承结果（设计决定（2026-12-02））');
   assert.equal(surface.badge, false, '徽标熄灭');
 });
 
@@ -615,7 +615,7 @@ test('模型池：initModelPoolState——无存储无 allowed → 空默认；�
   // provider 清单外 → 标 stale（已配即保留）
   const stale = api.initModelPoolState(stored, null, [{ id: 'other', name: 'Other' }]);
   assert.equal(stale.apiSwitches[0].stale, true);
-  // 全量展开（用户裁决 2026-12-02 20:03）：存储条目在前保序，缺失组合按 providers 序追加（enabled:false）
+  // 全量展开（设计决定（2026-12-02） 20:03）：存储条目在前保序，缺失组合按 providers 序追加（enabled:false）
   const expanded = api.initModelPoolState(
     { apiSwitches: [], pools: { logic: [{ provider: 'pa', model: 'ma2' }], normal: [], multimodal: [] } },
     { source: 'none', enabled: false, allowedModels: [] },
@@ -704,7 +704,7 @@ test('模型池：buildModelPoolPayload——disabledWindows 段对象归一后�
   assert.deepEqual(Object.keys(payload.apiSwitches[0]).includes('window'), false, '不再写旧字段 window');
   assert.deepEqual(payload.pools.logic, [{ provider: 'p1', model: 'm1', enabled: true }], '空 provider 行剥离；新条目带 enabled 默认 true');
   assert.deepEqual(payload.pools.multimodal, [{ provider: 'p3', model: 'm3', enabled: true }]);
-  assert.deepEqual(payload.pools.normal, [{ provider: 'pN', model: 'mN', enabled: false }], '保存 payload 写全量：enabled:false 条目保留（用户裁决 2026-12-02 20:03 固定位置跨会话稳定）');
+  assert.deepEqual(payload.pools.normal, [{ provider: 'pN', model: 'mN', enabled: false }], '保存 payload 写全量：enabled:false 条目保留（设计决定（2026-12-02） 20:03 固定位置跨会话稳定）');
 });
 
 test('模型池：toggleApiSwitch/setDisabledWindows/setApiSwitchChecked/addApiSwitch——翻转、写段、不在表勾选即追加、取消不追加、provider 去重', () => {
@@ -808,7 +808,7 @@ test('模型池：addPoolEntry——追加末尾（复合键重复拒绝、空�
   assert.equal(api.addPoolEntry(base, 'nope', { provider: 'c', model: 'm-c' }), base, '未知 kind 原引用');
 });
 
-test('模型池：poolViewRows——行序＝数组序（固定位置，用户裁决 2026-12-02 20:03）；未注册组合防御性按 providers 序追加尾部；「无模型」行；stale 保留', () => {
+test('模型池：poolViewRows——行序＝数组序（固定位置，设计决定（2026-12-02） 20:03）；未注册组合防御性按 providers 序追加尾部；「无模型」行；stale 保留', () => {
   const providers = [
     { id: 'pb', name: 'PB', models: [{ id: 'mb2' }, { id: 'mb1' }] },
     { id: 'pa', name: 'PA', models: [{ id: 'ma1' }, { id: 'ma2' }] },
@@ -872,7 +872,7 @@ test('模型池：expandPoolList——存储条目在前保序保 enabled；缺�
   assert.deepEqual(api.expandPoolList(null, []), [], '非数组输入 → 空数组');
 });
 
-test('模型池：平铺行序——行序＝数组序（未勾行原位不沉底）；跨 provider 拖动改变数组序（用户裁决 2026-12-02 22:38「全局池不能按 provider 聚类分块，因为要能够给 api 排顺序」）', () => {
+test('模型池：平铺行序——行序＝数组序（未勾行原位不沉底）；跨 provider 拖动改变数组序（设计决定（2026-12-02） 22:38「全局池不能按 provider 聚类分块，因为要能够给 api 排顺序」）', () => {
   const providers = [
     { id: 'pa', models: [{ id: 'ma1' }, { id: 'ma2' }] },
     { id: 'pb', models: [{ id: 'mb1' }] },
@@ -897,7 +897,7 @@ test('模型池：平铺行序——行序＝数组序（未勾行原位不沉�
   assert.deepEqual(rows.map((r) => `${r.provider}·${r.model}:${r.checked ? 1 : 0}`), ['pa·ma2:0', 'pb·mb1:0', 'pa·ma1:1'], '三行跨 provider 完全交错（pa-pb-pa）；未勾行原位不沉底');
 });
 
-test('模型池：setPoolEntryChecked——在池原位翻转 enabled（其他行索引不变，用户裁决 2026-12-02 20:03 勾选零移动）、全量数组勾选不追加、空字段拒绝', () => {
+test('模型池：setPoolEntryChecked——在池原位翻转 enabled（其他行索引不变，设计决定（2026-12-02） 20:03 勾选零移动）、全量数组勾选不追加、空字段拒绝', () => {
   const base = { logic: [{ provider: 'a', model: 'm-a' }, { provider: 'b', model: 'm-b' }], normal: [], multimodal: [] };
   const off = api.setPoolEntryChecked(base, 'logic', 'a', 'm-a', false);
   assert.deepEqual(off.logic, [{ provider: 'a', model: 'm-a', enabled: false }, { provider: 'b', model: 'm-b' }], '在池取消：enabled=false、顺序不变');
@@ -1172,13 +1172,13 @@ test('模型池面板渲染：portal 独立浮层（mask＋dialog）；六选项
     assert.match(tabTexts, new RegExp(label), `选项卡栏应含 ${label}`);
   }
   // 默认逻辑型页：行序＝数组序＋兜底尾部（此 harness 直塞未展开数组）——p1·m1（数组内、可拖、手柄 aria 正确）在前，
-  // p1·m1b / p2·m2 为防御性兜底行（poolIndex=-1，不可拖）；平铺无组头（用户裁决 2026-12-02 22:38）
+  // p1·m1b / p2·m2 为防御性兜底行（poolIndex=-1，不可拖）；平铺无组头（设计决定（2026-12-02） 22:38）
   const logicTexts = texts(tree).join(' ');
   assert.match(logicTexts, /逻辑型任务/, '默认页显示逻辑型池');
   assert.match(logicTexts, /已勾选 1 \/ 共 3 项/, '计数：已勾选 1 / 共 3');
   assert.doesNotMatch(logicTexts, /未勾选项灰显在下方/, '「未勾选项灰显在下方」旧分组文案已废除');
   const heads = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'pool-group-head');
-  assert.equal(heads.length, 0, '组头废除（用户裁决 2026-12-02 22:38）：平铺列表无「provider 名＋N 项（M 启用）」组头行');
+  assert.equal(heads.length, 0, '组头废除（设计决定（2026-12-02） 22:38）：平铺列表无「provider 名＋N 项（M 启用）」组头行');
   assert.doesNotMatch(logicTexts, /项（\d 启用）/, '组头计数文案「N 项（M 启用）」不再出现');
   const rows = poolRowSummaries(tree);
   assert.deepEqual(rows.map((r) => r.key), ['p1·m1', 'p1·m1b', 'p2·m2'], '三行＝平铺数组序（数组行在前，兜底行按 providers 序追加尾部）');
@@ -1228,7 +1228,7 @@ test('模型池面板渲染：portal 独立浮层（mask＋dialog）；六选项
   assert.equal(switchRows[1].p.style.opacity, '0.45', '不勾＝整行灰');
 });
 
-test('模型池面板：池页勾选——在池原位翻转（行位置零移动）、不在池追加末尾并置脏；手柄 Alt+↓ 移到相邻数组行；未勾选的数组行同样可拖（固定位置，用户裁决 2026-12-02 20:03）', () => {
+test('模型池面板：池页勾选——在池原位翻转（行位置零移动）、不在池追加末尾并置脏；手柄 Alt+↓ 移到相邻数组行；未勾选的数组行同样可拖（固定位置，设计决定（2026-12-02） 20:03）', () => {
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.apiSwitches] = { value: [] };
@@ -1266,7 +1266,7 @@ test('模型池面板：池页勾选——在池原位翻转（行位置零移�
   rows = poolRowSummaries(tree);
   const unchecked = rows.find((r) => !r.checked);
   assert.ok(unchecked, '存在未勾选行');
-  assert.equal(unchecked.draggable, true, '未勾选的数组行同样可拖（用户裁决 2026-12-02 20:03）');
+  assert.equal(unchecked.draggable, true, '未勾选的数组行同样可拖（设计决定（2026-12-02） 20:03）');
   assert.notEqual(unchecked.handle, null, '未勾选行有真实手柄（aria-label）');
   // 无 Alt 的方向键不动作
   const handleB = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 b · mb');
@@ -1407,7 +1407,7 @@ test('总开关页时间条：p2 与 p1 同有勾选框（2026-12-03 无「未�
   assert.equal(start.p.style.left, `${(120 / 1440) * 100}%`, '滑块中心与段起点同一比例（对齐）');
   assert.equal(end.p.style.left, `${(360 / 1440) * 100}%`, '滑块中心与段终点同一比例');
   assert.equal(start.p.style.border, '2px solid #222', '滑块深色边框，绿/灰两段都对比清晰');
-  // 阴阳配色（用户裁决 2026-12-02 12:06）：手柄两半＝它面朝的那一侧；中缝 1px #222；不再单色白芯
+  // 阴阳配色（设计决定（2026-12-02） 12:06）：手柄两半＝它面朝的那一侧；中缝 1px #222；不再单色白芯
   const yinYang = (left, right) => `linear-gradient(90deg, ${left} 0 calc(50% - 0.5px), #222 calc(50% - 0.5px) calc(50% + 0.5px), ${right} calc(50% + 0.5px) 100%)`;
   assert.equal(start.p.style.backgroundColor, undefined, '手柄不再单色白芯（改阴阳 gradient）');
   assert.equal(start.p.style.backgroundImage, yinYang('#1f7a47', '#d9d9d9'), '起点滑块：左半绿（面朝左侧可用段）右半灰（面朝右侧禁用段）');
@@ -1461,7 +1461,7 @@ test('总开关页时间条：p2 与 p1 同有勾选框（2026-12-03 无「未�
   assert.deepEqual(payload.apiSwitches[0].disabledWindows, ['02:00-10:00'], '保存前合并相邻段并格式化');
 });
 
-test('总开关页段标签：起止为可手输文本框（用户裁决 2026-12-02「禁用段的两个时间点允许手动输入，这样更精确」）——受控值取段数据、aria/形态；输入中不写回；blur/Enter 合法写回；非法恢复并 role=alert；起止相同拒绝；滑块与输入框互相同步；跨零点段显示原值', () => {
+test('总开关页段标签：起止为可手输文本框（设计决定（2026-12-02）「禁用段的两个时间点允许手动输入，这样更精确」）——受控值取段数据、aria/形态；输入中不写回；blur/Enter 合法写回；非法恢复并 role=alert；起止相同拒绝；滑块与输入框互相同步；跨零点段显示原值', () => {
   // ① 纯函数 parseBoundInput：与服务端 validateTimeSegment 同口径（格式 / 起点上限 23:59 / 终点 24 只接受 24:00 / 起止须不同）
   assert.deepEqual(api.parseBoundInput('02:00', 'start', 360), { ok: true, minute: 120 });
   assert.deepEqual(api.parseBoundInput('2:05', 'end', 120), { ok: true, minute: 125 }, '小时可单位数（分钟两位）');
@@ -1656,7 +1656,7 @@ test('总开关页：表内已失效 provider（不在 providers 清单）仍展
   assert.match(texts(rows[1]).join(' '), /gone\s*（已失效）/);
 });
 
-test('总开关页两层（用户裁决 2026-12-02）：provider 块头＋API 行（继承/独立、勾选、时间条）；勾选→默认展开、未勾→默认折叠；继承态只读镜像；provider 未勾时 API 行灰；折叠覆盖记住用户选择', () => {
+test('总开关页两层（设计决定（2026-12-02））：provider 块头＋API 行（继承/独立、勾选、时间条）；勾选→默认展开、未勾→默认折叠；继承态只读镜像；provider 未勾时 API 行灰；折叠覆盖记住用户选择', () => {
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.activeTab] = { value: 'switches' };
@@ -1991,7 +1991,7 @@ test('模型池弹层：六选项卡结构（tablist＋tabpanel，mapping 插在
   const tablist = findNode(tree, (n) => n.p?.role === 'tablist');
   assert.ok(tablist, '缺选项卡栏（role=tablist）');
   const tabs = tablist.c.filter((n) => n.p?.role === 'tab');
-  assert.deepEqual(tabs.map((t) => texts(t).join('')), ['逻辑型', '普通', '多模态', 'agent 类型映射', 'API 总开关', '生效预览'], '六个选项卡顺序与文案（用户裁决 2026-12-02「全局模型池再加一页」）');
+  assert.deepEqual(tabs.map((t) => texts(t).join('')), ['逻辑型', '普通', '多模态', 'agent 类型映射', 'API 总开关', '生效预览'], '六个选项卡顺序与文案（设计决定（2026-12-02）「全局模型池再加一页」）');
   assert.deepEqual(tabs.map((t) => t.p['aria-selected']), [true, false, false, false, false, false], '默认选中逻辑型');
   assert.deepEqual(tabs.map((t) => t.p['data-tab']), ['logic', 'normal', 'multimodal', 'mapping', 'switches', 'preview'], '选项卡 id 顺序');
   assert.deepEqual(tabs.map((t) => t.p['aria-controls']), ['mp-panel-logic', 'mp-panel-normal', 'mp-panel-multimodal', 'mp-panel-mapping', 'mp-panel-switches', 'mp-panel-preview'], 'aria-controls 指向各面板 id');
@@ -2683,7 +2683,7 @@ test('会话池面板方向键：表格内 ↑/↓ 在相邻行间移动焦点�
   }
 });
 
-/* ---------- 会话池继承链（用户裁决 2026-12-02：全局普通池 → 主对话 → 团队席 → 任务席） ---------- */
+/* ---------- 会话池继承链（设计决定（2026-12-02）：全局普通池 → 主对话 → 团队席 → 任务席） ---------- */
 
 test('继承链：useSystem=true 时主对话列按 provider::model 镜像全局普通池；团队席镜像主对话；任务席镜像团队席', () => {
   const harness = createHookHarness();
@@ -2754,7 +2754,7 @@ test('服务端 resolveEffectiveApis 继承链：任务席默认继承团队席�
   assert.deepEqual(pool.resolveEffectiveApis(taskOnly), { main: [{ name: 'a', value: 'a' }], team: [{ name: 'a', value: 'a' }], task: [{ name: 'a', value: '' }] }, '任务席独立为空 → 团队席仍继承 main');
 });
 
-/* ---------- 会话池粒度改 API（用户裁决 2026-12-02「粒度必须是 api」）：命中键、分组渲染、旧 provider 级组头 ---------- */
+/* ---------- 会话池粒度改 API（设计决定（2026-12-02）「粒度必须是 api」）：命中键、分组渲染、旧 provider 级组头 ---------- */
 
 test('sessionPoolAllows：provider::model 精确命中；裸 provider 旧值命中该 provider 全部 model；null 恒放行', () => {
   const set = new Set(['p1::m1', 'p-legacy']);
@@ -2969,7 +2969,7 @@ test('生效预览：会话池按 provider::model 精确过滤（同 provider �
     ['p1·m1', 'p2·m2'], 'p1::m1 精确命中、p1::m2 同 provider 不同 model 不命中、p2::m2 靠旧裸 provider 值命中');
 });
 
-/* ---------- ⑪ 模型库跟随（2026-12-03 用户令「系统模型库变化后模型池第一时间获悉并跟随」） ---------- */
+/* ---------- ⑪ 模型库跟随（2026-12-03 设计决定「系统模型库变化后模型池第一时间获悉并跟随」） ---------- */
 
 /** 带可控版本号的 fetch 替身：box.version 由测试改；`config.version` 按 box.version 应答；
  *  `providers.list` 按 box.providers 应答并计数（box.providersCalls）；其余方法走 base 应答（缺省 ok:false）。

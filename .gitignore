@@ -5,3 +5,6 @@ state/
 
 .test-home/
 *.tgz
+
+# internal probe evidence (not published)
+reports/
