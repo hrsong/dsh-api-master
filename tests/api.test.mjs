@@ -873,6 +873,55 @@ test('modelPool.set：disabledWindows 校验——非数组/非法段/零长段 
   assert.deepEqual(got.json.data.apiSwitches[0].disabledWindows, ['12:00-14:00', '22:00-06:30'], '保存前归一：重叠/相邻合并、跨零点接回一段、按起点排序');
 });
 
+/* ---------- ④b 静默重试提示（modelPool.silentNotices.set，2026-12-08 新端点） ---------- */
+
+test('modelPool.silentNotices.set：单键写读现值整存；池数据原样保留；缺参 400；modelPool.get 回读开关值', async () => {
+  const dir = tmpDir();
+  const { handler } = makeHandler({ modelPoolStatePath: path.join(dir, 'model-pool.json') });
+  // 缺参 → 400
+  const missing = await call(handler, { method: 'modelPool.silentNotices.set', params: {} });
+  assert.equal(missing.status, 400);
+  assert.match(missing.json.error, /requires \{ silentNotices: boolean \}/);
+  const wrongType = await call(handler, { method: 'modelPool.silentNotices.set', params: { silentNotices: 'yes' } });
+  assert.equal(wrongType.status, 400, '非布尔 → 400');
+  // 先存一份池数据，再单键开静默：池/开关数据必须原样保留（只翻一键）
+  await call(handler, { method: 'modelPool.set', params: modelPoolPayload() });
+  const on = await call(handler, { method: 'modelPool.silentNotices.set', params: { silentNotices: true } });
+  assert.equal(on.status, 200);
+  assert.equal(on.json.data.saved, true);
+  assert.equal(on.json.data.silentNotices, true);
+  assert.ok(Number.isFinite(on.json.data.updatedAt), '返回 updatedAt 盖戳');
+  const afterOn = (await call(handler, { method: 'modelPool.get', params: {} })).json.data;
+  assert.equal(afterOn.silentNotices, true, 'modelPool.get 回读开关值（UI 镜像源）');
+  assert.deepEqual(afterOn.apiSwitches, modelPoolPayload().apiSwitches.map((sw) => ({ ...sw })), 'apiSwitches 原样保留');
+  assert.deepEqual(afterOn.pools, modelPoolPayload().pools, 'pools 原样保留');
+  // 关静默：开关清除（键缺席＝false），池数据仍在
+  const off = await call(handler, { method: 'modelPool.silentNotices.set', params: { silentNotices: false } });
+  assert.equal(off.status, 200);
+  assert.equal(off.json.data.silentNotices, false);
+  const afterOff = (await call(handler, { method: 'modelPool.get', params: {} })).json.data;
+  assert.equal(afterOff.silentNotices === true, false, '关闭后读取＝false（键缺席＝缺省关）');
+  assert.equal(afterOff.apiSwitches.length, 1, '池数据仍保留');
+});
+
+test('modelPool.set：不携带 silentNotices 的保存保留已开开关（粘滞）；显式携带 false/true 照写（回归防误清）', async () => {
+  const dir = tmpDir();
+  const { handler } = makeHandler({ modelPoolStatePath: path.join(dir, 'model-pool.json') });
+  await call(handler, { method: 'modelPool.silentNotices.set', params: { silentNotices: true } });
+  // 不带键的整配置覆盖写（如池保存/池清洗）→ 开关保留（若被清即本用例红）
+  const save = await call(handler, { method: 'modelPool.set', params: modelPoolPayload() });
+  assert.equal(save.status, 200);
+  const kept = (await call(handler, { method: 'modelPool.get', params: {} })).json.data;
+  assert.equal(kept.silentNotices, true, 'modelPool.set 未携带键 → 保留盘上现值（粘滞）');
+  // 显式携带 → 照写
+  await call(handler, { method: 'modelPool.set', params: { ...modelPoolPayload(), silentNotices: false } });
+  const cleared = (await call(handler, { method: 'modelPool.get', params: {} })).json.data;
+  assert.equal(cleared.silentNotices === true, false, '显式 false → 清除');
+  await call(handler, { method: 'modelPool.set', params: { ...modelPoolPayload(), silentNotices: true } });
+  const reSet = (await call(handler, { method: 'modelPool.get', params: {} })).json.data;
+  assert.equal(reSet.silentNotices, true, '显式 true → 开启');
+});
+
 /* ---------- ⑤ 普通池双向同步（allowedModels.get/set） ---------- */
 
 test('allowedModels.get：settings 服务命中 → source=settings（含 enabled、allowedModels、revision、writable）', async () => {

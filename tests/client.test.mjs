@@ -175,7 +175,7 @@ test('factory 产出 apply 与可复用的导出面；inject=["slots"]（super-m
   assert.equal(typeof api.addPresetMapping, 'function', 'Preset 映射纯函数导出');
   assert.equal(typeof api.buildPresetTaskMapPayload, 'function');
   assert.equal(api.API_PATH, '/api/api-master/api');
-  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'pool.list', 'modelPool.get', 'modelPool.set', 'allowedModels.get', 'allowedModels.set', 'presetTaskMap.get', 'presetTaskMap.set', 'presets.list', 'killswitch.get', 'killswitch.set', 'config.version']);
+  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'pool.list', 'modelPool.get', 'modelPool.set', 'modelPool.silentNotices.set', 'allowedModels.get', 'allowedModels.set', 'presetTaskMap.get', 'presetTaskMap.set', 'presets.list', 'killswitch.get', 'killswitch.set', 'config.version']);
 });
 
 /* ---------- ② 三槽注册＋激活标记 ---------- */
@@ -1192,6 +1192,8 @@ function modelDialogCells() {
     expandedOverrides: 32, // 总开关 provider 块折叠覆盖（用户手动展开/折叠偏好，2026-12-02 追加裁决）
     killDisabled: 33, killBusy: 34, // 停用插件开关镜像＋set 在途（2026-12-03 追加，尾部保索引）
     catalogVersionRef: 35, catalogStale: 36, // 2026-12-03 模型库跟随：上次见过的 config.version（useRef）＋ dirty 暂缓提示（useState）
+    // 载入 effect:37、轮询 effect:38、焦点 effect:39、拉取 effect:40（既有四个 useEffect，占位无名）；
+    silentNotices: 41, silentBusy: 42, // 静默重试提示镜像＋set 在途（2026-12-08 追加，组件全部 hook 之后＝真尾部保索引）
   };
 }
 function renderModelDialog(harness, { open = true } = {}) {
@@ -1941,6 +1943,129 @@ test('停用插件开关：killswitch.set 失败 → 不动镜像，error 行如
   }
   assert.equal(harness.cells[index.killDisabled].value, false, '失败 → 镜像不动');
   assert.match(String(harness.cells[index.error].value), /停用开关切换失败/, 'error 行如实提示');
+});
+
+test('静默重试提示：选项卡栏上方工具条渲染（勾选框＋标签＋说明句）；勾选即发 modelPool.silentNotices.set 并镜像＋toast；再切回恢复', async () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.open] = { value: true };
+  const tree = renderModelDialog(harness);
+  const row = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'silent-toggle');
+  assert.ok(row, '选项卡栏上方工具条存在静默重试提示行');
+  let checkbox = findNode(row, (n) => n.p?.['data-dsh-model-pool'] === 'silent-checkbox');
+  assert.ok(checkbox, '静默重试提示勾选框存在');
+  assert.equal(checkbox.p.type, 'checkbox', 'checkbox 控件');
+  assert.equal(checkbox.p.checked, false, '缺省未勾（存储缺键＝false）');
+  assert.equal(checkbox.p['aria-label'], '静默重试提示', 'aria 标签');
+  assert.match(texts(row).join(''), /静默重试提示/, '标签文案');
+  const hint = findNode(row, (n) => n.p?.['data-dsh-model-pool'] === 'silent-hint');
+  assert.match(texts(hint).join(''), /尝试与失败提示不再显示在对话里/, '一句说明交代静默范围');
+
+  // 勾选 → modelPool.silentNotices.set {silentNotices:true} → 镜像置位＋toast（即时保存：服务端单键写）
+  const box = makeFetch({ 'modelPool.silentNotices.set': { saved: true, silentNotices: true, updatedAt: 1 } });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = box.fetchImpl;
+  try {
+    checkbox.p.onChange();
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.deepEqual(box.calls.map((c) => c.method), ['modelPool.silentNotices.set'], '勾选即保存（独立单键端点，不带池/开关数据）');
+  assert.deepEqual(box.calls[0].params, { silentNotices: true }, 'set 参数＝{silentNotices:true}');
+  assert.equal(harness.cells[index.silentNotices].value, true, 'set 成功 → 镜像置位');
+  assert.equal(harness.cells[index.silentBusy].value, false, '请求完成后 silentBusy 复位');
+  assert.equal(harness.cells[index.dirty].value !== true, true, '即时保存不置 dirty（不属于面板未保存改动）');
+  const treeOn = renderModelDialog(harness);
+  checkbox = findNode(findNode(treeOn, (n) => n.p?.['data-dsh-model-pool'] === 'silent-toggle'), (n) => n.p?.['data-dsh-model-pool'] === 'silent-checkbox');
+  assert.equal(checkbox.p.checked, true, '开关勾选＝静默态');
+  assert.match(texts(findNode(treeOn, (n) => n.p?.['data-dsh-model-pool'] === 'toast')).join(''), /已静默/, 'toast 提示已静默');
+
+  // 再切回 → {silentNotices:false} → 镜像复位＋恢复 toast
+  const box2 = makeFetch({ 'modelPool.silentNotices.set': { saved: true, silentNotices: false, updatedAt: 2 } });
+  globalThis.fetch = box2.fetchImpl;
+  try {
+    checkbox.p.onChange();
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.deepEqual(box2.calls.map((c) => c.method), ['modelPool.silentNotices.set']);
+  assert.deepEqual(box2.calls[0].params, { silentNotices: false });
+  assert.equal(harness.cells[index.silentNotices].value, false, '恢复 → 镜像复位');
+  const treeOff = renderModelDialog(harness);
+  assert.match(texts(findNode(treeOff, (n) => n.p?.['data-dsh-model-pool'] === 'toast')).join(''), /已恢复显示/, 'toast 提示恢复');
+});
+
+test('静默重试提示：modelPool.silentNotices.set 失败 → 不动镜像，error 行如实提示（checkbox 视觉保持旧值）', async () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.open] = { value: true };
+  const tree = renderModelDialog(harness);
+  const checkbox = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'silent-checkbox');
+  const failing = async () => ({ json: async () => ({ ok: false, error: 'invalid model pool: silentNotices must be a boolean' }) });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = failing;
+  try {
+    checkbox.p.onChange();
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(harness.cells[index.silentNotices].value, false, '失败 → 镜像不动');
+  assert.equal(harness.cells[index.silentBusy].value, false, '失败 → 在途复位');
+  assert.match(String(harness.cells[index.error].value), /静默重试提示切换失败/, 'error 行如实提示');
+});
+
+test('静默重试提示：打开拉取 modelPool.get silentNotices:true → 勾选镜像置位；缺键 → 未勾选', async () => {
+  const harness = createHookHarness();
+  renderModelDialog(harness, { open: true });
+  const effects = activeEffects(harness);
+  const fetchBox = makeFetch({
+    'killswitch.get': { disabled: false, markerPath: 'C:/x/api-master.disabled' },
+    'modelPool.get': { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] }, silentNotices: true },
+    'allowedModels.get': { source: 'none', enabled: false, allowedModels: [] },
+    'providers.list': [],
+    'presetTaskMap.get': { map: {}, taskKinds: ['logic', 'normal', 'multimodal'] },
+    'presets.list': { source: 'unavailable', presets: [] },
+    'pool.list': [],
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetchBox.fetchImpl;
+  try {
+    effects.forEach((fn, i) => { if (i !== 0) { try { fn(); } catch {} } });
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const index = modelDialogCells();
+  assert.equal(harness.cells[index.silentNotices].value, true, 'silentNotices:true → 勾选镜像置位');
+  const treeOn = renderModelDialog(harness);
+  const checkboxOn = findNode(treeOn, (n) => n.p?.['data-dsh-model-pool'] === 'silent-checkbox');
+  assert.equal(checkboxOn.p.checked, true, '渲染勾选态');
+
+  // 缺键（旧文件/未配置）→ 未勾选
+  const harness2 = createHookHarness();
+  renderModelDialog(harness2, { open: true });
+  const effects2 = activeEffects(harness2);
+  const fetchBox2 = makeFetch({
+    'killswitch.get': { disabled: false, markerPath: 'C:/x/api-master.disabled' },
+    'modelPool.get': { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } },
+    'allowedModels.get': { source: 'none', enabled: false, allowedModels: [] },
+    'providers.list': [],
+    'presetTaskMap.get': { map: {}, taskKinds: ['logic', 'normal', 'multimodal'] },
+    'presets.list': { source: 'unavailable', presets: [] },
+    'pool.list': [],
+  });
+  globalThis.fetch = fetchBox2.fetchImpl;
+  try {
+    effects2.forEach((fn, i) => { if (i !== 0) { try { fn(); } catch {} } });
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const index2 = modelDialogCells();
+  assert.equal(harness2.cells[index2.silentNotices].value, false, '存储缺键 → 未勾选（缺省 false＝现状）');
 });
 
 test('模型池面板：保存 → 并行 modelPool.set（全量）＋ allowedModels.set（普通池导出写回）；写回降级时 toast 如实提示', async () => {

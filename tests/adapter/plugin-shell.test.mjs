@@ -556,6 +556,36 @@ test('⑧ api-master apply 内挂钩子：apply 后 ctx 上有 llm/stream 与 se
   }
 });
 
+// ———— ⑨ 静默重试提示（2026-12-08，全局池开关 silentNotices → 过程播报整体不发）————
+test('⑨ 静默重试提示：createHookAdapter 装配的 reader 直读 modelPool.silentNotices——true 时 core.emitNotice 整体静默（零 append 零 stdout）；未配置/关闭照常；静默期不占去重窗口', async () => {
+  const { adapter, modelPoolStore, dir } = makeAdapter('silent');
+  try {
+    // reader 在场但模型池未配置（get()=null）→ fail-open 照常播报（缺省 false＝现状）
+    const sink0 = [];
+    core.emitNotice('正在尝试 p / m…', { session: { append: (t, d) => { sink0.push([t, d]); } }, sessionId: 's-silent0', kind: 'trying:p::m', delayMs: 1 });
+    assert.equal(sink0.length, 2, '模型池未配置 → 照常播报（缺省 false，fail-open 与池消费面同口径）');
+    // 经真实 store 开静默（端到端：store.set → reader.modelPool() 现读）
+    await modelPoolStore.set({ apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] }, silentNotices: true });
+    const sink = [];
+    const before = logs.length;
+    core.emitNotice('正在尝试 p / m…', { session: { append: (t, d) => { sink.push([t, d]); } }, sessionId: 's-silent1', kind: 'trying:p::m', delayMs: 1 });
+    assert.equal(sink.length, 0, '静默开：零 command 对（不建 commandId、不发 command/run+done）');
+    assert.equal(logs.length, before, '静默开：零 stdout');
+    // 关静默 → 同会话同文案立即发出（静默期未占去重窗口）且结构正确
+    await modelPoolStore.set({ apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] }, silentNotices: false });
+    core.emitNotice('正在尝试 p / m…', { session: { append: (t, d) => { sink.push([t, d]); } }, sessionId: 's-silent1', kind: 'trying:p::m', delayMs: 1 });
+    assert.equal(sink.length, 2, '静默关：一对 command/run+done（静默期未写去重窗口，关闭后立即可发）');
+    assert.equal(sink[0][0], 'command/run', '先 run');
+    assert.equal(sink[1][0], 'command/done', '后 done');
+    assert.equal(sink[1][1].text, '正在尝试 p / m…', '摘要＝提示正文');
+    assert.equal(logs.length, before + 1, '静默关：stdout 照常');
+    // 回归红线：若 emitNotice 里的静默判断被删，本用例第二段（零 append 零 stdout）即红
+  } finally {
+    adapter.detach();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // ———— 事件订阅（v4.23.0：原 tests/model-switch-signal.test.mjs 十例并入；mock 照搬，import 改指适配器）————
 // 对象：attach 内第二处监听 ctx.root.on('session/event') → leader 的 model/selection 镜像进状态文件
 // mainApis 分槽（source='model-selection-event'），台账经 config.signalLedgerPath 注入临时文件。

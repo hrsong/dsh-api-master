@@ -2379,3 +2379,43 @@ test('UDG-7 既定效果：面板写的停用标志（配置注入路径）→ �
     h.setDisableMarkerPath('');
   }
 });
+
+// —— 静默重试提示（2026-12-08，全局池开关 silentNotices → emitNotice 收口静默）——
+test('S1 静默重试提示：poolReader.modelPool().silentNotices=true → emitNotice 整体不发（零 append 零 stdout）；false/未注入照常；静默期不占去重窗口；开关读取异常按未静默', () => {
+  const prevReader = h.getPoolReader();
+  const mkSession = () => { const arr = []; return { arr, s: { append(type, data) { arr.push({ type, data }); return { type, data }; }, snapshotEvents: () => [] } }; };
+  try {
+    // 未注入 reader（headless/直调）→ fail-open 照常播报（缺省 false＝现状）
+    h.setPoolReader(null);
+    const a0 = mkSession();
+    let mark = logs.length;
+    h.emitNotice('S1 文案A', { session: a0.s, sessionId: 's-s1-a0', delayMs: 1 });
+    assert.equal(a0.arr.length, 2, '未注入 reader → 照常播报（一对 command/run+done）');
+    assert.equal(logs.length, mark + 1, '未注入 reader → stdout 照常');
+    // 注入 silentNotices:true 的模型池 → 整体不发（回归红线：删掉 emitNotice 里的静默判断即本段红）
+    h.setPoolReader({ modelPool: () => ({ silentNotices: true }) });
+    const a1 = mkSession();
+    mark = logs.length;
+    h.emitNotice('S1 文案A', { session: a1.s, sessionId: 's-s1-a1', delayMs: 1 });
+    assert.equal(a1.arr.length, 0, '静默开：零 append（不建 commandId、不发 command/run+done）');
+    assert.equal(logs.length, mark, '静默开：零 stdout');
+    // 静默开＋无 session 句柄路径：stdout 同样不发（整体不发，非仅 UI）
+    mark = logs.length;
+    h.emitNotice('S1 文案B', { sessionId: 's-s1-a1', delayMs: 1 });
+    assert.equal(logs.length, mark, '静默开：无 session 句柄路径的 stdout 同样不发');
+    // 关静默 → 同文案立即可发（静默期未写去重窗口/seen，关闭后不被压制）
+    h.setPoolReader({ modelPool: () => ({ silentNotices: false }) });
+    const a2 = mkSession();
+    mark = logs.length;
+    h.emitNotice('S1 文案A', { session: a2.s, sessionId: 's-s1-a2', delayMs: 1 });
+    assert.equal(a2.arr.length, 2, '静默关：恢复一对 command/run+done');
+    assert.equal(logs.length, mark + 1, '静默关：stdout 恢复');
+    // 开关读取异常（reader.modelPool 抛错）→ 按未静默播报，不把开关自身的错抛给请求链
+    h.setPoolReader({ get modelPool() { throw new Error('boom'); } });
+    const a3 = mkSession();
+    h.emitNotice('S1 文案C', { session: a3.s, sessionId: 's-s1-a3', delayMs: 1 });
+    assert.equal(a3.arr.length, 2, '开关读取异常 → 按未静默播报（fail-open，不阻断）');
+  } finally {
+    h.setPoolReader(prevReader);
+  }
+});

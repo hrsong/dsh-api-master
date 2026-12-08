@@ -672,3 +672,53 @@ test('computeCandidates（disabledWindows 口径）：落在禁用段的 provide
   assert.deepEqual(morning.logic.rows.map((e) => e.provider), ['a', 'b', 'c'], '10:00：a、b 段外，c 旧 window 窗内 → 全可用');
   assert.deepEqual(morning.logic.excluded, []);
 });
+
+/* ---------- 静默重试提示开关（silentNotices，2026-12-08 新增可选键） ---------- */
+
+test('silentNotices schema：缺键/null 放行（旧文件兼容）；非布尔拒；normalize 只在 true 时落键（false/缺省＝存储形态零变化）', () => {
+  assert.equal(validateModelPool(samplePool()).ok, true, '旧形态无此键 → 校验通过（schema 兼容）');
+  assert.equal(validateModelPool(samplePool({ silentNotices: null })).ok, true, 'null 视作缺省放行');
+  assert.equal(validateModelPool(samplePool({ silentNotices: true })).ok, true);
+  assert.equal(validateModelPool(samplePool({ silentNotices: false })).ok, true);
+  const bad = validateModelPool(samplePool({ silentNotices: 'yes' }));
+  assert.equal(bad.ok, false, '非布尔拒收');
+  assert.ok(bad.errors.some((e) => e.includes('silentNotices')), '错误信息指名 silentNotices');
+  const off = normalizeModelPool(samplePool()).data;
+  assert.equal(Object.prototype.hasOwnProperty.call(off, 'silentNotices'), false, '缺省 → 不落键（旧存储形态不变）');
+  assert.equal(Object.prototype.hasOwnProperty.call(normalizeModelPool(samplePool({ silentNotices: false })).data, 'silentNotices'), false, '显式 false → 不落键');
+  const on = normalizeModelPool(samplePool({ silentNotices: true })).data;
+  assert.equal(on.silentNotices, true, 'true → 落键');
+  assert.deepEqual(on.apiSwitches, normalizeModelPool(samplePool()).data.apiSwitches, '开关键不影响其余归一');
+});
+
+test('silentNotices store：可写可读、落盘、回载保持；未携带键的覆盖写粘滞保留现值；显式 false 清除；旧文件（无此键）回载不报错', async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, 'mp-silent.json');
+  const store = createModelPoolStore({ statePath });
+  // 未配置 → get() 返回 null → 读开关＝false（缺省）
+  assert.equal(store.get()?.silentNotices === true, false, '未配置 → false');
+  // 写 true → 读 true → 落盘 → 回载保持
+  const saved = await store.set({ ...samplePool(), silentNotices: true });
+  assert.equal(saved.ok, true, JSON.stringify(saved.errors ?? []));
+  assert.equal(saved.data.silentNotices, true);
+  assert.equal(JSON.parse(nodeFs.readFileSync(statePath, 'utf8')).modelPool.silentNotices, true, '落盘含 silentNotices:true');
+  store.load();
+  assert.equal(store.get().silentNotices, true, '回载保持');
+  // 不携带此键的覆盖写（池保存/池清洗等内部写方）→ 粘滞保留 true（若被清即本用例红）
+  const kept = await store.set(samplePool());
+  assert.equal(kept.ok, true);
+  assert.equal(kept.data.silentNotices, true, '未携带键的 set 保留盘上现值');
+  store.load();
+  assert.equal(store.get().silentNotices, true, '粘滞保留后回载仍是 true');
+  // 显式 false → 清除（键不落盘＝缺省关）
+  const cleared = await store.set({ ...samplePool(), silentNotices: false });
+  assert.equal(cleared.ok, true);
+  assert.equal(Object.prototype.hasOwnProperty.call(cleared.data, 'silentNotices'), false, '显式 false → 键不落盘');
+  store.load();
+  assert.equal(store.get()?.silentNotices === true, false, '清除后读取＝false');
+  // 旧文件（无此键）回载不报错、读＝false
+  const legacyPath = path.join(dir, 'mp-legacy.json');
+  nodeFs.writeFileSync(legacyPath, JSON.stringify({ version: MODEL_POOL_VERSION, modelPool: samplePool() }), 'utf8');
+  const legacy = createModelPoolStore({ statePath: legacyPath });
+  assert.equal(legacy.get()?.silentNotices === true, false, '旧文件无此键 → false，不报错');
+});
