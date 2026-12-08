@@ -28,6 +28,37 @@ function tmpDir() {
   return nodeFs.mkdtempSync(path.join(os.tmpdir(), 'api-master-pool-'));
 }
 
+/**
+ * 内存文件系统替身（fake fs）：全部 IO 落在 Map 上，**绝不触真实盘**。
+ * 用于「DSH_HOME 未设」这类 target 会指向真实 ~/.dsh 的形态（硬约束：不写真实用户家目录）。
+ * 记录调用轨迹（exists/mkdir/copy/read）供断言「查了谁、复制了谁」。
+ */
+function memoryFs(seed = {}) {
+  const files = new Map(Object.entries(seed));
+  const calls = { exists: [], mkdir: [], copy: [], read: [] };
+  const enoent = (target) => {
+    const err = new Error(`ENOENT: ${target}`);
+    err.code = 'ENOENT';
+    return err;
+  };
+  return {
+    files,
+    calls,
+    existsSync(p) { calls.exists.push(p); return files.has(p); },
+    readFileSync(p) { calls.read.push(p); if (!files.has(p)) throw enoent(p); return files.get(p); },
+    statSync(p) { if (!files.has(p)) throw enoent(p); return {}; },
+    mkdirSync(p) { calls.mkdir.push(p); },
+    copyFileSync(from, to) {
+      calls.copy.push([from, to]);
+      if (!files.has(from)) throw enoent(from);
+      files.set(to, files.get(from));
+    },
+    writeFileSync(p, data) { files.set(p, typeof data === 'string' ? data : String(data)); },
+    renameSync(from, to) { files.set(to, files.get(from)); files.delete(from); },
+    unlinkSync(p) { files.delete(p); },
+  };
+}
+
 /** 合法槽位样板。 */
 function samplePool(overrides = {}) {
   return {
@@ -298,13 +329,17 @@ test('createPoolStore 缺省路径：无 DSH_HOME 时解析为 ~/.dsh/data/plugi
   assert.equal(nodeFs.existsSync(resolved2), false, '双无时不预创建文件');
 });
 
-test('createPoolStore 缺省路径带旧→新迁移：旧家目录有旧名文件且 DSH_HOME 隔离时，启动即复制到新位置', () => {
-  // 回归捕捉点：createPoolStore 默认参数若漏传 legacyFileName（或缺省仍用 DEFAULT_STATE_PATH）→ 不迁移 → 新位置无文件 → 红。
-  // 隔离：只动 process.env 的两个键，用例结束恢复；两个目录都是 tmp。
+test('createPoolStore 缺省路径：设了 DSH_HOME 时即使旧家目录有旧名文件也不迁移（独立实例不继承 ~ 下历史）', () => {
+  // 2026-12-08 新语义（lib/state-path.mjs:65-66 explicitHome 短路）：显式 DSH_HOME＝独立安装，
+  // 不查 legacy、不复制。旧语义「设了 DSH_HOME 仍迁到新位置」已废（用户实测：testkit 独立实例被
+  // 真实家目录的生产配置污染）。迁移只服务 DSH_HOME 未设的「默认安装升级用户」。
+  // 回归捕捉点：把 lib/state-path.mjs 的 explicitHome 短路拿掉 → 旧文件被复制到新位置、store 读到槽位 → 本用例红。
+  // 隔离：DSH_HOME 与 API_MASTER_LEGACY_HOME 都注入 tmp，全程无真实 ~ 读写。
   const newHome = tmpDir();
   const legacyHome = tmpDir();
   const legacyFile = path.join(legacyHome, LEGACY_STATE_FILENAME);
   nodeFs.writeFileSync(legacyFile, JSON.stringify({ version: SCHEMA_VERSION, pools: { 's-mig': { useSystem: false, configureTeam: true, configureTask: false, apis: [] } } }), 'utf8');
+  const legacyBefore = { mtimeMs: nodeFs.statSync(legacyFile).mtimeMs, size: nodeFs.statSync(legacyFile).size };
   const saved = { DSH_HOME: process.env.DSH_HOME, LEGACY: process.env.API_MASTER_LEGACY_HOME };
   process.env.DSH_HOME = newHome;
   process.env.API_MASTER_LEGACY_HOME = legacyHome;
@@ -315,11 +350,55 @@ test('createPoolStore 缺省路径带旧→新迁移：旧家目录有旧名文�
     if (saved.DSH_HOME === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = saved.DSH_HOME;
     if (saved.LEGACY === undefined) delete process.env.API_MASTER_LEGACY_HOME; else process.env.API_MASTER_LEGACY_HOME = saved.LEGACY;
   }
-  const target = path.join(newHome, 'data', 'plugins', 'api-master', STATE_FILE_NAME);
-  assert.equal(store.statePath, target, 'store 落新位置');
-  assert.equal(nodeFs.existsSync(target), true, '旧文件已复制到新位置');
-  assert.equal(nodeFs.existsSync(legacyFile), true, '旧文件保留（可回退）');
-  assert.equal(typeof store.get('s-mig'), 'object', '迁移后数据可读');
+  try {
+    const target = path.join(newHome, 'data', 'plugins', 'api-master', STATE_FILE_NAME);
+    assert.equal(store.statePath, target, 'store 落新位置（<DSH_HOME>/data/plugins/api-master/）');
+    // store 缺省路径就是 resolveStatePath 的结果；显式 DSH_HOME 下该函数必须短路、零 fs 访问（探针 fs 一律抛）
+    const probeFs = {
+      existsSync: () => { throw new Error('显式 DSH_HOME 下不得查 fs'); },
+      mkdirSync: () => { throw new Error('显式 DSH_HOME 下不得建目录'); },
+      copyFileSync: () => { throw new Error('显式 DSH_HOME 下不得复制'); },
+    };
+    assert.equal(store.statePath, resolveStatePath(STATE_FILE_NAME, {
+      env: { DSH_HOME: newHome, API_MASTER_LEGACY_HOME: legacyHome },
+      fs: probeFs,
+      legacyFileName: LEGACY_STATE_FILENAME,
+    }), 'store 缺省路径即 resolveStatePath(...) 的返回值');
+    assert.equal(nodeFs.existsSync(target), false, '旧文件没有被复制到新位置');
+    assert.equal(nodeFs.existsSync(path.dirname(target)), false, '新位置目录都未被创建（迁移块整个跳过）');
+    assert.equal(store.get('s-mig'), null, 'store 启动即空：旧文件内容未被读入');
+    assert.deepEqual(store.snapshot(), {}, '内存 map 为空');
+    assert.equal(store.list().length, 0, 'list 为空');
+    assert.equal(nodeFs.existsSync(legacyFile), true, '旧文件原样保留（可回退）');
+    const legacyAfter = { mtimeMs: nodeFs.statSync(legacyFile).mtimeMs, size: nodeFs.statSync(legacyFile).size };
+    assert.deepEqual(legacyAfter, legacyBefore, '旧文件未被读改（mtime/大小不变）');
+  } finally {
+    nodeFs.rmSync(newHome, { recursive: true, force: true });
+    nodeFs.rmSync(legacyHome, { recursive: true, force: true });
+  }
+});
+
+test('DSH_HOME 未设（默认安装）：旧名文件迁移到新位置，createPoolStore 读到迁移数据（fake fs 内存，零真实家目录 IO）', () => {
+  // 反向用例：迁移只服务「DSH_HOME 未设」的默认安装用户，必须仍然发生（不能把迁移整个关死）。
+  // ⚠该形态 target 会落在真实 ~/.dsh/data/plugins/api-master/——全部 IO 走内存替身，
+  // 硬约束：宁可少测一条，也不碰真实用户家目录。
+  // 回归捕捉点：删除 resolveStatePath 的迁移块（或让其永不复制）→ 目标文件不生成 → 本用例红。
+  const home = os.homedir();
+  const target = path.join(home, '.dsh', 'data', 'plugins', 'api-master', STATE_FILE_NAME);
+  const legacy = path.join(home, LEGACY_STATE_FILENAME);
+  const body = JSON.stringify({ version: SCHEMA_VERSION, pools: { 's-mig': { useSystem: false, configureTeam: true, configureTask: false, apis: [{ name: 'api-x', main: '', team: '', task: '' }] } } });
+  const memFs = memoryFs({ [legacy]: body });
+  const resolved = resolveStatePath(STATE_FILE_NAME, { env: {}, fs: memFs, legacyFileName: LEGACY_STATE_FILENAME });
+  assert.equal(resolved, target, '无 DSH_HOME → 目标 = ~/.dsh/data/plugins/api-master/<新名>');
+  assert.equal(memFs.files.has(target), true, '旧文件已复制到新位置（迁移发生）');
+  assert.equal(memFs.files.get(target), body, '复制内容逐字一致');
+  assert.equal(memFs.files.has(legacy), true, 'COPY 非 MOVE：旧文件保留可回退');
+  assert.deepEqual(memFs.calls.copy, [[legacy, target]], '恰复制一次 legacy → target');
+  // createPoolStore 读同一 fake fs：迁移后的槽位经存储层可读（解析与存储接上，落盘位置一致）
+  const store = createPoolStore({ statePath: resolved, fs: memFs, onDebug: () => {} });
+  assert.equal(store.statePath, target, 'store 落迁移目标');
+  assert.equal(store.get('s-mig')?.apis?.[0]?.name, 'api-x', '迁移数据经 store 可读');
+  assert.equal(store.list().length, 1, '回载槽位数 1');
 });
 
 test('启动横幅：构造时打 `[api-master] state=<path> exists=<bool>`（落盘位置对账）', () => {

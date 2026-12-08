@@ -14,11 +14,44 @@ import path from 'node:path';
 
 import { createApiHandler, createKillswitch, collectProviders, normalizeConfig, resolveCredentialSpec, PROVIDER_CREDENTIAL_MAP, DEEPSEEK_BASE_URL_ENV, API_PATH, DEFAULT_DISABLE_MARKER, createModelPoolStore, DEFAULT_MODEL_POOL_PATH, SUBAGENT_MODEL_SELECTION_NS, apply } from '../lib/index.js';
 import { createPoolStore } from '../lib/pool.mjs';
+import { resolveStatePath } from '../lib/state-path.mjs';
 import { bumpConfig, configVersionNow, configBumpedAt, configBumpSource, resetConfigSignalForTest } from '../lib/config-signal.mjs';
 import { maybeWarmModelListings, sessionModelCurrentOf } from '../lib/adapter/hook-core.mjs';
 
 function tmpDir() {
   return nodeFs.mkdtempSync(path.join(os.tmpdir(), 'api-master-api-'));
+}
+
+/**
+ * 内存 fs：全部 IO 走内存 map，绝不触真实文件系统。
+ * 用于「DSH_HOME 未设」的迁移用例——那时 target 落在真实 ~/.dsh 下，硬约束禁真实家目录 IO。
+ */
+function memFs(initial = {}) {
+  const files = new Map(Object.entries(initial).map(([k, v]) => [path.resolve(k), v]));
+  const calls = { exists: [], copy: [], mkdir: [] };
+  return {
+    files,
+    calls,
+    existsSync(p) {
+      calls.exists.push(path.resolve(String(p)));
+      return files.has(path.resolve(String(p)));
+    },
+    copyFileSync(src, dest) {
+      const s = path.resolve(String(src));
+      const d = path.resolve(String(dest));
+      calls.copy.push([s, d]);
+      files.set(d, files.get(s));
+    },
+    mkdirSync(p) {
+      calls.mkdir.push(path.resolve(String(p)));
+    },
+    /** 断言辅助：读内存 map（非 node:fs）。 */
+    readFileSync(p) {
+      const k = path.resolve(String(p));
+      if (!files.has(k)) throw new Error(`ENOENT (memFs): ${k}`);
+      return files.get(k);
+    },
+  };
 }
 
 function samplePool(overrides = {}) {
@@ -33,7 +66,9 @@ function samplePool(overrides = {}) {
 
 /** 造 handler + 临时存储。env 默认无杀开关变量。 */
 function makeHandler({ env = {}, statePath, modelPoolStatePath, markerPath, getService, includeConfigurable = false, includeUnavailable = false, showUnknown = false, credentialRefs = {}, profileYmlPath = null, fs = undefined } = {}) {
-  const store = createPoolStore({ statePath });
+  // 隔离（硬约束：测试绝不写真实家目录）：未显式给 statePath 时也落临时目录，
+  // 不让 createPoolStore 走缺省解析（缺省 = <DSH_HOME>/data/plugins/api-master/，DSH_HOME 未设时会解析到真实 ~/.dsh）。
+  const store = createPoolStore({ statePath: statePath ?? path.join(tmpDir(), 'pools.json') });
   const modelPoolStore = createModelPoolStore({ statePath: modelPoolStatePath ?? path.join(os.tmpdir(), `api-master-mp-${Math.random().toString(36).slice(2)}.json`) });
   const gate = createKillswitch({ env, markerPath });
   const handler = createApiHandler({ store, modelPoolStore, gate, getService, includeConfigurable, includeUnavailable, showUnknown, credentialRefs, env, profileYmlPath, fs });
@@ -212,15 +247,18 @@ test('providers.list：includeUnavailable=true 调试开关返回全部（附 av
   assert.equal(status, 200);
   assert.deepEqual(json.data, [
     { id: 'deepseek-official', name: 'DeepSeek', active: false, available: false, configurable: false, models: [] },
-    // 未映射 provider（2026-12-03 治本裁决）：不再在源头隐藏；未做凭据探测故 available=true（不误报
-    // 「不可用」），收录闸＝宿主目录非空（本替身 llm 无 listModels → 目录空，仅 includeUnavailable 可见）。
+    // 未映射 provider（2026-12-08 裁决后）：收录闸＝includeUnavailable/showUnknown 显式放行（下方默认面守住
+    // 「不打开开关即不收录」）；未做凭据探测故 available=true（不误报「不可用」），本替身 llm 无 listModels → 目录空。
     { id: 'some-vendor', name: 'Some Vendor', active: true, available: true, configurable: false, models: [] },
   ]);
 });
 
-test('providers.list（既定效果·2026-12-03 事故复刻）：credentialRefs 未映射的 provider，宿主 listModels 返回了模型 → 必须收录（不得静默消失）', async () => {
-  // 事故：生产 yml 新增 ustc-lgj provider 但 api-master credentialRefs 未同步 → providers.list 只剩 4 家，
-  // 池里永远没有它。裁决「修」：收录闸交给宿主 listModels（它自带凭据校验），映射未知不再是隐藏理由。
+test('providers.list（2026-12-08 裁决·齿轮为唯一权威）：credentialRefs 未映射的 provider 即使宿主 listModels 返回模型 → 不收录（2026-12-03 旧裁决作废）', async () => {
+  // 2026-12-08 用户裁决（两次原话）：「齿轮里面打开没有模型，模型池里出现模型，这就是错，没有任何借口。
+  // 一切模型必须以齿轮里为准！」「我的要求说的很明确了，一切以齿轮为准」
+  // → 齿轮（宿主 providers.list 的显示结果）是唯一权威。2026-12-03「未映射 provider 有模型就必须收录、
+  // 不得静默消失」被本裁决覆盖作废：宿主 listModels 返回非空目录 ≠ 齿轮里有（它未必校验凭据），
+  // 未映射＝无法证明可用 → 不收录。
   const llm = {
     listProviders: () => [{ id: 'ustc-ping', name: 'ustc-ping' }, { id: 'ustc-lgj', name: 'ustc-lgj' }],
     listModels: async (provider) => (provider === 'ustc-lgj' ? [{ provider, id: 'deepseek-v4-flash', name: 'deepseek-v4-flash-lgj' }] : [{ provider, id: 'deepseek-v4-flash' }]),
@@ -234,9 +272,26 @@ test('providers.list（既定效果·2026-12-03 事故复刻）：credentialRefs
   const { status, json } = await call(handler, { method: 'providers.list', params: {} });
   assert.equal(status, 200);
   const ids = json.data.map((r) => r.id);
-  assert.ok(ids.includes('ustc-lgj'), `既定效果：未映射但有模型的 provider 必须收录（实际 ${JSON.stringify(ids)}）`);
-  const lgj = json.data.find((r) => r.id === 'ustc-lgj');
-  assert.deepEqual(lgj.models, [{ id: 'deepseek-v4-flash', name: 'deepseek-v4-flash-lgj' }], '模型目录随行带出（池自动跟随的种子）');
+  // 回归捕捉点：收录闸改回 2026-12-03 旧口径（row.models.length > 0 也算收录）→ ustc-lgj 混入 → 本断言红
+  assert.deepEqual(ids, ['ustc-ping'], `齿轮为唯一权威：未登记 provider 不收录，即使宿主返回了非空模型目录（实际 ${JSON.stringify(ids)}）`);
+  assert.equal(json.data.some((r) => r.id === 'ustc-lgj'), false, '未映射 provider 的行不得出现（空壳行也不留）');
+});
+
+test('providers.list（2026-12-08 裁决补面）：includeUnavailable=true 时未映射 provider 仍可见（诊断开关有效）', async () => {
+  // 齿轮裁决不废调试面：诊断开关显式打开时仍可看见未映射 provider（附 available 供甄别），默认仍隐藏。
+  const llm = {
+    listProviders: () => [{ id: 'ghost-um', name: 'ghost-um' }],
+    listModels: async () => [{ provider: 'ghost-um', id: 'gm1' }],
+  };
+  const getService = (n) => (n === 'llm' ? llm : undefined);
+  const shown = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService, includeUnavailable: true });
+  const a = await call(shown.handler, { method: 'providers.list', params: {} });
+  assert.deepEqual(a.json.data.map((r) => r.id), ['ghost-um'], 'includeUnavailable 显式打开 → 未映射 provider 可见');
+  assert.deepEqual(a.json.data[0].models, [{ id: 'gm1', name: 'gm1' }], '诊断面照常带出模型目录');
+  const hidden = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService });
+  const b = await call(hidden.handler, { method: 'providers.list', params: {} });
+  // 回归捕捉点：收录闸改回旧口径 → 同一替身默认也可见 → 本断言红
+  assert.deepEqual(b.json.data, [], '同一替身不打开开关 → 不收录（齿轮里没有它）');
 });
 
 test('providers.list（既定效果补面）：未映射 provider 且宿主 listModels 返回空（无凭据/未配置）→ 不收录（交宿主判，不误收）', async () => {
@@ -499,22 +554,24 @@ test('normalizeConfig：statePath/markerPath 归一与默认值；includeConfigu
   assert.equal(config.includeUnavailable, false, '凭据过滤默认开启（只返回 available）');
   assert.equal(config.showUnknown, false, '未知凭据映射默认隐藏（fail-closed）');
   assert.deepEqual(config.credentialRefs, {}, '映射覆盖默认空');
-  const custom = normalizeConfig({ statePath: '  C:/x/p.json  ', disableMarkerPath: 'C:/y/m', includeConfigurable: true, includeUnavailable: true, showUnknown: true, credentialRefs: { 'some-vendor': { kind: 'api-key', ref: 'K' } } });
+  const custom = normalizeConfig({ env: isoEnv, statePath: '  C:/x/p.json  ', disableMarkerPath: 'C:/y/m', includeConfigurable: true, includeUnavailable: true, showUnknown: true, credentialRefs: { 'some-vendor': { kind: 'api-key', ref: 'K' } } });
   assert.equal(custom.statePath, path.resolve('C:/x/p.json'));
   assert.equal(custom.disableMarkerPath, path.resolve('C:/y/m'));
   assert.equal(custom.includeConfigurable, true);
   assert.equal(custom.includeUnavailable, true);
   assert.equal(custom.showUnknown, true);
   assert.deepEqual(custom.credentialRefs, { 'some-vendor': { kind: 'api-key', ref: 'K' } });
-  assert.equal(normalizeConfig({ includeConfigurable: 'yes' }).includeConfigurable, false, '非严格 true 不开启');
-  assert.equal(normalizeConfig({ includeUnavailable: 'yes' }).includeUnavailable, false, '非严格 true 不开启');
+  assert.equal(normalizeConfig({ env: isoEnv, includeConfigurable: 'yes' }).includeConfigurable, false, '非严格 true 不开启');
+  assert.equal(normalizeConfig({ env: isoEnv, includeUnavailable: 'yes' }).includeUnavailable, false, '非严格 true 不开启');
   // 显式配置优先于 resolveStatePath（三元前件）
   assert.equal(normalizeConfig({ env: isoEnv, statePath: 'C:/x/explicit.json' }).statePath, path.resolve('C:/x/explicit.json'));
   assert.deepEqual(normalizeConfig({ env: isoEnv, credentialRefs: 'nope' }).credentialRefs, {}, '非对象映射归一为空');
 });
 
-test('normalizeConfig：旧家目录有旧名文件且 DSH_HOME 隔离 → 缺省路径启动即迁移到新位置（生产入口 P1 行为级）', () => {
-  // 回归捕捉点：normalizeConfig 缺省若仍用 DEFAULT_*（硬编码 ~）→ 返回旧家目录路径、不迁移 → 红。
+test('normalizeConfig（2026-12-08 迁移边界）：设了 DSH_HOME 的独立实例 → 旧家目录有旧名文件也不迁移（生产入口 P1 行为级）', () => {
+  // 语义反转（2026-12-08 用户实测 + mig-fix）：旧用例编码「注入了 DSH_HOME 仍期待迁移」——已被推翻。
+  // 新语义：显式 DSH_HOME 的实例是独立安装，~ 下旧文件不是它的历史，不查 legacy、不复制。
+  // 回归捕捉点：state-path.mjs 的 explicitHome 短路被删或写反 → 旧文件被复制进新实例 → existsSync(target)=true → 红。
   // 隔离：两个家目录都是 tmp；normalizeConfig 的 env 注入点被 resolveStatePath 消费。
   const newHome = tmpDir();
   const legacyHome = tmpDir();
@@ -526,11 +583,36 @@ test('normalizeConfig：旧家目录有旧名文件且 DSH_HOME 隔离 → 缺�
   const config = normalizeConfig({ env });
   const target = path.join(newHome, SUB, 'api-master-pools.json');
   assert.equal(config.statePath, target, 'statePath 指向新位置');
-  assert.equal(nodeFs.existsSync(target), true, '旧 pools 文件已复制到新位置');
-  assert.equal(JSON.parse(nodeFs.readFileSync(target, 'utf8')).pools.mig, 1, '迁移内容一致');
-  assert.equal(nodeFs.existsSync(path.join(newHome, SUB, 'api-master-model-pools.json')), true, 'model-pools 已迁移');
-  assert.equal(nodeFs.existsSync(path.join(newHome, SUB, 'api-master-preset-task-map.json')), true, 'preset-task-map 已迁移');
-  assert.equal(nodeFs.existsSync(path.join(legacyHome, '.dsh_rule_api_master_pools.json')), true, '旧文件保留（可回退）');
+  assert.equal(nodeFs.existsSync(target), false, '独立实例不继承旧文件：pools 未被复制');
+  assert.equal(nodeFs.existsSync(path.join(newHome, SUB, 'api-master-model-pools.json')), false, 'model-pools 未被复制');
+  assert.equal(nodeFs.existsSync(path.join(newHome, SUB, 'api-master-preset-task-map.json')), false, 'preset-task-map 未被复制');
+  assert.equal(nodeFs.existsSync(path.join(legacyHome, '.dsh_rule_api_master_pools.json')), true, '旧文件原样保留（不复制也不删）');
+});
+
+test('normalizeConfig（2026-12-08 迁移边界补面）：DSH_HOME 未设的默认安装 → 旧文件迁移到 <home>/.dsh/...（memFs，零真实家目录 IO）', () => {
+  // 迁移只服务于「从旧版升级的默认安装用户」。此分支 target 落在真实 ~/.dsh 下，故一律用内存 fs，
+  // 并对三处状态文件各验一遍（normalizeConfig 的缺省路径走的正是 resolveStatePath 这条同一分支）。
+  // 回归捕捉点：迁移分支被删 → copyFileSync/mkdirSync 零调用 → 红；COPY 改 MOVE（删旧）→ 旧键消失 → 红；
+  // legacyFileName 契约被忽略 → 按新名查不到旧文件 → 不迁移 → readFileSync(target) 炸 → 红。
+  const legacyHome = path.join(os.tmpdir(), `am-api-legacy-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  const env = { API_MASTER_LEGACY_HOME: legacyHome }; // 故意不含 DSH_HOME
+  const pairs = [
+    ['api-master-pools.json', '.dsh_rule_api_master_pools.json', JSON.stringify({ pools: { migrated: 1 } })],
+    ['api-master-model-pools.json', '.dsh_rule_api_master_model_pools.json', JSON.stringify({ modelPool: { migrated: 2 } })],
+    ['api-master-preset-task-map.json', '.dsh_rule_api_master_preset_task_map.json', JSON.stringify({ presetTaskMap: { migrated: 3 } })],
+  ];
+  for (const [fileName, legacyName, payload] of pairs) {
+    const legacy = path.join(legacyHome, legacyName);
+    const target = path.join(os.homedir(), '.dsh', 'data', 'plugins', 'api-master', fileName);
+    const mem = memFs({ [legacy]: payload });
+    const logs = [];
+    const p = resolveStatePath(fileName, { env, fs: mem, legacyFileName: legacyName, onDebug: (m) => logs.push(m) });
+    assert.equal(path.resolve(p), path.resolve(target), `${fileName}：默认安装返回 <home>/.dsh 目标路径`);
+    assert.deepEqual(mem.calls.copy, [[path.resolve(legacy), path.resolve(target)]], `${fileName}：旧文件被复制到新位置`);
+    assert.equal(mem.readFileSync(target), payload, `${fileName}：迁移内容一致`);
+    assert.equal(mem.files.has(path.resolve(legacy)), true, `${fileName}：旧文件保留（可回退）`);
+    assert.ok(logs.some((m) => m.includes('状态迁移')), `${fileName}：打迁移日志`);
+  }
 });
 
 /* ---------- ④ 模型池 API（modelPool.get/set） ---------- */
@@ -734,7 +816,7 @@ test('normalizeConfig：modelPoolStatePath 默认随 DSH_HOME 落新位置、自
   assert.notEqual(config.modelPoolStatePath, DEFAULT_MODEL_POOL_PATH, '缺省不再是旧版家目录根文件');
   assert.equal(config.presetTaskMapStatePath, path.join(newHome, 'data', 'plugins', 'api-master', 'api-master-preset-task-map.json'));
   assert.match(config.profileYmlPath, /cordis\.patch\.yml$/, 'profileYmlPath 默认解析到 cordis.patch.yml');
-  const custom = normalizeConfig({ modelPoolStatePath: '  C:/x/mp.json  ', profileYmlPath: 'C:/y/cordis.patch.yml' });
+  const custom = normalizeConfig({ env: { DSH_HOME: newHome, API_MASTER_LEGACY_HOME: legacyHome }, modelPoolStatePath: '  C:/x/mp.json  ', profileYmlPath: 'C:/y/cordis.patch.yml' });
   assert.equal(custom.modelPoolStatePath, path.resolve('C:/x/mp.json'));
   assert.equal(custom.profileYmlPath, path.resolve('C:/y/cordis.patch.yml'));
   // lead 2026-12-08 定夺：DEFAULT_* 三常量统一用旧名（静态引用，仅迁移识别/文档引用）
@@ -804,11 +886,13 @@ test('config.version：返回 {version, bumpedAt, lastSource}，与 config-signa
 
 test('providers-changed 兜底：两次 providers.list 返回集相同 → version 不变；返回集变化（加/删 model）→ version +1 且 lastSource=providers-changed；再相同 → 不变', async () => {
   resetConfigSignalForTest();
-  const box = makeMutableLlm([{ id: 'p1', models: ['m1'] }]);
-  const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: box.getService });
+  // 2026-12-08 裁决：齿轮为唯一权威——仅映射了 p1；ghost-x 未映射（齿轮里没有它）→ 不得进返回集。
+  const box = makeMutableLlm([{ id: 'p1', models: ['m1'] }, { id: 'ghost-x', models: ['g1'] }]);
+  const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: box.getService, credentialRefs: { p1: { kind: 'api-key', ref: 'P1_KEY' } } });
   const v0 = configVersionNow();
   const first = await call(handler, { method: 'providers.list', params: {} });
-  assert.equal(first.json.data.length, 1, '首拉：p1 一个 provider');
+  // 回归捕捉点：收录闸改回 2026-12-03 旧口径 → ghost-x（宿主有目录但未映射）混入 → 长度变 2 → 红
+  assert.deepEqual(first.json.data.map((r) => r.id), ['p1'], '首拉：只收录齿轮里的 p1；未映射 ghost-x 不收录');
   assert.equal(configVersionNow(), v0, '首拉只记基线哈希，不 bump（没有「上次」可比）');
   const second = await call(handler, { method: 'providers.list', params: {} });
   assert.deepEqual(second.json.data, first.json.data);
@@ -829,8 +913,14 @@ test('providers-changed 兜底：两次 providers.list 返回集相同 → versi
 test('系统库删模型 → 磁盘池死条目自动清洗（用户 2026-12-03 裁决「宿主删模型→池同步移除」，治本在状态源）：providers.list 检测到目录变化时剔除三池里系统库已无的条目并回写；目录不可得时不动', async () => {
   resetConfigSignalForTest();
   const statePath = path.join(tmpDir(), 'prune-pools.json');
-  const box = makeMutableLlm([{ id: 'zai', models: ['glm-4.6v', 'glm-5.3', 'glm-5.4'] }, { id: 'ustc', models: ['v4'] }]);
-  const { handler } = makeHandler({ statePath, getService: box.getService });
+  // 2026-12-08 裁决：清洗只认齿轮（providers.list 返回集）。zai/ustc 显式映射 → 在齿轮里；
+  // ghost 未映射（宿主有目录但没登记）→ 不在齿轮里，不得进返回集、也不得参与清洗。
+  const box = makeMutableLlm([{ id: 'zai', models: ['glm-4.6v', 'glm-5.3', 'glm-5.4'] }, { id: 'ustc', models: ['v4'] }, { id: 'ghost', models: ['gm1'] }]);
+  const { handler } = makeHandler({
+    statePath,
+    getService: box.getService,
+    credentialRefs: { zai: { kind: 'api-key', ref: 'ZAI_KEY' }, ustc: { kind: 'api-key', ref: 'USTC_KEY' } },
+  });
   // 先落一份含 zai 三模型的池（三池都有），作为「用户此前配置」
   const dead = { apiSwitches: [], pools: {
     logic: [{ provider: 'zai', model: 'glm-4.6v' }, { provider: 'zai', model: 'glm-5.3' }, { provider: 'zai', model: 'glm-5.4' }, { provider: 'ustc', model: 'v4' }],
@@ -841,7 +931,9 @@ test('系统库删模型 → 磁盘池死条目自动清洗（用户 2026-12-03 
   assert.equal(w.json.data.saved, true, '前置：池落盘');
   // 真实场景（宿主重启后系统库已是删过的状态，哈希不变化）：首拉即对账清洗——清洗看状态不看变化事件
   box.llm.setModels('zai', ['glm-5.4']);
-  await call(handler, { method: 'providers.list', params: {} });
+  const firstList = await call(handler, { method: 'providers.list', params: {} });
+  // 回归捕捉点：收录闸改回 2026-12-03 旧口径 → ghost（未映射、宿主返回了目录）混入返回集 → 本断言红
+  assert.deepEqual(firstList.json.data.map((p) => p.id).sort(), ['ustc', 'zai'], '齿轮为唯一权威：未映射 ghost 不进返回集（也就不参与清洗）');
   let pool = (await call(handler, { method: 'modelPool.get', params: {} })).json.data;
   const keysOf = (k) => pool.pools[k].map((e) => `${e.provider}::${e.model}`);
   assert.deepEqual(keysOf('logic'), ['zai::glm-5.4', 'ustc::v4'], 'logic 池：两条死条目（glm-4.6v/glm-5.3）首拉即清洗，存活条目保序');
@@ -931,8 +1023,13 @@ test('池读 yml（用户 2026-12-03 裁决）：providers.list 的模型目录�
 test('会话池清洗（用户 2026-12-04「全局和会话两个池都没有跟随同步」）：齿轮删模型后，全部会话槽位三席位里该 provider::model 键清空；裸 provider 旧行保留；无死键不写', async () => {
   resetConfigSignalForTest();
   const statePath = path.join(tmpDir(), 'prune-session-pools.json');
-  const box = makeMutableLlm([{ id: 'zai', models: ['glm-5.4', 'glm-5.3-flash'] }, { id: 'ustc', models: ['v4'] }]);
-  const { handler } = makeHandler({ statePath, getService: box.getService });
+  // 2026-12-08 裁决：清洗只认齿轮。zai/ustc 显式映射 → 在齿轮里；ghostv 未映射 → 不在齿轮里。
+  const box = makeMutableLlm([{ id: 'zai', models: ['glm-5.4', 'glm-5.3-flash'] }, { id: 'ustc', models: ['v4'] }, { id: 'ghostv', models: ['gv1'] }]);
+  const { handler } = makeHandler({
+    statePath,
+    getService: box.getService,
+    credentialRefs: { zai: { kind: 'api-key', ref: 'ZAI_KEY' }, ustc: { kind: 'api-key', ref: 'USTC_KEY' } },
+  });
   // 两个会话槽位：S1 三席位都勾了将删的 zai::glm-5.3-flash ＋ 一个裸 provider 旧行；S2 只 team 席勾了它；S3 干净
   const slot = (apis, useSystem = false) => ({ useSystem, configureTeam: false, configureTask: false, apis });
   const row = (name, main, team, task) => ({ name, main, team, task });
@@ -946,7 +1043,9 @@ test('会话池清洗（用户 2026-12-04「全局和会话两个池都没有跟
     row('ustc · v4', 'ustc::v4', 'ustc::v4', ''),
   ]) } });
   await call(handler, { method: 'pool.set', params: { sessionId: 'sess-0003-clean', pool: slot([row('ustc · v4', 'ustc::v4', '', '')]) } });
-  await call(handler, { method: 'providers.list', params: {} }); // 基线拉取（无死键，不写）
+  const baselineList = await call(handler, { method: 'providers.list', params: {} }); // 基线拉取（无死键，不写）
+  // 回归捕捉点：收录闸改回 2026-12-03 旧口径 → ghostv（未映射、宿主返回了目录）混入返回集 → 本断言红
+  assert.deepEqual(baselineList.json.data.map((p) => p.id).sort(), ['ustc', 'zai'], '齿轮为唯一权威：未映射 ghostv 不进返回集（也就不参与清洗）');
   const s1Before = (await call(handler, { method: 'pool.get', params: { sessionId: 'sess-0001-prune' } })).json.data;
   assert.equal(s1Before.apis[0].main, 'zai::glm-5.3-flash', '基线：死键尚在（系统库未变，不动）');
   // 齿轮删掉 zai 的 glm-5.3-flash

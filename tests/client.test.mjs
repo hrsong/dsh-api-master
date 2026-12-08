@@ -260,7 +260,7 @@ test('initEditState：null 槽位走全默认（useSystem 勾、席位不勾、�
   assert.equal(state.rows[2].noModel, true, '无模型 provider → noModel 行（不可勾、不落盘）');
 });
 
-test('initEditState：存储槽位覆盖勾选态；新键失配建 stale 行标黄；旧裸 provider 级行归 groups（组头级，不落组内行）', () => {
+test('initEditState：存储槽位覆盖勾选态；齿轮外新键行与旧裸 provider 行都不建（齿轮唯一权威，不标 stale）；旧裸 provider 级行归 groups（组头级，不落组内行）', () => {
   const stored = {
     useSystem: false, configureTeam: true, configureTask: false,
     apis: [
@@ -273,14 +273,13 @@ test('initEditState：存储槽位覆盖勾选态；新键失配建 stale 行标
   const state = api.initEditState(stored, [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }, { id: 'm2' }] }]);
   assert.equal(state.useSystem, false);
   assert.equal(state.configureTeam, true);
-  assert.equal(state.rows.length, 3, '清单两行 ＋ gone::m9 stale 行（无模型行不建）');
+  assert.equal(state.rows.length, 2, '齿轮里只有 p1 的 m1/m2 两行；gone::m9 齿轮没有 → 不建行');
   const m1 = state.rows.find((r) => r.name === 'p1::m1');
   const m2 = state.rows.find((r) => r.name === 'p1::m2');
   assert.deepEqual({ main: m1.main, team: m1.team, task: m1.task }, { main: false, team: false, task: false }, '清单内新键行初值 false，由精确命中行覆盖');
   assert.deepEqual({ main: m2.main, team: m2.team, task: m2.task }, { main: false, team: true, task: false }, 'p1::m2 精确命中 → team 勾');
-  const gone = state.rows.find((r) => r.name === 'gone::m9');
-  assert.equal(gone.stale, true, '清单外新键行标 stale 保数据');
-  assert.deepEqual(state.groups, [{ provider: 'p1', main: true, team: false, task: true, touched: false, stale: false }, { provider: 'gone-provider', main: true, team: false, task: false, touched: false, stale: true }], '旧裸 provider 级行归组头（p1 正常、gone-provider 标 stale），不落组内行');
+  assert.equal(state.rows.find((r) => r.name === 'gone::m9'), undefined, '齿轮外新键行被剔除：用户裁决「齿轮里没有的模型不显示」，不再追加 stale 行');
+  assert.deepEqual(state.groups, [{ provider: 'p1', main: true, team: false, task: true, touched: false, stale: false }], '旧裸 provider 级行：p1 在齿轮 → 归组头；gone-provider 不在齿轮 → 不建组（stale 组已废除）');
 });
 
 test('G-2 全空旧行建组：{name:"p1", main:"", team:"", task:""} → groups 出现 p1（touched=false 三列全不勾）；新格式全空行（name=显示标签）不误建组', () => {
@@ -808,32 +807,90 @@ test('模型池：addPoolEntry——追加末尾（复合键重复拒绝、空�
   assert.equal(api.addPoolEntry(base, 'nope', { provider: 'c', model: 'm-c' }), base, '未知 kind 原引用');
 });
 
-test('模型池：poolViewRows——行序＝数组序（固定位置，设计决定（2026-12-02） 20:03）；未注册组合防御性按 providers 序追加尾部；「无模型」行；stale 保留', () => {
+test('模型池：poolViewRows——行序＝数组序（固定位置，设计决定（2026-12-02） 20:03）；未注册组合防御性按 providers 序追加尾部；「无模型」行；齿轮外条目直接剔除、不显示', () => {
   const providers = [
     { id: 'pb', name: 'PB', models: [{ id: 'mb2' }, { id: 'mb1' }] },
     { id: 'pa', name: 'PA', models: [{ id: 'ma1' }, { id: 'ma2' }] },
     { id: 'pe', name: 'PE', models: [] },          // 空 models、数组无条目 → 「无模型」行
-    { id: 'pf', name: 'PF', models: [] },          // 空 models、数组有条目 → 显示数组条目
+    { id: 'pf', name: 'PF', models: [] },          // 空 models、数组有条目 → 齿轮无此模型，条目剔除后补「无模型」行
   ];
   const pools = { logic: [
     { provider: 'pa', model: 'ma2' },             // checked, index 0（数组序首）
     { provider: 'pb', model: 'mb2', enabled: false }, // unchecked（在池、灰）, index 1——原位展示，不沉底
-    { provider: 'pf', model: 'mf1' },             // checked, index 2（models 空回退数组条目）
-    { provider: 'pz', model: 'mz' },              // stale（provider 不在清单）, checked, index 3
+    { provider: 'pf', model: 'mf1' },             // 齿轮里 pf 无模型 → 剔除（不保留 stale）
+    { provider: 'pz', model: 'mz' },              // 齿轮无该 provider → 剔除（不保留 stale）
   ], normal: [], multimodal: [] };
   const rows = api.poolViewRows(pools, 'logic', providers);
   assert.deepEqual(rows.map((r) => `${r.provider}·${r.model}:${r.checked ? 1 : 0}:${r.poolIndex}`), [
-    'pa·ma2:1:0', 'pb·mb2:0:1', 'pf·mf1:1:2', 'pz·mz:1:3',   // 行序＝数组序（勾选态不参与排序）
+    'pa·ma2:1:0', 'pb·mb2:0:1',                               // 行序＝数组序（勾选态不参与排序）；齿轮外条目已剔除
     'pb·mb1:0:-1', 'pa·ma1:0:-1',                             // 防御性兜底：不在数组的已注册组合按 providers 序追加（pb 先于 pa）
-    'pe·:0:-1',                                               // 无模型行在尾部
+    'pe·:0:-1', 'pf·:0:-1',                                   // 无模型行在尾部
   ], '行序＝pools[kind] 数组序；勾选/取消不改变行位置');
-  assert.equal(rows[6].noModel, true, 'pe 无模型且无条目 → noModel 行');
-  assert.equal(rows.find((r) => r.provider === 'pz').stale, true, '池内 provider 不在清单 → stale 仍展示');
-  assert.equal(rows.find((r) => r.provider === 'pf').stale, true, 'pf 在清单但 models 为空（未含 mf1）→ 模型级 stale（2026-12-03：宿主没有该模型组合即标 stale）');
+  assert.equal(rows[4].noModel, true, 'pe 无模型且无条目 → noModel 行');
+  assert.equal(rows[5].noModel, true, 'pf 的池条目（mf1）被剔除后无行 → 补「无模型」行');
+  assert.equal(rows.find((r) => r.provider === 'pz'), undefined, '池内 provider 不在齿轮 → 条目直接剔除，不再以 stale 行展示');
+  assert.equal(rows.find((r) => r.provider === 'pf' && r.model === 'mf1'), undefined, 'provider 在齿轮但齿轮里没有该模型 → 组合剔除');
+  assert.equal(rows.every((r) => r.stale === false), true, '齿轮内行 stale 恒 false（stale 展示路径已废除）');
   assert.deepEqual(api.poolViewRows({ logic: [], normal: [], multimodal: [] }, 'logic', []), [], 'providers 空 → 无行（面板显示空态）');
   assert.deepEqual(api.poolViewRows(pools, 'normal', providers).map((r) => `${r.provider}·${r.model}:${r.checked ? 1 : 0}`), [
     'pb·mb2:0', 'pb·mb1:0', 'pa·ma1:0', 'pa·ma2:0', 'pe·:0', 'pf·:0',
   ], '池为空 → 已注册组合全未勾选，按 providers 序兜底（pb 先于 pa；组内 models 序 ma1<ma2）；pe/pf 均无模型行');
+});
+
+/* ---------- 齿轮唯一权威（用户 2026-12-08 裁决：「齿轮里面打开没有模型，模型池里出现模型，这就是错。一切模型必须以齿轮里为准！」） ----------
+ * 语义：宿主 providers.list（齿轮）是唯一权威。池里存了、但齿轮里没有的条目一律不显示——不保留、不标 stale。
+ * 以下用例专门守这条边界：把 lib/client.js 的「跳过」改回「push stale」，这些用例必红。 */
+
+test('齿轮唯一权威：poolViewRows——齿轮为空时，池里的 zai-coding-cn 条目返回 0 行（用户实报场景）', () => {
+  const pools = { normal: [{ provider: 'zai-coding-cn', model: 'glm-5.3', enabled: true }], logic: [], multimodal: [] };
+  const rows = api.poolViewRows(pools, 'normal', []);
+  assert.deepEqual(rows, [], '齿轮（providers.list）为空 → 池里任何条目都不显示；不得保留 stale 行');
+});
+
+test('齿轮唯一权威：poolViewRows——齿轮只有 deepseek-official/deepseek-chat 时，池里的 zai 条目不出现在结果里', () => {
+  const providers = [{ id: 'deepseek-official', name: 'DeepSeek', models: [{ id: 'deepseek-chat' }] }];
+  const pools = { normal: [
+    { provider: 'zai-coding-cn', model: 'glm-5.3', enabled: true },
+    { provider: 'deepseek-official', model: 'deepseek-chat', enabled: true },
+  ], logic: [], multimodal: [] };
+  const rows = api.poolViewRows(pools, 'normal', providers);
+  assert.deepEqual(rows.map((r) => `${r.provider}·${r.model}`), ['deepseek-official·deepseek-chat'], '齿轮内条目保留、齿轮外 zai 条目剔除');
+  assert.equal(rows.some((r) => r.provider === 'zai-coding-cn'), false, '结果不含任何 zai 条目');
+});
+
+test('齿轮唯一权威：poolViewRows——provider 在齿轮但齿轮里没有该 model（模型下架）→ 该组合剔除', () => {
+  const providers = [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }] }];
+  const pools = { logic: [
+    { provider: 'p1', model: 'm1' },
+    { provider: 'p1', model: 'm2' },   // 齿轮里没有 m2 → 剔除
+  ], normal: [], multimodal: [] };
+  assert.deepEqual(
+    api.poolViewRows(pools, 'logic', providers).map((r) => `${r.provider}·${r.model}`),
+    ['p1·m1'],
+    '模型级判定：齿轮有 m1、无 m2 → 只显示 m1，m2 不留 stale 行'
+  );
+});
+
+test('齿轮唯一权威：initEditState——stored 里齿轮没有的 zai 池数据（新键与旧裸 provider 两种形态）→ rows/groups 均为空（用户实报场景）', () => {
+  const stored = {
+    useSystem: false, configureTeam: true, configureTask: true,
+    apis: [
+      { name: 'zai-coding-cn::glm-5.3', main: 'zai-coding-cn::glm-5.3', team: '', task: '' },
+      { name: 'zai-coding-cn', main: 'zai-coding-cn', team: 'zai-coding-cn', task: '' },
+    ]
+  };
+  const state = api.initEditState(stored, []);
+  assert.deepEqual(state.rows, [], '齿轮为空 → 不建任何行；不得以 stale 行保留池数据');
+  assert.deepEqual(state.groups, [], '齿轮为空 → 不建任何旧 provider 组（stale 组已废除）');
+});
+
+test('齿轮唯一权威：initEditState——provider 在齿轮但 model 下架 → 该行不建，同 provider 齿轮内 model 正常建行', () => {
+  const stored = { useSystem: true, configureTeam: false, configureTask: false, apis: [
+    { name: 'p1::m2', main: 'p1::m2', team: '', task: '' },
+  ] };
+  const state = api.initEditState(stored, [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }] }]);
+  assert.deepEqual(state.rows.map((r) => r.name), ['p1::m1'], '齿轮只有 m1 → m2 行剔除，仅剩 m1');
+  assert.equal(state.rows.find((r) => r.name === 'p1::m2'), undefined, '齿轮里没有的模型不显示');
 });
 
 test('模型池：expandPoolList——存储条目在前保序保 enabled；缺失组合按 providers 序追加；去重与非法剥除；宿主已删模型自动移除（2026-12-03 裁决）', () => {
