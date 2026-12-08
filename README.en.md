@@ -100,7 +100,7 @@ Everything is stored in local files, by default under `$DSH_HOME/data/plugins/ap
 | `api-master-preset-task-map.json` | The agent type mapping |
 | `api-master-pools-active-llm/` | Ledger of in-flight requests, used to resume after a restart |
 
-The disable marker file is `~/.dsh/api-master.disabled` in your home directory by default.
+The disable marker file is `$DSH_HOME/data/plugins/api-master/api-master.disabled` by default, in the same directory as the files above.
 
 When you run several DSH instances with different `DSH_HOME` values, each instance keeps its data in its own directory and they do not affect each other.
 

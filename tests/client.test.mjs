@@ -399,6 +399,18 @@ test('面板渲染：portal 到 body 的独立浮层（mask＋dialog）；标题
   assert.equal(body.p.style, undefined, '继承态（useSystem=true）下不再灰显整表：三列勾选可见为继承结果（设计决定（2026-12-02））');  assert.equal(body.p.style?.pointerEvents, undefined, '继承态不禁用点击：改任一列即脱离继承');
 });
 
+test('面板副标题（2026-12-08 缺陷 A）：生效口径按真实行为写「保存后对新请求生效」，不再写「只落存储、不改变实际请求路由（第一阶段）」', () => {
+  // 事实来源：lib/adapter/hook-core.mjs 会话池段——每次队列维护现读会话池，候选＝任务池∩会话池∩开关（2026-12-02 起 API 粒度）。
+  // 回归捕捉点：副标题改回旧文案 → 下方 doesNotMatch 红；删掉生效口径句 → match 红。
+  const harness = createHookHarness();
+  const tree = renderDialogOnce(harness, 'session-abcd1234');
+  const subtitle = findNode(tree, (n) => n.t === 'div' && texts(n).some((s) => s.startsWith('控制本对话可用的 API')));
+  assert.ok(subtitle, '找不到副标题（「控制本对话可用的 API…」）');
+  const text = texts(subtitle).join('');
+  assert.match(text, /保存后对新请求生效/, '副标题写明保存即对新请求生效');
+  assert.doesNotMatch(text, /只落存储|不改变实际请求路由|第一阶段|仅存储|后续迭代/, '副标题不含过时的「只存储不路由」提示');
+});
+
 test('面板渲染：两个选项行（团队席/任务席 单独配置，默认不勾）＋表头三列＋行高 32px', () => {
   const harness = createHookHarness();
   const tree = renderDialogOnce(harness);
@@ -552,7 +564,10 @@ test('保存：点「保存」→ pool.set body 的逐 API 行勾=provider::mode
   const toast = findNode(afterSave, (n) => n.p?.['data-dsh-api-master'] === 'toast');
   assert.ok(toast, '保存成功面板内 toast');
   assert.match(texts(toast).join(' '), /已保存/);
-  assert.match(texts(toast).join(' '), /仅存储/, 'toast 带生效口径提醒');
+  // 2026-12-08 缺陷 A：toast 不再写「当前仅存储，路由接入为后续迭代」（会话池自 2026-12-02 起参与请求过滤，hook-core.mjs 会话池段）
+  const toastText = texts(toast).join(' ');
+  assert.match(toastText, /已对新请求生效/, 'toast 生效口径与真实行为一致');
+  assert.doesNotMatch(toastText, /仅存储|路由接入|后续迭代|不改变实际/, 'toast 不含过时的「只存储不路由」提示');
   await new Promise((resolve) => setTimeout(resolve, 6100)); // 等 toast 定时器走完，避免悬挂 timer
 });
 

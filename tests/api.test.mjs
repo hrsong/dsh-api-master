@@ -16,7 +16,7 @@ import { createApiHandler, createKillswitch, collectProviders, normalizeConfig, 
 import { createPoolStore } from '../lib/pool.mjs';
 import { resolveStatePath } from '../lib/state-path.mjs';
 import { bumpConfig, configVersionNow, configBumpedAt, configBumpSource, resetConfigSignalForTest } from '../lib/config-signal.mjs';
-import { maybeWarmModelListings, sessionModelCurrentOf } from '../lib/adapter/hook-core.mjs';
+import { maybeWarmModelListings, sessionModelCurrentOf, getDisableMarkerPath, setDisableMarkerPath, emergencyStopReason } from '../lib/adapter/hook-core.mjs';
 
 function tmpDir() {
   return nodeFs.mkdtempSync(path.join(os.tmpdir(), 'api-master-api-'));
@@ -65,12 +65,17 @@ function samplePool(overrides = {}) {
 }
 
 /** 造 handler + 临时存储。env 默认无杀开关变量。 */
-function makeHandler({ env = {}, statePath, modelPoolStatePath, markerPath, getService, includeConfigurable = false, includeUnavailable = false, showUnknown = false, credentialRefs = {}, profileYmlPath = null, fs = undefined } = {}) {
+function makeHandler({ env = {}, statePath, modelPoolStatePath, markerPath, markerByEnv = false, getService, includeConfigurable = false, includeUnavailable = false, showUnknown = false, credentialRefs = {}, profileYmlPath = null, fs = undefined } = {}) {
   // 隔离（硬约束：测试绝不写真实家目录）：未显式给 statePath 时也落临时目录，
   // 不让 createPoolStore 走缺省解析（缺省 = <DSH_HOME>/data/plugins/api-master/，DSH_HOME 未设时会解析到真实 ~/.dsh）。
   const store = createPoolStore({ statePath: statePath ?? path.join(tmpDir(), 'pools.json') });
   const modelPoolStore = createModelPoolStore({ statePath: modelPoolStatePath ?? path.join(os.tmpdir(), `api-master-mp-${Math.random().toString(36).slice(2)}.json`) });
-  const gate = createKillswitch({ env, markerPath });
+  // 隔离（硬约束：测试绝不碰真实家目录）：未显式给 markerPath 时标志也落临时目录，
+  // 不让 createKillswitch 走缺省解析（缺省 = <DSH_HOME>/data/plugins/api-master/，DSH_HOME 未设时解析到真实 ~/.dsh）。
+  // markerByEnv=true：专供「缺省随 DSH_HOME」用例——不传 markerPath，让 createKillswitch 按注入 env 现算（env 必须带 tmp DSH_HOME）。
+  const gate = markerByEnv
+    ? createKillswitch({ env })
+    : createKillswitch({ env, markerPath: markerPath ?? path.join(tmpDir(), 'api-master.disabled') });
   const handler = createApiHandler({ store, modelPoolStore, gate, getService, includeConfigurable, includeUnavailable, showUnknown, credentialRefs, env, profileYmlPath, fs });
   return { store, modelPoolStore, gate, handler };
 }
@@ -527,12 +532,22 @@ test('killswitch.set：true 建标志文件、false 删（幂等）；get 状态
   assert.match(fail.json.error, /failed to write disable marker/);
 });
 
-test('createKillswitch：env 精确 ===1 触发，其它值不触发；默认标志路径形态', () => {
+test('createKillswitch：env 精确 ===1 触发，其它值不触发；默认标志路径形态（随 DSH_HOME，与状态文件同目录）', () => {
+  const none = path.join(tmpDir(), 'none.marker');
   assert.equal(createKillswitch({ env: { API_MASTER_DISABLE: '1' } }).isDisabled(), true, '字面口径：=1 即停用');
-  assert.equal(createKillswitch({ env: { API_MASTER_DISABLE: '' } }).isDisabled(), false, '空白串不触发');
-  assert.equal(createKillswitch({ env: { API_MASTER_DISABLE: '0' } }).isDisabled(), false, '非 1 值不停用（与 gate.js:88 精确口径一致）');
+  // 隔离（硬约束：不碰真实家目录）：非 1 值用例显式给 tmp 标志路径，缺省路径另由下方 DSH_HOME 用例覆盖
+  assert.equal(createKillswitch({ env: { API_MASTER_DISABLE: '' }, markerPath: none }).isDisabled(), false, '空白串不触发');
+  assert.equal(createKillswitch({ env: { API_MASTER_DISABLE: '0' }, markerPath: none }).isDisabled(), false, '非 1 值不停用（与 gate.js:88 精确口径一致）');
   assert.equal(createKillswitch({ env: {}, markerPath: 'Z:/definitely/not/here' }).isDisabled(), false);
-  assert.equal(DEFAULT_DISABLE_MARKER, path.join(os.homedir(), '.dsh', 'api-master.disabled'));
+});
+
+test('DEFAULT_DISABLE_MARKER 缺省形态：DSH_HOME 未设时与状态文件同目录（~/.dsh/data/plugins/api-master/），不再是 ~/.dsh/api-master.disabled', (t) => {
+  // 常量按本进程 env 求值：宿主 shell 继承了 DSH_HOME 时字面断言不适用，显式跳过而非误报
+  if (typeof process.env.DSH_HOME === 'string' && process.env.DSH_HOME.trim() !== '') {
+    t.skip(`本进程 DSH_HOME=${process.env.DSH_HOME}，缺省形态由下方 DSH_HOME 用例覆盖`);
+    return;
+  }
+  assert.equal(DEFAULT_DISABLE_MARKER, path.join(os.homedir(), '.dsh', 'data', 'plugins', 'api-master', 'api-master.disabled'));
 });
 
 test('normalizeConfig：statePath/markerPath 归一与默认值；includeConfigurable/includeUnavailable/showUnknown 默认关闭', () => {
@@ -549,7 +564,10 @@ test('normalizeConfig：statePath/markerPath 归一与默认值；includeConfigu
   assert.equal(config.presetTaskMapStatePath, path.join(newHome, SUB, 'api-master-preset-task-map.json'));
   assert.equal(nodeFs.existsSync(config.statePath), false, '双无时不预创建');
   assert.equal(nodeFs.existsSync(config.modelPoolStatePath), false);
-  assert.equal(config.disableMarkerPath, DEFAULT_DISABLE_MARKER);
+  // 2026-12-08 新语义：杀开关标志缺省与状态文件同目录（随 DSH_HOME），不再落 ~/.dsh/api-master.disabled
+  assert.equal(config.disableMarkerPath, path.join(newHome, SUB, 'api-master.disabled'), 'disableMarkerPath 缺省随 DSH_HOME，与 statePath 同目录');
+  assert.equal(path.dirname(config.disableMarkerPath), path.dirname(config.statePath), '标志文件与状态文件同目录');
+  assert.notEqual(config.disableMarkerPath, path.join(os.homedir(), '.dsh', 'api-master.disabled'), '不再落旧位置 ~/.dsh/api-master.disabled（独立实例不得写真实主目录）');
   assert.equal(config.includeConfigurable, false, '调试开关默认关闭（只展示已注册 API）');
   assert.equal(config.includeUnavailable, false, '凭据过滤默认开启（只返回 available）');
   assert.equal(config.showUnknown, false, '未知凭据映射默认隐藏（fail-closed）');
@@ -566,6 +584,176 @@ test('normalizeConfig：statePath/markerPath 归一与默认值；includeConfigu
   // 显式配置优先于 resolveStatePath（三元前件）
   assert.equal(normalizeConfig({ env: isoEnv, statePath: 'C:/x/explicit.json' }).statePath, path.resolve('C:/x/explicit.json'));
   assert.deepEqual(normalizeConfig({ env: isoEnv, credentialRefs: 'nope' }).credentialRefs, {}, '非对象映射归一为空');
+});
+
+/* ---------- 杀开关标志随 DSH_HOME（2026-12-08 缺陷 B：独立 DSH_HOME 实例点「停用」曾把生产一起停掉） ----------
+ * 隔离（硬约束：禁碰真实用户主目录）：os.homedir() 在 Windows 读 USERPROFILE、POSIX 读 HOME；用例内临时把两者指向
+ * tmp「伪主目录」来模拟「真实主目录里有旧位置标志」，finally 恢复。前置校验 os.homedir() 确已重定向，否则跳过而非碰真家目录。
+ * 回归捕捉点（每条改回旧实现即红）：
+ *   B1/B1b 路径：缺省改回 os.homedir()/.dsh/api-master.disabled → 路径断言红；
+ *   B2 隔离：改回硬编码 → 伪主目录旧位置有标志时 isDisabled()=true ≠ false → 红；
+ *   B3 不迁移：改走带 legacyFileName 的 resolveStatePath → 旧标志被复制进新位置 → existsSync(target)=true → 红；
+ *   B4 建目录：killswitch.set 去掉 mkdirSync → 全新 DSH_HOME 目录不存在时写 ENOENT → 400 → 红；
+ *   B5 apply：apply 不再把 gate.markerPath 注入钩子 → getDisableMarkerPath() ≠ expected → 红。
+ */
+async function withFakeHome(t, fn) {
+  const fakeHome = tmpDir();
+  const saved = { USERPROFILE: process.env.USERPROFILE, HOME: process.env.HOME };
+  process.env.USERPROFILE = fakeHome;
+  process.env.HOME = fakeHome;
+  try {
+    if (path.resolve(os.homedir()).toLowerCase() !== path.resolve(fakeHome).toLowerCase()) {
+      t.skip(`os.homedir() 无法经 USERPROFILE/HOME 重定向（实得 ${os.homedir()}），跳过以免碰真实主目录`);
+      return;
+    }
+    await fn(fakeHome);
+  } finally {
+    if (saved.USERPROFILE === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = saved.USERPROFILE;
+    if (saved.HOME === undefined) delete process.env.HOME; else process.env.HOME = saved.HOME;
+  }
+}
+const MARKER_SUB = path.join('data', 'plugins', 'api-master');
+
+test('B1 normalizeConfig 缺省 disableMarkerPath 落 <DSH_HOME>/data/plugins/api-master/api-master.disabled（与状态文件同目录；显式配置仍优先）', () => {
+  const newHome = tmpDir();
+  const expected = path.join(newHome, MARKER_SUB, 'api-master.disabled');
+  const config = normalizeConfig({ env: { DSH_HOME: newHome } });
+  assert.equal(config.disableMarkerPath, expected, '缺省随 DSH_HOME');
+  assert.equal(path.dirname(config.disableMarkerPath), path.dirname(config.statePath), '与 statePath 同目录');
+  assert.notEqual(config.disableMarkerPath, path.join(os.homedir(), '.dsh', 'api-master.disabled'), '不再是旧位置 ~/.dsh/api-master.disabled');
+  // 空白显式值视同未配置 → 走缺省（与 statePath 三元前件口径一致）
+  assert.equal(normalizeConfig({ env: { DSH_HOME: newHome }, disableMarkerPath: '   ' }).disableMarkerPath, expected);
+  // 显式配置优先（yml disableMarkerPath）
+  const custom = path.join(tmpDir(), 'custom.marker');
+  assert.equal(normalizeConfig({ env: { DSH_HOME: newHome }, disableMarkerPath: `  ${custom}  ` }).disableMarkerPath, path.resolve(custom));
+});
+
+test('B1b createKillswitch 未指定 markerPath 时按注入 env 现算缺省：标志在哪个 DSH_HOME 就只停哪个实例', () => {
+  const newHome = tmpDir();
+  const other = tmpDir();
+  const gate = createKillswitch({ env: { DSH_HOME: newHome } });
+  assert.equal(gate.markerPath, path.join(newHome, MARKER_SUB, 'api-master.disabled'), '返回的 markerPath 随 DSH_HOME（面板 killswitch.get 透出）');
+  assert.equal(gate.isDisabled(), false);
+  // 另一个 DSH_HOME 实例（模拟生产）自己目录里有标志 → 只停它自己
+  nodeFs.mkdirSync(path.join(other, MARKER_SUB), { recursive: true });
+  nodeFs.writeFileSync(path.join(other, MARKER_SUB, 'api-master.disabled'), '', 'utf8');
+  assert.equal(createKillswitch({ env: { DSH_HOME: other } }).isDisabled(), true, '标志所在实例停用');
+  assert.equal(createKillswitch({ env: { DSH_HOME: newHome } }).isDisabled(), false, '另一实例不受影响');
+  // 空白 markerPath 同样走缺省（不再原样 stat 空串）
+  assert.equal(createKillswitch({ env: { DSH_HOME: other }, markerPath: '  ' }).isDisabled(), true);
+});
+
+test('B2 独立 DSH_HOME 实例：真实主目录旧位置有 ~/.dsh/api-master.disabled 也不停用它（缺陷 B 后果面）', async (t) => {
+  await withFakeHome(t, async (fakeHome) => {
+    nodeFs.mkdirSync(path.join(fakeHome, '.dsh'), { recursive: true });
+    nodeFs.writeFileSync(path.join(fakeHome, '.dsh', 'api-master.disabled'), new Date().toISOString(), 'utf8');
+    const newHome = tmpDir();
+    const env = { DSH_HOME: newHome };
+    const config = normalizeConfig({ env });
+    assert.equal(config.disableMarkerPath, path.join(newHome, MARKER_SUB, 'api-master.disabled'));
+    assert.equal(createKillswitch({ env, markerPath: config.disableMarkerPath }).isDisabled(), false, '独立实例不被真实主目录旧位置标志停用');
+    assert.equal(createKillswitch({ env }).isDisabled(), false, '直调缺省同口径');
+    assert.equal(createKillswitch({ env: {} }).isDisabled(), false, '缺省实例（伪主目录）读新位置：旧位置标志不被继承');
+  });
+});
+
+test('B3 不迁移：缺省实例旧位置的 ~/.dsh/api-master.disabled 不被继承（不复制/不预建/不删旧），任何「复制旧标志」实现即红', async (t) => {
+  await withFakeHome(t, async (fakeHome) => {
+    // 两个诱饵位：①真实历史位置 ~/.dsh/api-master.disabled；②旧版路径解析器 resolveStatePath 的 legacy 位
+    //   ~/<fileName>（= 伪主目录根）。②是专门给「有人把标志缺省改成 resolveStatePath」准备的：那样它会复制②
+    //   进新位置 → 下方 existsSync(target) 红。两处都是 tmp 伪主目录内，零真实家目录访问。
+    nodeFs.mkdirSync(path.join(fakeHome, '.dsh'), { recursive: true });
+    const legacyMarker = path.join(fakeHome, '.dsh', 'api-master.disabled');
+    nodeFs.writeFileSync(legacyMarker, 'old', 'utf8');
+    const decoyRootMarker = path.join(fakeHome, 'api-master.disabled');
+    nodeFs.writeFileSync(decoyRootMarker, 'decoy', 'utf8');
+    // env 无 DSH_HOME（缺省实例）。不设 API_MASTER_LEGACY_HOME：伪主目录已是 tmp，状态文件与标志的 legacy 探测
+    // 都落 fakeHome（零真实家目录访问）。
+    const env = {};
+    const config = normalizeConfig({ env });
+    const target = path.join(fakeHome, '.dsh', MARKER_SUB, 'api-master.disabled');
+    assert.equal(config.disableMarkerPath, target, '缺省实例的标志在 ~/.dsh/data/plugins/api-master/（与状态文件同目录）');
+    assert.equal(nodeFs.existsSync(target), false, '旧位置标志未被复制到新位置（不迁移）');
+    assert.equal(nodeFs.readFileSync(legacyMarker, 'utf8'), 'old', '真实历史位置文件原样保留（不删不改）');
+    assert.equal(nodeFs.readFileSync(decoyRootMarker, 'utf8'), 'decoy', '家目录根诱饵原样保留（未被当旧标志搬走）');
+    assert.equal(createKillswitch({ env }).isDisabled(), false, '新版本启动不会被旧位置标志停用');
+  });
+});
+
+test('B4 killswitch.set：全新 DSH_HOME（状态目录尚未创建）下停用 → 200，标志落 <DSH_HOME>/data/plugins/api-master/api-master.disabled，不写真实主目录', async (t) => {
+  await withFakeHome(t, async (fakeHome) => {
+    const newHome = tmpDir();
+    const expected = path.join(newHome, MARKER_SUB, 'api-master.disabled');
+    const { gate, handler } = makeHandler({ env: { DSH_HOME: newHome }, markerByEnv: true });
+    assert.equal(gate.markerPath, expected);
+    assert.equal(nodeFs.existsSync(path.dirname(expected)), false, '前置：状态目录尚未创建');
+    const on = await call(handler, { method: 'killswitch.set', params: { disabled: true } });
+    assert.equal(on.status, 200, `全新 DSH_HOME 下写标志应成功（实际 ${JSON.stringify(on.json)}）`);
+    assert.equal(on.json.data.disabled, true);
+    assert.equal(nodeFs.existsSync(expected), true, '标志落在 <DSH_HOME>/data/plugins/api-master/');
+    const ks = await call(handler, { method: 'killswitch.get' });
+    assert.equal(ks.json.data.disabled, true, 'set 后 get 同步');
+    assert.equal(ks.json.data.markerPath, expected, 'get 透出新路径（前端排障用）');
+    assert.equal(nodeFs.existsSync(path.join(fakeHome, '.dsh', 'api-master.disabled')), false, '真实主目录旧位置未被写');
+    assert.equal(nodeFs.existsSync(path.join(fakeHome, '.dsh', MARKER_SUB, 'api-master.disabled')), false, '真实主目录新位置也未被写——独立实例只写自己的 DSH_HOME');
+    const off = await call(handler, { method: 'killswitch.set', params: { disabled: false } });
+    assert.equal(off.status, 200);
+    assert.equal(nodeFs.existsSync(expected), false, 'false → 删标志');
+  });
+});
+
+test('B5 apply：不配 disableMarkerPath 时 gate.markerPath 落 <DSH_HOME>/data/plugins/api-master/，且注入钩子（setDisableMarkerPath）同一文件', () => {
+  resetConfigSignalForTest();
+  const newHome = tmpDir();
+  const ctx = {
+    on: () => () => {},
+    get: () => undefined,
+    effect: (execute) => execute(),
+  };
+  const handle = apply(ctx, {
+    statePath: path.join(newHome, 'pools.json'),
+    modelPoolStatePath: path.join(newHome, 'mp.json'),
+    presetTaskMapStatePath: path.join(newHome, 'ptm.json'),
+    env: { DSH_HOME: newHome },
+  });
+  try {
+    const expected = path.join(newHome, MARKER_SUB, 'api-master.disabled');
+    assert.equal(handle.config.disableMarkerPath, expected);
+    assert.equal(handle.gate.markerPath, expected);
+    assert.equal(getDisableMarkerPath(), expected, '钩子 emergencyStopReason 与端点 killswitch 共用同一标志文件（面板停用＝钩子直通）');
+  } finally {
+    handle.dispose();
+    resetConfigSignalForTest();
+  }
+});
+
+test('B6 emergencyStopReason 不回落固定家目录位置：真实主目录旧标志（~/.dsh/api-master.disabled 与旧标志）都不停用；注入路径与 env 判照常', async (t) => {
+  // 事实来源：lib/adapter/hook-core.mjs 杀开关段（2026-12-08 删两段无条件家目录回落）。
+  // 回归捕捉点：把任一回落加回去 → 首个断言红（返回 flag:~/.dsh/api-master.disabled 或 flag:...llm_pre_send_disable）。
+  await withFakeHome(t, async (fakeHome) => {
+    nodeFs.mkdirSync(path.join(fakeHome, '.dsh'), { recursive: true });
+    nodeFs.writeFileSync(path.join(fakeHome, '.dsh', 'api-master.disabled'), new Date().toISOString(), 'utf8');
+    nodeFs.writeFileSync(path.join(fakeHome, '.dsh_llm_pre_send_disable'), new Date().toISOString(), 'utf8');
+    const saved = { disable: process.env.API_MASTER_DISABLE, legacyDisable: process.env.LLM_PRE_SEND_DISABLE };
+    delete process.env.API_MASTER_DISABLE;
+    delete process.env.LLM_PRE_SEND_DISABLE;
+    const prevConfigured = getDisableMarkerPath();
+    setDisableMarkerPath('');
+    try {
+      assert.equal(emergencyStopReason(), '', '旧位置两个标志都在也不停用（旧位置不继承；独立 DSH_HOME 实例不被真实主目录停掉）');
+      const injected = path.join(tmpDir(), 'injected.marker');
+      nodeFs.writeFileSync(injected, new Date().toISOString(), 'utf8');
+      setDisableMarkerPath(injected);
+      assert.equal(emergencyStopReason(), `flag:${injected}`, '配置注入路径仍生效（面板停用=钩子直通）');
+      setDisableMarkerPath('');
+      process.env.API_MASTER_DISABLE = '1';
+      assert.equal(emergencyStopReason(), 'env:API_MASTER_DISABLE=1', 'env 判保留（与路径无关的显式开关）');
+    } finally {
+      setDisableMarkerPath(prevConfigured);
+      if (saved.disable === undefined) delete process.env.API_MASTER_DISABLE; else process.env.API_MASTER_DISABLE = saved.disable;
+      if (saved.legacyDisable === undefined) delete process.env.LLM_PRE_SEND_DISABLE; else process.env.LLM_PRE_SEND_DISABLE = saved.legacyDisable;
+    }
+  });
 });
 
 test('normalizeConfig（2026-12-08 迁移边界）：设了 DSH_HOME 的独立实例 → 旧家目录有旧名文件也不迁移（生产入口 P1 行为级）', () => {

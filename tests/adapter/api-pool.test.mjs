@@ -11,13 +11,13 @@ import path from 'node:path';
 // 经 createHookAdapter().getPoolReader() 注入核心（setPoolReader）——测的是真实接线而非 mock。
 // 语义依据 reports/AGENT_ROLE_MAP_DESIGN.md、reports/PRE_SEND_MERGE_PLAN.md §4.1、用户四项裁决（2026-11-30）。
 //
-// 家目录重定向（2026-11-30 补，P24/P25 直跑失败根因）：core.intercept 入口第一判 emergencyStopReason()
-// 每次实时探测 os.homedir() 下的停用标志（~/.dsh/api-master.disabled ＋旧标志 ~/.dsh_llm_pre_send_disable），
-// 本开发机真实家目录恰有旧标志 → 钩子全程透传 next：P24/P25 手选 429 时 next 返回普通对象非 async
-// iterable 直接炸「res is not async iterable」，P23/M8 则因 next mock 恰返回 async iter 而「假绿」（透传
-// 路径恰好满足断言，钩子换挡逻辑一行没跑）。隔离＝USERPROFILE/HOME 指向 os.tmpdir() 全新目录（Windows
-// 的 os.homedir() 认 USERPROFILE、POSIX 认 HOME，两个都设）；PROFILE_DIR 亦随 os.homedir() 落隔离家目录
-// （fixture 跟随，「清理」用例一并删）。停用 env 同步清空，测试态必须干净。
+// 家目录重定向（2026-11-30 补，P24/P25 直跑失败根因，历史背景；2026-12-08 更新）：当时 core.intercept 入口
+// emergencyStopReason() 实时探测 os.homedir() 下的停用标志（~/.dsh/api-master.disabled ＋旧标志），本开发机
+// 真实家目录恰有旧标志 → 钩子全程透传 next：P24/P25 手选 429 时 next 返回普通对象非 async iterable 直接炸
+// 「res is not async iterable」，P23/M8 则因 next mock 恰返回 async iter 而「假绿」。2026-12-08 起旧位置回落已删，
+// emergencyStopReason 不再探测家目录；本重定向保留用于其余家目录缺省路径。隔离＝USERPROFILE/HOME 指向 os.tmpdir()
+// 全新目录（Windows 的 os.homedir() 认 USERPROFILE、POSIX 认 HOME，两个都设）；PROFILE_DIR 亦随 os.homedir() 落
+// 隔离家目录（fixture 跟随，「清理」用例一并删）。停用 env 同步清空，测试态必须干净。
 const ISOL_HOME = fs.mkdtempSync(path.join(os.tmpdir(), `api-pool-home-${process.pid}-`));
 process.env.USERPROFILE = ISOL_HOME;
 process.env.HOME = ISOL_HOME;

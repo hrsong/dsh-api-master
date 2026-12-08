@@ -22,11 +22,10 @@ import { setTimeout as sleep } from 'node:timers/promises';
 // L1 上限、L3 处理过程、C 模拟对话流程 3 个用例失败（实测见 .tmp-ar/dev-verify/<时间戳> 取证）。
 
 // —— 环境隔离：假 profile + 三个持久件备份还原（须在 import 前设置）——
-// 家目录重定向（2026-11-30 补，与 api-pool 套件同因）：core.intercept 入口第一判 emergencyStopReason()
-// 每次实时探测 os.homedir() 下的停用标志（~/.dsh/api-master.disabled ＋旧标志 ~/.dsh_llm_pre_send_disable），
-// 真实家目录若有旧标志 → intercept 系行为用例全部走透传路径（next mock 恰返回 async iter 时假绿，
-// 循环/换挡/台账断言实际没测到；next 返回普通对象时直接炸「not async iterable」）。重定向后：
-// ① 停用标志探测落在空隔离目录（钩子正常介入）；② 下方 HOME_FILES 备份还原与 PROFILE_DIR fixture
+// 家目录重定向（2026-11-30 补，与 api-pool 套件同因；2026-12-08 更新理由）：core.intercept 入口第一判
+// emergencyStopReason() 已不探测家目录（旧位置回落已删，判据只有 env 与 setDisableMarkerPath 注入路径），
+// 重定向保留用于其余家目录缺省路径。重定向后：
+// ① 其余家目录缺省路径落在空隔离目录；② 下方 HOME_FILES 备份还原与 PROFILE_DIR fixture
 // 全部落隔离家目录，不再读写真实 ~（原「未设状态 env 时写生产路径、靠备份还原」的兜底一并消除）。
 // Windows 的 os.homedir() 认 USERPROFILE、POSIX 认 HOME，两个都设；停用 env 同步清空。
 const ISOL_HOME = fs.mkdtempSync(path.join(os.tmpdir(), `hook-core-home-${process.pid}-`));

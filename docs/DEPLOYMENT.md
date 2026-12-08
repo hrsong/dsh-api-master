@@ -37,11 +37,14 @@ revisions 部署登记行仅本入口可写（形态 A 写权隔离，deploy.mjs
 
 ## 4. 杀开关与紧急停用（热加载型生产插件必带）
 
-- 生产标志文件：`~/.dsh/data/plugins/api-master/api-master.disabled`（经 config `disableMarkerPath`
-  指定；默认 `~/.dsh/api-master.disabled`）——**标志存在即端点全方法 403、钩子直通原生流，零副作用，无需重启**
-  （`lib/index.js:146-165`；APIMASTER_DEPLOY 闸四 g 项实测：建 marker→403→删→200）。
-- 环境变量 `API_MASTER_DISABLE=1` 同效；钩子入口另认旧名 `LLM_PRE_SEND_DISABLE`/`~/.dsh_llm_pre_send_disable`
-  （`hook-core.mjs:2161-2173`）；外部总闸 `hooksKillswitch.isDisabled('api-master')`（`plugin-shell.mjs:280-293`）。
+- 生产标志文件：`$DSH_HOME/data/plugins/api-master/api-master.disabled`（`DSH_HOME` 未设时即
+  `~/.dsh/data/plugins/api-master/api-master.disabled`；可经 config `disableMarkerPath` 指定。2026-12-08 起缺省
+  随 `DSH_HOME`、与状态文件同目录，旧位置 `~/.dsh/api-master.disabled` 不再是缺省也不被继承/回落）——**标志存在即
+  钩子直通原生流，零副作用，无需重启；端点数据方法照常 200（2026-12-03 设计决定移除「命中即 403」）**
+  （`lib/index.js:1020-1035`；端点停用态照常 200 见 `tests/api.test.mjs:493`，钩子直通见 `tests/adapter/hook-core.test.mjs:2368-2382`）。
+- 环境变量 `API_MASTER_DISABLE=1` 同效；钩子入口另认旧名 `LLM_PRE_SEND_DISABLE`（env，兼容一版）；
+  旧标志文件 `~/.dsh_llm_pre_send_disable` 的回落已删（2026-12-08，不继承旧位置）
+  （`hook-core.mjs:2275-2288`）；外部总闸 `hooksKillswitch.isDisabled('api-master')`（`plugin-shell.mjs:280-293`）。
 - 紧急例外仅限停用开关与回滚两项（设计决定（2026-11-22）），其余改动一律走四闸。
 
 ## 5. 回滚

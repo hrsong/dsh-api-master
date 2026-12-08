@@ -22,11 +22,9 @@ import path from 'node:path';
 
 // —— 环境隔离（必须在 import 核心链路之前）——
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-shell-test-'));
-// 家目录重定向（2026-11-30 补）：壳层 marker 走 attach 传入的临时路径，但 core.intercept 入口的
-// emergencyStopReason() 每次实时探测 os.homedir() 下的停用标志（~/.dsh/api-master.disabled ＋旧标志
-// ~/.dsh_llm_pre_send_disable）——真实家目录若有旧标志，经 intercept 的行为用例全部走透传路径（假绿：
-// next mock 恰返回 async iter 时断言照过，钩子循环/换挡/台账一行没跑）。重定向到全新临时目录，Windows
-// 的 os.homedir() 认 USERPROFILE、POSIX 认 HOME，两个都设。
+// 家目录重定向（2026-11-30 补；2026-12-08 更新理由）：壳层 marker 走 attach 传入的临时路径；core.intercept 入口的
+// emergencyStopReason() 已不探测家目录（旧位置回落已删，判据只有 env 与 setDisableMarkerPath 注入路径）——
+// 本套件仍重定向，是为了其余家目录缺省路径落隔离目录，Windows 的 os.homedir() 认 USERPROFILE、POSIX 认 HOME，两个都设。
 process.env.USERPROFILE = TMP;
 process.env.HOME = TMP;
 process.env.DSH_PROFILE = 'plugin-shell-test'; // 不存在的 profile → 允许清单空

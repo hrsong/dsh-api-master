@@ -100,7 +100,7 @@ dsh web
 | `api-master-preset-task-map.json` | agent 类型映射 |
 | `api-master-pools-active-llm/` | 进行中请求的登记，用于重启后续跑 |
 
-停用标志文件缺省在用户主目录下的 `~/.dsh/api-master.disabled`。
+停用标志文件缺省也在这个目录里：`$DSH_HOME/data/plugins/api-master/api-master.disabled`。
 
 用不同的 `DSH_HOME` 运行多个 DSH 实例时，各实例的数据各在各的目录里，互不影响。
 
