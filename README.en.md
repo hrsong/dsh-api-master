@@ -1,101 +1,132 @@
 # dsh-api-master
 
-Give your DeepSeek Harness an **API dispatch hub**: each conversation gets its own allow-list of APIs, three global task pools decide who goes first, and when one API dies the next one takes over automatically — all of it picked in a sidebar panel, no file editing.
+dsh-api-master is a plugin for DeepSeek Harness (DSH, an AI coding assistant). It turns the several model APIs you already have configured (different vendors, quotas, strengths) into ordered candidate lists: which API a request uses first and which it falls back to is chosen in a panel.
 
 > [中文](./README.md) | English
 
 ## What it does for you
 
-DSH natively lets you pick one provider/model at a time. With dsh-api-master you can:
+DSH's own model picker selects one provider (the company or platform offering a model API) and one model at a time. With dsh-api-master you can:
 
 | What you want | How it helps |
 | --- | --- |
-| Keep a conversation going when an API runs out of quota or gets rate-limited | Switches to the next working API in the order you set; once one succeeds it is remembered and used first next time in that conversation |
-| Use a strong reasoner for coding, something cheap for bulk edits, a vision model for images | Three task pools (Logic / Normal / Multimodal) configured separately; requests land in the right one by type |
-| Give long-running subagents a cheap model while you chat with an expensive one | Each conversation picks which APIs it may use |
-| Have running subagents continue after DSH restarts | They are resumed automatically from where they stopped, not from scratch |
+| Keep a conversation going when an API runs out of quota, gets rate-limited, or its key is revoked | Candidates are ordered; when the current one is unavailable the next is tried automatically. The one that succeeds is preferred afterwards in that conversation |
+| Use a strong model for reasoning, a cheap one for everyday chat, a vision model for images | Three task types (Logic / Normal / Multimodal) each have their own candidate list; requests are routed by type |
+| Give long-running subagents a cheap model while you chat with an expensive one | Each conversation picks which APIs it may use, independently |
+| Use a certain API only when its quota is cheap at night | Add a disabled time window; it is skipped during those hours |
+| Have running subagents continue after DSH restarts | On startup the plugin sends a short resume message to interrupted conversations, which carry on from where they stopped |
 
-## Getting started
+## How to use it
 
-Install with one command:
+### Install
+
+One command:
 
 ```bash
 dsh plugin --profile web add dsh-api-master
 ```
 
-DSH has to reload its plugins after that. Restart it the way you usually do; on the command line that is:
+It installs the package into DSH's web profile (a profile is one DSH runtime configuration) and registers it as a plugin layer. That is all the install does: it does not change DSH settings, your existing provider logins or keys, or DSH's own model picker. The plugin itself has zero dependencies.
+
+### Start
+
+Start DSH the way you usually do; on the command line that is:
 
 ```bash
 dsh web
 ```
 
-Then click 「模型池设置」 (Model pool settings) at the bottom of the sidebar. The panel has six tabs, three of which are task pools:
+### First configuration
 
-| Tab | What it is — what it does for you |
+Click 「模型池设置」 (Model pool settings) at the bottom of the sidebar. The panel has six tabs:
+
+| Tab | What it is and what it does for you |
 | --- | --- |
-| 逻辑型 / 普通 / 多模态 (Logic / Normal / Multimodal) | One model pool per task type. Each tab lists only the models the gear currently offers (the gear is DSH's own model picker; a provider you are not logged into, or with no credentials, does not show up). Tick to include, drag to reorder. Reasoning goes to Logic, everyday work to Normal, requests with images go to Multimodal automatically |
-| agent 类型映射 (Agent type mapping) | Bind a specific agent preset to a pool. Unmapped agents are treated as Normal tasks |
-| API 总开关 (API master switches) | Grouped by provider, one row per API; untick to switch the whole API off. Add a 「禁用时段」 (disabled time window) to make it available only at certain hours |
-| 生效预览 (Effective preview) | Read-only. Pick a conversation and a seat to see which APIs take part and in what order |
+| 逻辑型 / 普通 / 多模态 (Logic / Normal / Multimodal) | The candidate list for each task type. Only models currently available in DSH settings are listed (a provider you are not logged into, or with no key, does not appear). Tick to add, drag to reorder. Reasoning goes to Logic, everyday work to Normal, requests with images go to Multimodal automatically |
+| agent 类型映射 (Agent type mapping) | Assign an agent kind (a subagent with a preset role in DSH) to a task type. Unassigned agents are treated as Normal |
+| API 总开关 (API master switches) | Grouped by provider, one row per API. Untick to switch one off entirely; add a 「禁用时段」 (disabled time window) so it is available only at certain hours |
+| 生效预览 (Effective preview) | Read-only. Pick a conversation and a seat (see below) to see which APIs take part and in what order |
 
-**The gear is the single source of truth.** The only models that can appear in a pool are the ones the gear currently offers. Remove a model from the gear, or log out of a provider, or let its credentials lapse — and it drops out of the pool, with nothing left behind. When no model is ticked in a pool, requests fall through to DSH's own native selection untouched.
+Click save when done. To restrict the APIs of one conversation, use the 「本对话 API 权限」 (API permissions for this conversation) entry to the right of the message input box and tick per seat. A seat is one of the three roles in a DSH conversation: the main conversation (you talking to the assistant), the team seat (subagents dispatched by the main conversation), and the task seat (subagents dispatched by other subagents).
 
-Effective set = available in the gear ∩ task-pool order ∩ what that conversation ticked ∩ master switches (on and inside their allowed hours). Everything is clickable; you never have to edit a file.
+A few things to know:
 
-If you do want to hand-edit, override the config keys in your profile's `cordis.patch.yml`:
+- The only models that can appear in a candidate list are those currently available in DSH settings. Remove a model or log out of a provider in DSH and it disappears from the list.
+- When nothing is ticked for a task type, requests of that type are sent using DSH's own selection; the plugin stays out of the way.
+- A model you pick by hand in a conversation overrides an unticked box, but not a disabled time window.
+- On save, the Normal list is also written to DSH's allowed-models list for subagents (allowedModels), so the two stay consistent.
+- The 「停用插件」 (Disable plugin) switch in the top-right corner of the panel: when on, every request is sent the way DSH sends it natively; the panel stays viewable and editable and shows a banner saying the configuration is not in effect.
+
+To place the files by hand, override the config keys (all optional) in your profile's `cordis.patch.yml`:
 
 ```yaml
 - id: api-master
   config:
-    statePath: '<custom>/api-master-pools.json'              # per-conversation pools
-    modelPoolStatePath: '<custom>/api-master-model-pools.json' # global model pools
-    disableMarkerPath: '<custom>/api-master.disabled'        # emergency stop marker
+    statePath: '<custom>/api-master-pools.json'               # APIs ticked per conversation
+    modelPoolStatePath: '<custom>/api-master-model-pools.json' # task candidate lists and switches
+    presetTaskMapStatePath: '<custom>/api-master-preset-task-map.json' # agent type mapping
+    disableMarkerPath: '<custom>/api-master.disabled'         # disable marker file
+    activeLedgerPath: '<custom>/api-master-active-llm'         # ledger of in-flight requests
 ```
 
 ## How to verify it works
 
-1. After a restart, look for a `[api-master] state=<path> exists=<true|false>` line in the DSH process output — it tells you where the state file lives.
-2. Tick a model on any of the 逻辑型 / 普通 / 多模态 tabs, then start a new conversation and send a message — that conversation's requests go through the pool candidates.
-3. To see auto-resume: restart DSH; a conversation that had a subagent running receives a `[api-master] 继续` kick message.
+1. Start DSH and look for these two lines in the process output: `[api-master] state=<path> exists=<true|false>` and `[api-master] model-pool state=<path> exists=<true|false>`. Seeing them means the plugin loaded, and the path is where its data file lives.
+2. Open 「模型池设置」, tick two models on the 「普通」 (Normal) tab, drag them into an order, and save. After a successful save the process output shows a line `[api-pool] sessions=... modelPool=configured`.
+3. Switch to 「生效预览」, pick a conversation and the main-conversation seat; the order shown should match what you dragged.
+4. Start a new conversation and send a message; the request is tried in candidate-list order.
+5. Click 「停用插件」 in the top-right corner; a red banner 「插件已停用——请求直通原生流」 appears. Click again to re-enable.
 
-The HTTP endpoint is `POST /api/api-master/api` with body `{"method": "...", "params": {...}}`. The full method list is in the [design doc](https://github.com/hrsong/dsh-api-master/blob/main/docs/DESIGN.md).
+The plugin also exposes one HTTP endpoint, `POST /api/api-master/api`, with a body such as `{"method": "...", "params": {...}}`; the panel reads and writes its configuration through it. The method list is in the [design document](https://github.com/hrsong/dsh-api-master/blob/main/docs/DESIGN.md).
 
 ## What it does not do
 
-- **Does not touch DSH's native model picker** — the panel is a separate entry point; the host's own dropdown is left alone.
-- **No cross-conversation load balancing** — each conversation picks its own pool independently.
-- **Does not alter request content** — it only decides which API a request goes to; the messages are never touched.
-- **No network calls** — routing only, no extra requests to any upstream; zero npm dependencies, Node built-ins only.
+- It does not change DSH's own model picker; the two are independent.
+- No cross-conversation load balancing: each conversation tries its list in order on its own; APIs are not rotated across conversations.
+- It does not alter request content: it only decides which API a request goes to; messages are untouched.
+- It does not manage logins or keys: it only uses providers you have already configured in DSH.
+- It makes no network calls of its own: no extra requests, no data sent anywhere.
+
+If you have a single API or do not need automatic switching, this plugin adds nothing for you.
 
 ## Where the data lives
 
-Three JSON files, all under `$DSH_HOME/data/plugins/api-master/` by default (`~/.dsh` when `DSH_HOME` is not set):
+Everything is stored in local files, by default under `$DSH_HOME/data/plugins/api-master/` (`DSH_HOME` is the environment variable for DSH's data directory; when unset it is `~/.dsh` in your home directory):
 
-| File | Contents |
+| File or directory | Contents |
 | --- | --- |
 | `api-master-pools.json` | The APIs ticked for each conversation |
-| `api-master-model-pools.json` | The three task pools plus the API master switches and disabled time windows |
+| `api-master-model-pools.json` | The three task candidate lists, the API master switches, disabled time windows |
 | `api-master-preset-task-map.json` | The agent type mapping |
+| `api-master-pools-active-llm/` | Ledger of in-flight requests, used to resume after a restart |
 
-If you run several DSH instances with separate `DSH_HOME`s, each one is a fully independent install: its state lives under its own `$DSH_HOME`, and instances never step on each other. To put them somewhere else, set the `statePath` config keys shown above.
+The disable marker file is `~/.dsh/api-master.disabled` in your home directory by default.
 
-The emergency-stop marker lives at `~/.dsh/api-master.disabled` by default (it does not follow `DSH_HOME`).
+When you run several DSH instances with different `DSH_HOME` values, each instance keeps its data in its own directory and they do not affect each other.
+
+### Disable and uninstall
+
+- Temporary disable: the 「停用插件」 switch in the panel, or the environment variable `API_MASTER_DISABLE=1`, or the marker file above. Any one of them disables routing; requests are sent the way DSH sends them natively.
+- Uninstall: `dsh plugin --profile web remove dsh-api-master`, then restart DSH. Data files stay where they were; delete them yourself if you do not need them.
 
 ## Compatibility
 
-- DSH `>= 0.2.2-rc.1`, Node `>= 20`, web profile.
+- DSH `>= 0.2.2-rc.1`
+- Node.js `>= 20`
+- DSH's web profile (browser UI)
 
 ## More
 
 | Document | Contents |
 | --- | --- |
-| [Design principles: a restart is a pause, not death](./docs/PRINCIPLES_UNENDING_RUN.md) | The non-negotiable bottom lines of this project |
-| [Route resolution chain](./docs/ROUTE_RESOLUTION.md) | The main conversation decides fresh every time; subagents stick to their own last-winning API |
-| [Architecture and full HTTP API table](https://github.com/hrsong/dsh-api-master/blob/main/docs/DESIGN.md) | What each lib file is for, method list, full config-key table |
-| [Deployment procedure](https://github.com/hrsong/dsh-api-master/blob/main/docs/DEPLOYMENT.md) | Four-gate acceptance and rollback |
-| [Unattended recovery](https://github.com/hrsong/dsh-api-master/blob/main/docs/UNATTENDED_RECOVERY.md) | Active-communication ledger, resume after restart, cold recovery of subagents |
-| [Test layout](https://github.com/hrsong/dsh-api-master/blob/main/docs/TESTING.md) | Suite descriptions and known infrastructure debt |
-| [Changelog](./CHANGELOG.md) | Version history |
+| [Design principles](./docs/PRINCIPLES_UNENDING_RUN.md) | Basic agreements such as: a restart is a pause, and conversations should resume |
+| [Route resolution](./docs/ROUTE_RESOLUTION.md) | The main conversation chooses candidates fresh each time; subagents keep the API that last worked |
+| [Design and full HTTP API table](https://github.com/hrsong/dsh-api-master/blob/main/docs/DESIGN.md) | Module responsibilities, method list, full config-key table |
+| [Deployment procedure](https://github.com/hrsong/dsh-api-master/blob/main/docs/DEPLOYMENT.md) | Acceptance steps and rollback |
+| [Unattended recovery](https://github.com/hrsong/dsh-api-master/blob/main/docs/UNATTENDED_RECOVERY.md) | In-flight request ledger, resume after restart, subagent recovery |
+| [Test layout](https://github.com/hrsong/dsh-api-master/blob/main/docs/TESTING.md) | Test suite description |
+| [Changelog](./CHANGELOG.md) | Changes per version |
+| [Issues](https://github.com/hrsong/dsh-api-master/issues) | Bug reports and feature requests |
 
 ## License
 
