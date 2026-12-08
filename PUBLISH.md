@@ -18,7 +18,7 @@
 
 ```bash
 cd <repo>
-npm pack --dry-run          # 核 19 文件、无 tests/scripts/reports、无三篇内部档
+npm pack --dry-run          # 核包内文件、无 tests/scripts/reports、无三篇内部档；深层 docs 不在包内
 npm login                   # 首次，需 npm 账号（hrsong）
 npm publish --access public # 公开包
 ```
@@ -29,8 +29,9 @@ npm view dsh-api-master version dist-tags.latest dist.tarball
 ```
 
 **包内容边界**（package.json `files` + 否定模式）：
-- 含：`lib/`（9）、`docs/`（6 篇：DEPLOYMENT/DESIGN/PRINCIPLES_UNENDING_RUN/ROUTE_RESOLUTION/TESTING/UNATTENDED_RECOVERY）、README、CHANGELOG、LICENSE、package.json
-- 不含：tests/、scripts/、reports/、packages/、state/ 及三篇内部治理档（RESTART_BAN/DECISIONS/INCIDENTS）
+- 含：`lib/`（9）、`docs/`（2 篇：PRINCIPLES_UNENDING_RUN/ROUTE_RESOLUTION）、README（中英）、CHANGELOG、LICENSE、package.json、cordis.patch.yml
+- 不含：tests/、scripts/、reports/、packages/、state/ 及三篇内部治理档（RESTART_BAN/DECISIONS/INCIDENTS）；
+  深层文档（DESIGN/DEPLOYMENT/TESTING/UNATTENDED_RECOVERY）自 1.0.2 起不再打进包，README 以 GitHub 链接指向
 
 ## 二、GitHub 发布
 
@@ -65,7 +66,7 @@ git push origin v1.0.0
 | 类别 | 处理 |
 |---|---|
 | 本机路径 `C:\Users\Lenovo\…` | → `$HOME/…` / `$env:USERPROFILE` / `process.env.*` / `<repo>` / `<testkit>` |
-| 内部协作口吻（用户裁决/原话/批语/令/裁定、lead、gatekeeper、席位协作义、主控、实现席） | → `设计决定（日期）` / `维护者` / `审查者` / `角色` |
+| 内部协作口吻（原话/批语/令/裁定、lead、gatekeeper、席位协作义、主控、实现席） | → `设计决定（日期）` / `维护者` / `审查者` / `角色` |
 | 内部代号（Ephfit、dd5a、cc-style、rev-N、D22） | → `<项目>` / `<风格件>` / `<修订号>` 或删除 |
 | 悬空档名引用（reports/…、FEASIBILITY_…、GATE_…、ISSUES.md、ABORT_CONTRACT.md、WORKFLOW.md、MAINLINE.md、GOAL_TREE.md、~/.claude/…） | → `<内部档案>` / `<内部配置>` |
 | 环境变量名 | → `<PROVIDER>_API_KEY` / `<ENTRY_TOKEN>`（lib/index.js 功能常量抽为 `DEEPSEEK_KEY_REF` 并注「占位示例」）|

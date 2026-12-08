@@ -43,12 +43,14 @@ Then click 「模型池设置」 (Model pool settings) at the bottom of the side
 
 | Tab | What it is — what it does for you |
 | --- | --- |
-| 逻辑型 / 普通 / 多模态 (Logic / Normal / Multimodal) | One model pool per task type. Each tab lists every model of every API; tick to include, drag to reorder. Reasoning goes to Logic, everyday work to Normal, requests with images go to Multimodal automatically |
+| 逻辑型 / 普通 / 多模态 (Logic / Normal / Multimodal) | One model pool per task type. Each tab lists only the models the gear currently offers (the gear is DSH's own model picker; a provider you are not logged into, or with no credentials, does not show up). Tick to include, drag to reorder. Reasoning goes to Logic, everyday work to Normal, requests with images go to Multimodal automatically |
 | agent 类型映射 (Agent type mapping) | Bind a specific agent preset to a pool. Unmapped agents are treated as Normal tasks |
 | API 总开关 (API master switches) | Grouped by provider, one row per API; untick to switch the whole API off. Add a 「禁用时段」 (disabled time window) to make it available only at certain hours |
 | 生效预览 (Effective preview) | Read-only. Pick a conversation and a seat to see which APIs take part and in what order |
 
-Effective set = task-pool order ∩ what that conversation ticked ∩ master switches (on and inside their allowed hours). Everything is clickable; you never have to edit a file.
+**The gear is the single source of truth.** The only models that can appear in a pool are the ones the gear currently offers. Remove a model from the gear, or log out of a provider, or let its credentials lapse — and it drops out of the pool, with nothing left behind. When no model is ticked in a pool, requests fall through to DSH's own native selection untouched.
+
+Effective set = available in the gear ∩ task-pool order ∩ what that conversation ticked ∩ master switches (on and inside their allowed hours). Everything is clickable; you never have to edit a file.
 
 If you do want to hand-edit, override the config keys in your profile's `cordis.patch.yml`:
 
@@ -85,9 +87,9 @@ Three JSON files, all under `$DSH_HOME/data/plugins/api-master/` by default (`~/
 | `api-master-model-pools.json` | The three task pools plus the API master switches and disabled time windows |
 | `api-master-preset-task-map.json` | The agent type mapping |
 
-Upgrading from an older release: the old version kept these files directly in your home directory (`~/.dsh_rule_api_master_*.json`). On startup, if the new location is empty and the old one has data, the old file is **copied** across (the old file is kept, so rolling back still works). If the new location already has data, nothing is overwritten.
+Upgrading from an older release (with the default `DSH_HOME`): the old version kept these files directly in your home directory (`~/.dsh_rule_api_master_*.json`). On startup, if the new location is empty and the old one has data, the old file is **copied** across (the old file is kept, so rolling back still works). If the new location already has data, nothing is overwritten.
 
-If you run several DSH instances with separate `DSH_HOME`s, their state files stay separate automatically and never step on each other. To put them somewhere else, set the `statePath` config keys shown above.
+If you run several DSH instances with separate `DSH_HOME`s, each one is a fully independent install: its state lives under its own `$DSH_HOME`, it does **not** read old files from the home directory, and instances never step on each other. To put them somewhere else, set the `statePath` config keys shown above.
 
 The emergency-stop marker lives at `~/.dsh/api-master.disabled` by default (it does not follow `DSH_HOME`).
 

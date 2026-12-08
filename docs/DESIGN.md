@@ -1,6 +1,6 @@
 # DESIGN — api-master 设计总纲
 
-> 本文档从在役代码反写（HEAD `4ae0c67`），每节带函数名锚；裁决的逐字原话集中在 docs/DECISIONS.md。
+> 本文档从在役代码反写（HEAD `4ae0c67`），每节带函数名锚。2026-12-08 修订见 §12。
 
 ## 1. 分层架构
 
@@ -92,7 +92,7 @@ agent-loop 走 request-error → image-offload 剔图打标 → retry → 图已
 - set 口径＝只记 `this.requestApiOverride`（W1/W3 采纳通道，`hook-core.mjs:2202`）；`resolveMainApiForQueue` 对 维护者
   且有采纳值时首跳取采纳值（:1173-1176）。
 - R4 约束：payload 基线每次现取 `pickApi(reqCtx?.payload)`、不经 getter（否则与 model.current() 比对恒等、R1 覆盖
-  永不发生）——这正是 W1② 死代码教训的机制根源（docs/INCIDENTS.md 第 5 行）。
+  永不发生）——这正是 W1② 死代码教训的机制根源。
 
 ## 10. 身份与 preset 映射
 
@@ -123,6 +123,20 @@ agent-loop 走 request-error → image-offload 剔图打标 → retry → 图已
   `profileYmlPath` 未显式配置时不猜路径（不读 `~/.dsh` 生产 yml——测试/headless 必须与生产隔离）。
 - **边界**：source B（subagent-model-selection-settings allowedModels）对目录来自 yml 的 provider 跳过合并，
   不复活 yml 已删的模型（D20，4082 实爆第二层根因）；目录来自宿主的照并（保留「宿主 UI 加的模型进池」D15）。
+
+### 2026-12-08 修订：齿轮是唯一权威
+
+上述「yml 为真相源」仍是模型目录的读取方式，但收录口径在此基础上收紧为三条规则（2026-12-08 决定）：
+
+1. **齿轮唯一权威**（`collectProviders` 的收录闸）：已映射 provider 按凭据探测结果决定——未登录 / 无 key → 不收录；
+   **未映射 provider 一律不收录**（无法证明可用）。2026-12-03「有模型就收录，不得静默消失」的旧口径作废。
+   `includeUnavailable` / `showUnknown` 为诊断开关，可让不可用 / 未映射项可见，默认关闭。
+2. **显示层同步**：`poolViewRows`（全局池）与 `initEditState`（对话池）对齿轮里没有的条目直接剔除，不再保留标 stale
+   （陈旧标记）。注意：总开关页（apiSwitches）的 stale 保留语义不变——那是「用户配过的开关不丢」，与池无关。
+3. **状态路径与迁移边界**：三个状态文件缺省落
+   `$DSH_HOME/data/plugins/api-master/api-master-{pools,model-pools,preset-task-map}.json`；仅当 `DSH_HOME` 未设
+   （即默认 `~/.dsh`）时才迁移旧位置 `~/.dsh_rule_api_master_*.json`（复制，旧文件保留）；设置了 `DSH_HOME` 的实例
+   不迁移、不读家目录旧状态，多个实例彼此彻底独立。
 
 ## 13. 池清洗对账（设计决定（2026-12-03）「不要在记录过程，要看状态」）
 
