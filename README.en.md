@@ -6,15 +6,14 @@ Give your DeepSeek Harness an **API dispatch hub**: each conversation gets its o
 
 ## What it fixes
 
-DeepSeek Harness (DSH below) natively lets you pick exactly one provider/model. In practice you hit three walls:
+DeepSeek Harness (DSH below) natively lets you pick exactly one provider/model. In practice you hit four walls:
 
 | Today | Where you get stuck |
 | --- | --- |
 | One API runs out of quota, gets rate-limited, or has a regional outage | The session dies mid-way; you must go to settings, switch models, and resend by hand |
 | Coding wants a strong reasoner, bulk file edits want something cheap, images need vision | There is one global choice and no way to route by task |
 | A long-running subagent conversation and a quick Q&A share one expensive model | You cannot limit which APIs a given conversation may use |
-
-On top of that, after DSH restarts, subagents that were running do not resume on their own — you have to remember to go back and nudge them.
+| DSH restarts | Subagents that were running do not resume on their own — you have to remember to go back and nudge them |
 
 ## What changes after install
 
@@ -39,7 +38,7 @@ DSH has to reload its plugins after that. Restart it the way you usually do; on 
 dsh web
 ```
 
-Then click 「模型池设置」 (Model pool settings) at the bottom of the sidebar. The panel has six tabs:
+Then click 「模型池设置」 (Model pool settings) at the bottom of the sidebar. The panel has six tabs, three of which are task pools:
 
 | Tab | What it is — what it does for you |
 | --- | --- |
@@ -74,7 +73,7 @@ The HTTP endpoint is `POST /api/api-master/api` with body `{"method": "...", "pa
 
 - **Does not touch DSH's native model picker** — the panel is a separate entry point; the host's own dropdown is left alone.
 - **No cross-conversation load balancing** — each conversation picks its own pool independently.
-- **Does not alter request content** — it only changes routing (provider/model/params) at the `llm/stream` injection point; messages are never touched.
+- **Does not alter request content** — it only decides which API a request goes to; the messages are never touched.
 - **No network calls** — routing only, no extra requests to any upstream; zero npm dependencies, Node built-ins only.
 
 ## Where the data lives
