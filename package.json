@@ -1,6 +1,6 @@
 {
   "name": "dsh-api-master",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": false,
   "type": "module",
   "description": "DSH 插件：每对话专属 API 权限池＋全局模型池（三任务池/总开关两层/时段禁用/拖动排序）＋agent 类型映射＋llm/stream 队列路由钩子。零外部依赖（Node ≥ 20，仅 node: 内置模块）。",
@@ -12,11 +12,10 @@
   },
   "files": [
     "lib/",
-    "docs/",
-    "!docs/RESTART_BAN.md",
-    "!docs/DECISIONS.md",
-    "!docs/INCIDENTS.md",
+    "docs/PRINCIPLES_UNENDING_RUN.md",
+    "docs/ROUTE_RESOLUTION.md",
     "README.md",
+    "README.en.md",
     "CHANGELOG.md",
     "LICENSE",
     "cordis.patch.yml"
@@ -39,7 +38,7 @@
     }
   },
   "scripts": {
-    "test": "node tests/pool.test.mjs && node tests/model-pool.test.mjs && node tests/api.test.mjs && node tests/config-signal.test.mjs && node tests/client.test.mjs && node tests/client-activation.test.mjs && node tests/adapter/api-pool.test.mjs && node tests/adapter/plugin-shell.test.mjs && node tests/adapter/no-retry-append.test.mjs && node tests/adapter/memory-guard.test.mjs && node tests/adapter/active-comm.test.mjs",
+    "test": "node tests/state-path.test.mjs && node tests/pool.test.mjs && node tests/model-pool.test.mjs && node tests/api.test.mjs && node tests/config-signal.test.mjs && node tests/client.test.mjs && node tests/client-activation.test.mjs && node tests/adapter/api-pool.test.mjs && node tests/adapter/plugin-shell.test.mjs && node tests/adapter/no-retry-append.test.mjs && node tests/adapter/memory-guard.test.mjs && node tests/adapter/active-comm.test.mjs",
     "test:core": "node tests/adapter/hook-core.test.mjs",
     "test:isolated": "pwsh -NoProfile -File scripts/test-isolated.ps1"
   },

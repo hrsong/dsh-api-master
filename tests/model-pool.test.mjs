@@ -40,12 +40,17 @@ import {
   emptyModelPool,
   DEFAULT_MODEL_POOL_PATH,
   DEFAULT_PRESET_TASK_MAP_PATH,
+  MODEL_POOL_FILE_NAME,
+  LEGACY_MODEL_POOL_FILENAME,
+  PRESET_TASK_MAP_FILE_NAME,
+  LEGACY_PRESET_TASK_MAP_FILENAME,
   DEFAULT_PRESET_TASK_MAP,
   BUILTIN_PRESET_TASK_MAP,
   MODEL_POOL_VERSION,
   POOL_KINDS,
   TASK_KINDS,
 } from '../lib/model-pool.mjs';
+import { resolveStatePath, targetPath } from '../lib/state-path.mjs';
 
 function tmpDir() {
   return nodeFs.mkdtempSync(path.join(os.tmpdir(), 'api-master-model-pool-'));
@@ -191,8 +196,19 @@ test('模型池原子写：模拟 rename 失败 → 旧文件原样、临时文�
   assert.equal(leftovers.length, 0, '失败临时文件已清理');
 });
 
-test('DEFAULT_MODEL_POOL_PATH：默认路径为 ~/.dsh_rule_api_master_model_pools.json（与 per-session 池文件分离）', () => {
-  assert.equal(DEFAULT_MODEL_POOL_PATH, path.join(os.homedir(), '.dsh_rule_api_master_model_pools.json'));
+test('DEFAULT_MODEL_POOL_PATH：静态常量用旧名（仅迁移识别）；缺省解析经 resolveStatePath 落 ~/.dsh/data/plugins/api-master/api-master-model-pools.json（2026-12-08 新语义）', () => {
+  // 回归捕捉点：DEFAULT_MODEL_POOL_PATH 若改用新名 → 第一条等式不成立 → 红
+  assert.equal(LEGACY_MODEL_POOL_FILENAME, '.dsh_rule_api_master_model_pools.json', '旧名常量逐字');
+  assert.equal(MODEL_POOL_FILE_NAME, 'api-master-model-pools.json', '新名常量逐字');
+  assert.equal(DEFAULT_MODEL_POOL_PATH, path.join(os.homedir(), LEGACY_MODEL_POOL_FILENAME));
+  // 隔离（硬约束）：不构造真实缺省 store（会 existsSync 真实家目录、旧文件存在时真实复制）；假 fs 拦截全部 IO，只核解析形态。
+  const spyFs = { existsSync: () => false, mkdirSync: () => { throw new Error('双无时不得建目录'); }, copyFileSync: () => { throw new Error('双无时不得复制'); } };
+  const resolved = resolveStatePath(MODEL_POOL_FILE_NAME, { env: {}, fs: spyFs, legacyFileName: LEGACY_MODEL_POOL_FILENAME });
+  // 回归捕捉点：resolveHome 回退若改回裸 os.homedir()（v1）→ 路径少一段 .dsh → 红
+  assert.equal(resolved, path.join(os.homedir(), '.dsh', 'data', 'plugins', 'api-master', MODEL_POOL_FILE_NAME), '无 DSH_HOME 时缺省新路径');
+  assert.notEqual(resolved, DEFAULT_MODEL_POOL_PATH, '缺省不再是旧版家目录根文件');
+  const src = nodeFs.readFileSync(new URL('../lib/model-pool.mjs', import.meta.url), 'utf8');
+  assert.match(src, /statePath = resolveStatePath\(MODEL_POOL_FILE_NAME, \{ legacyFileName: LEGACY_MODEL_POOL_FILENAME \}\)/, 'createModelPoolStore 默认参数形态');
 });
 
 /* ---------- ③ 候选计算（关键防偷跑） ---------- */
@@ -346,7 +362,12 @@ test('createPresetTaskMapStore：set 落盘原子写＋内存读；非法不落�
   // 整表覆盖（删除键）
   await store.set({ worker: 'multimodal' });
   assert.deepEqual(store.get(), { ...BUILTIN_PRESET_TASK_MAP, worker: 'multimodal' }, '整表覆盖：reviewer 键被移除，BUILTIN 恒在');
-  assert.equal(DEFAULT_PRESET_TASK_MAP_PATH.endsWith('.dsh_rule_api_master_preset_task_map.json'), true, '默认路径常量');
+  assert.equal(DEFAULT_PRESET_TASK_MAP_PATH, path.join(os.homedir(), LEGACY_PRESET_TASK_MAP_FILENAME), '默认路径常量用旧名（静态引用；真实缺省经 resolveStatePath 落 ~/.dsh/data/plugins/api-master/api-master-preset-task-map.json）');
+  // 缺省解析新语义（假 fs 拦截 IO，零真实家目录访问）
+  const spyFs = { existsSync: () => false, mkdirSync: () => { throw new Error('双无时不得建目录'); }, copyFileSync: () => { throw new Error('双无时不得复制'); } };
+  assert.equal(resolveStatePath(PRESET_TASK_MAP_FILE_NAME, { env: {}, fs: spyFs, legacyFileName: LEGACY_PRESET_TASK_MAP_FILENAME }), path.join(os.homedir(), '.dsh', 'data', 'plugins', 'api-master', PRESET_TASK_MAP_FILE_NAME), '无 DSH_HOME 时缺省新路径');
+  const src = nodeFs.readFileSync(new URL('../lib/model-pool.mjs', import.meta.url), 'utf8');
+  assert.match(src, /statePath = resolveStatePath\(PRESET_TASK_MAP_FILE_NAME, \{ legacyFileName: LEGACY_PRESET_TASK_MAP_FILENAME \}\)/, 'createPresetTaskMapStore 默认参数形态');
 });
 
 test('I13 DEFAULT_PRESET_TASK_MAP（用户 2026-12-01 裁决预填）: 13 键、值全在 TASK_KINDS、冻结；守护类四键含 guard-directory 归 logic', () => {

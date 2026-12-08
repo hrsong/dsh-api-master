@@ -481,8 +481,19 @@ test('createKillswitch：env 精确 ===1 触发，其它值不触发；默认标
 });
 
 test('normalizeConfig：statePath/markerPath 归一与默认值；includeConfigurable/includeUnavailable/showUnknown 默认关闭', () => {
-  const config = normalizeConfig({});
-  assert.equal(config.statePath, path.join(os.homedir(), '.dsh_rule_api_master_pools.json'));
+  // 2026-12-08 新语义：三处状态文件缺省经 resolveStatePath 落 <DSH_HOME>/data/plugins/api-master/<新名>（DSH_HOME 缺省 ~/.dsh）。
+  // 隔离（硬约束）：normalizeConfig({}) 会读 process.env 并对真实家目录 existsSync（旧文件存在时真实复制），故一律注入 env：
+  // DSH_HOME=新家 tmp、API_MASTER_LEGACY_HOME=旧家 tmp；双无→resolveStatePath 不预创建，零真实家目录访问、零写盘。
+  const newHome = tmpDir();
+  const legacyHome = tmpDir();
+  const isoEnv = { DSH_HOME: newHome, API_MASTER_LEGACY_HOME: legacyHome };
+  const SUB = path.join('data', 'plugins', 'api-master');
+  const config = normalizeConfig({ env: isoEnv });
+  assert.equal(config.statePath, path.join(newHome, SUB, 'api-master-pools.json'), 'statePath 缺省随 DSH_HOME 变化（STATE_PATH_REVIEW P1 修复点）');
+  assert.equal(config.modelPoolStatePath, path.join(newHome, SUB, 'api-master-model-pools.json'));
+  assert.equal(config.presetTaskMapStatePath, path.join(newHome, SUB, 'api-master-preset-task-map.json'));
+  assert.equal(nodeFs.existsSync(config.statePath), false, '双无时不预创建');
+  assert.equal(nodeFs.existsSync(config.modelPoolStatePath), false);
   assert.equal(config.disableMarkerPath, DEFAULT_DISABLE_MARKER);
   assert.equal(config.includeConfigurable, false, '调试开关默认关闭（只展示已注册 API）');
   assert.equal(config.includeUnavailable, false, '凭据过滤默认开启（只返回 available）');
@@ -497,7 +508,29 @@ test('normalizeConfig：statePath/markerPath 归一与默认值；includeConfigu
   assert.deepEqual(custom.credentialRefs, { 'some-vendor': { kind: 'api-key', ref: 'K' } });
   assert.equal(normalizeConfig({ includeConfigurable: 'yes' }).includeConfigurable, false, '非严格 true 不开启');
   assert.equal(normalizeConfig({ includeUnavailable: 'yes' }).includeUnavailable, false, '非严格 true 不开启');
-  assert.deepEqual(normalizeConfig({ credentialRefs: 'nope' }).credentialRefs, {}, '非对象映射归一为空');
+  // 显式配置优先于 resolveStatePath（三元前件）
+  assert.equal(normalizeConfig({ env: isoEnv, statePath: 'C:/x/explicit.json' }).statePath, path.resolve('C:/x/explicit.json'));
+  assert.deepEqual(normalizeConfig({ env: isoEnv, credentialRefs: 'nope' }).credentialRefs, {}, '非对象映射归一为空');
+});
+
+test('normalizeConfig：旧家目录有旧名文件且 DSH_HOME 隔离 → 缺省路径启动即迁移到新位置（生产入口 P1 行为级）', () => {
+  // 回归捕捉点：normalizeConfig 缺省若仍用 DEFAULT_*（硬编码 ~）→ 返回旧家目录路径、不迁移 → 红。
+  // 隔离：两个家目录都是 tmp；normalizeConfig 的 env 注入点被 resolveStatePath 消费。
+  const newHome = tmpDir();
+  const legacyHome = tmpDir();
+  const env = { DSH_HOME: newHome, API_MASTER_LEGACY_HOME: legacyHome };
+  const SUB = path.join('data', 'plugins', 'api-master');
+  nodeFs.writeFileSync(path.join(legacyHome, '.dsh_rule_api_master_pools.json'), JSON.stringify({ version: 1, pools: { mig: 1 } }), 'utf8');
+  nodeFs.writeFileSync(path.join(legacyHome, '.dsh_rule_api_master_model_pools.json'), JSON.stringify({ version: 1, modelPool: {} }), 'utf8');
+  nodeFs.writeFileSync(path.join(legacyHome, '.dsh_rule_api_master_preset_task_map.json'), JSON.stringify({ version: 1, presetTaskMap: { reviewer: 'logic' } }), 'utf8');
+  const config = normalizeConfig({ env });
+  const target = path.join(newHome, SUB, 'api-master-pools.json');
+  assert.equal(config.statePath, target, 'statePath 指向新位置');
+  assert.equal(nodeFs.existsSync(target), true, '旧 pools 文件已复制到新位置');
+  assert.equal(JSON.parse(nodeFs.readFileSync(target, 'utf8')).pools.mig, 1, '迁移内容一致');
+  assert.equal(nodeFs.existsSync(path.join(newHome, SUB, 'api-master-model-pools.json')), true, 'model-pools 已迁移');
+  assert.equal(nodeFs.existsSync(path.join(newHome, SUB, 'api-master-preset-task-map.json')), true, 'preset-task-map 已迁移');
+  assert.equal(nodeFs.existsSync(path.join(legacyHome, '.dsh_rule_api_master_pools.json')), true, '旧文件保留（可回退）');
 });
 
 /* ---------- ④ 模型池 API（modelPool.get/set） ---------- */
@@ -691,13 +724,20 @@ test('杀开关覆盖新法：modelPool.get/set、allowedModels.get/set 停用�
   assert.equal(ks.json.data.disabled, true, '钩子停用态由 killswitch.get 如实反映（拦截由 hook-core 侧既有用例覆盖）');
 });
 
-test('normalizeConfig：modelPoolStatePath 默认与自定义归一；DEFAULT_MODEL_POOL_PATH 导出', () => {
-  const config = normalizeConfig({});
-  assert.equal(config.modelPoolStatePath, DEFAULT_MODEL_POOL_PATH);
+test('normalizeConfig：modelPoolStatePath 默认随 DSH_HOME 落新位置、自定义归一；DEFAULT_MODEL_POOL_PATH 导出为旧名静态常量', () => {
+  // 隔离：注入双 tmp env（理由同上一用例：缺省分支对真实家目录 existsSync）。
+  const newHome = tmpDir();
+  const legacyHome = tmpDir();
+  const config = normalizeConfig({ env: { DSH_HOME: newHome, API_MASTER_LEGACY_HOME: legacyHome } });
+  // 回归捕捉点：缺省若仍为 DEFAULT_MODEL_POOL_PATH（~ 硬编码旧名）→ 等式不成立 → 红
+  assert.equal(config.modelPoolStatePath, path.join(newHome, 'data', 'plugins', 'api-master', 'api-master-model-pools.json'));
+  assert.notEqual(config.modelPoolStatePath, DEFAULT_MODEL_POOL_PATH, '缺省不再是旧版家目录根文件');
+  assert.equal(config.presetTaskMapStatePath, path.join(newHome, 'data', 'plugins', 'api-master', 'api-master-preset-task-map.json'));
   assert.match(config.profileYmlPath, /cordis\.patch\.yml$/, 'profileYmlPath 默认解析到 cordis.patch.yml');
   const custom = normalizeConfig({ modelPoolStatePath: '  C:/x/mp.json  ', profileYmlPath: 'C:/y/cordis.patch.yml' });
   assert.equal(custom.modelPoolStatePath, path.resolve('C:/x/mp.json'));
   assert.equal(custom.profileYmlPath, path.resolve('C:/y/cordis.patch.yml'));
+  // lead 2026-12-08 定夺：DEFAULT_* 三常量统一用旧名（静态引用，仅迁移识别/文档引用）
   assert.equal(DEFAULT_MODEL_POOL_PATH, path.join(os.homedir(), '.dsh_rule_api_master_model_pools.json'));
 });
 

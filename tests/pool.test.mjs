@@ -17,8 +17,11 @@ import {
   resolveEffectiveApis,
   validSessionId,
   DEFAULT_STATE_PATH,
+  STATE_FILE_NAME,
+  LEGACY_STATE_FILENAME,
   SCHEMA_VERSION,
 } from '../lib/pool.mjs';
+import { resolveStatePath, targetPath } from '../lib/state-path.mjs';
 
 /** 一次性临时目录。 */
 function tmpDir() {
@@ -263,14 +266,60 @@ test('跨实例合并：另一实例写盘后，本实例 set 不覆盖其槽位
   assert.deepEqual(Object.keys(disk.pools).sort(), ['session-mine', 'session-outer'], '写前重读合并：外实例槽位保留');
 });
 
-test('DEFAULT_STATE_PATH：默认路径为 ~/.dsh_rule_api_master_pools.json（设计稿 §1）', () => {
-  assert.equal(DEFAULT_STATE_PATH, path.join(os.homedir(), '.dsh_rule_api_master_pools.json'));
+test('DEFAULT_STATE_PATH：静态常量用旧名 ~/.dsh_rule_api_master_pools.json（仅迁移识别/文档引用，lead 2026-12-08 定夺）', () => {
+  // 回归捕捉点：DEFAULT_STATE_PATH 若改用新名 STATE_FILE_NAME → 等式不成立 → 红
+  assert.equal(LEGACY_STATE_FILENAME, '.dsh_rule_api_master_pools.json', '旧名常量逐字');
+  assert.equal(STATE_FILE_NAME, 'api-master-pools.json', '新名常量逐字');
+  assert.equal(DEFAULT_STATE_PATH, path.join(os.homedir(), LEGACY_STATE_FILENAME));
 });
 
-test('DEFAULT_STATE_PATH：与钩子侧回落路径逐字一致（2026-11-30 契约：两侧必须同一文件）', () => {
-  // 钩子侧 DEFAULT_POOLS_PATH 与 api-master DEFAULT_STATE_PATH 必须相同；跨仓粘贴比对以免未来漂移。
-  const hookDefault = path.join(os.homedir(), '.dsh_rule_api_master_pools.json');
-  assert.equal(DEFAULT_STATE_PATH, hookDefault, 'api-master 写路径与钩子回落路径指向同一文件');
+test('createPoolStore 缺省路径：无 DSH_HOME 时解析为 ~/.dsh/data/plugins/api-master/api-master-pools.json（2026-12-08 新语义）', () => {
+  // 隔离（硬约束）：不构造真实缺省 store——那会对真实家目录 existsSync，且若用户真有旧文件 ~/.dsh_rule_api_master_pools.json
+  // 会被真实复制到 ~/.dsh/data/plugins/api-master/（写真实家目录）。改以假 fs 拦截全部 IO，只核缺省分支的解析形态；
+  // 传 env: {} 使 resolveHome 走 os.homedir()/.dsh 分支（纯字符串计算）。
+  // 旧「与钩子侧回落路径逐字一致」契约已废（reports/STATE_PATH_REVIEW_20261208.md）：钩子读的是同一 store 的 statePath，不再各自拼 ~。
+  const realHome = os.homedir();
+  const spyFs = { existsSync: () => false, mkdirSync: () => { throw new Error('双无时不得建目录'); }, copyFileSync: () => { throw new Error('双无时不得复制'); } };
+  const resolved = resolveStatePath(STATE_FILE_NAME, { env: {}, fs: spyFs, legacyFileName: LEGACY_STATE_FILENAME });
+  const expectedDefault = path.join(realHome, '.dsh', 'data', 'plugins', 'api-master', STATE_FILE_NAME);
+  // 回归捕捉点：resolveHome 回退若改回裸 os.homedir()（v1 语义）→ 路径少一段 .dsh → 红
+  assert.equal(resolved, expectedDefault, '无 DSH_HOME 时缺省 = ~/.dsh/data/plugins/api-master/api-master-pools.json');
+  assert.notEqual(resolved, DEFAULT_STATE_PATH, '缺省不再是旧版家目录根文件');
+  // createPoolStore 的默认参数表达式必须走 resolveStatePath 并带旧名（静态核源码文本；缺省参数只在调用时求值，无法从外部注入 env）
+  const src = nodeFs.readFileSync(new URL('../lib/pool.mjs', import.meta.url), 'utf8');
+  assert.match(src, /statePath = resolveStatePath\(STATE_FILE_NAME, \{ legacyFileName: LEGACY_STATE_FILENAME \}\)/, 'createPoolStore 默认参数形态');
+  // 注入 env 后解析到新家（纯路径计算，双无→不预创建）
+  const newHome = tmpDir();
+  const legacyHome = tmpDir();
+  const env = { DSH_HOME: newHome, API_MASTER_LEGACY_HOME: legacyHome };
+  const resolved2 = resolveStatePath(STATE_FILE_NAME, { env, legacyFileName: LEGACY_STATE_FILENAME });
+  assert.equal(resolved2, targetPath(STATE_FILE_NAME, env));
+  assert.equal(resolved2, path.join(newHome, 'data', 'plugins', 'api-master', STATE_FILE_NAME));
+  assert.equal(nodeFs.existsSync(resolved2), false, '双无时不预创建文件');
+});
+
+test('createPoolStore 缺省路径带旧→新迁移：旧家目录有旧名文件且 DSH_HOME 隔离时，启动即复制到新位置', () => {
+  // 回归捕捉点：createPoolStore 默认参数若漏传 legacyFileName（或缺省仍用 DEFAULT_STATE_PATH）→ 不迁移 → 新位置无文件 → 红。
+  // 隔离：只动 process.env 的两个键，用例结束恢复；两个目录都是 tmp。
+  const newHome = tmpDir();
+  const legacyHome = tmpDir();
+  const legacyFile = path.join(legacyHome, LEGACY_STATE_FILENAME);
+  nodeFs.writeFileSync(legacyFile, JSON.stringify({ version: SCHEMA_VERSION, pools: { 's-mig': { useSystem: false, configureTeam: true, configureTask: false, apis: [] } } }), 'utf8');
+  const saved = { DSH_HOME: process.env.DSH_HOME, LEGACY: process.env.API_MASTER_LEGACY_HOME };
+  process.env.DSH_HOME = newHome;
+  process.env.API_MASTER_LEGACY_HOME = legacyHome;
+  let store;
+  try {
+    store = createPoolStore({ onDebug: () => {} });
+  } finally {
+    if (saved.DSH_HOME === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = saved.DSH_HOME;
+    if (saved.LEGACY === undefined) delete process.env.API_MASTER_LEGACY_HOME; else process.env.API_MASTER_LEGACY_HOME = saved.LEGACY;
+  }
+  const target = path.join(newHome, 'data', 'plugins', 'api-master', STATE_FILE_NAME);
+  assert.equal(store.statePath, target, 'store 落新位置');
+  assert.equal(nodeFs.existsSync(target), true, '旧文件已复制到新位置');
+  assert.equal(nodeFs.existsSync(legacyFile), true, '旧文件保留（可回退）');
+  assert.equal(typeof store.get('s-mig'), 'object', '迁移后数据可读');
 });
 
 test('启动横幅：构造时打 `[api-master] state=<path> exists=<bool>`（落盘位置对账）', () => {

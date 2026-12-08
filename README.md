@@ -1,94 +1,111 @@
 # dsh-api-master
 
-给 DeepSeek Harness 装一个**API 调度中枢**：每个对话自己一套可用的 API 白名单，全局三档任务池决定谁先谁后，某个 API 挂掉自动换下一个，全部在侧栏面板里点选。
+给你的 DeepSeek Harness 装一个**API 调度中枢**：每个对话自己一套可用的 API 白名单，全局三档任务池决定谁先谁后，某个 API 挂掉自动换下一个——全部在侧栏面板里点选，不改任何文件。
 
-> English: [README.en.md](./README.en.md)
+> 中文 | [English](./README.en.md)
 
-## 它解决什么
+## 你会遇到的问题
 
-DeepSeek Harness 原生只能选一个 provider/model。实际用起来会撞三面墙：
+DeepSeek Harness（下称 DSH）原生只能选一个 provider/model。实际用起来会撞三面墙：
 
-1. **一个 API 不够用** —— 配额、限流、预算、区域故障，任一发生整个会话就卡住，得手动去设置里换。
-2. **不同任务该用不同模型** —— 写代码要推理强的，批量改文件要便宜的，图片输入要支持视觉的。原生只有一个全局选择。
-3. **不同对话该有不同权限** —— 一个给子代理跑长任务的会话，不该和随手问答共用一个昂贵模型。
-
-dsh-api-master 在 `llm/stream` 注入点接管路由，做三件事：
-
-1. **全局模型池** —— 按 provider 分块列出所有可用模型，勾选即启用，拖动即调整优先级；三档任务池（主对话 / 团队 / 任务）分别配。
-2. **每对话 API 权限池** —— 每个会话单独选自己能用哪些 API，不勾就继承上一级。
-3. **自动换 API 重试** —— 当前 API 返回限流/预算/故障时，按池顺序自动切下一个，成功后记住这个会话的胜出 API。
-
-外加：**agent 类型映射**（按 preset 名映射到不同池）、**时段禁用**（某些 API 只在特定时段可用）、**紧急停用开关**（标志文件出现即全链直通）。
-
-## 装完之后
-
-侧栏底部出现「模型池设置」入口，六个选项卡：
-
-| 选项卡 | 做什么 |
+| 现状 | 你被卡在哪 |
 | --- | --- |
-| 全局池 | 所有 provider × model，勾选启用、拖动排序 |
-| 总开关 | 按 provider 分块，两层（provider 级 + model 级）启停 |
-| 时段禁用 | 给某 API 指定不可用时段 |
-| 对话池 | 每个会话单独选可用 API（按 provider 分组） |
-| 类型映射 | preset 名 → 池 的映射表 |
-| 停用插件 | 紧急停用开关 |
+| 一个 API 额度用完、被限流、区域故障 | 整个会话中途停住，得手动去设置里换模型再重发 |
+| 写代码要推理强的、批量改文件要便宜的、看图要支持视觉的 | 原生只有一个全局选择，没法按任务分派 |
+| 给子代理跑长任务的对话，和随手问答共用一个昂贵模型 | 没法按对话限制它能用哪些 API |
 
-## 安装
+另外，DSH 重启之后，正在跑的子代理不会自己接着跑——你得记得回去点一下。
+
+## 装上之后
+
+| 装上后 | 变化 |
+| --- | --- |
+| 某个 API 挂了 | 按池顺序自动切下一个，成功后记住这个会话的胜出 API |
+| 不同任务用不同模型 | 三档任务池（逻辑型 / 普通 / 多模态）分别配，请求按类型落池 |
+| 不同对话不同权限 | 每个对话单独勾选它能用的 API，不勾就继承上一级 |
+| DSH 重启 | 正在跑的子代理被自动点火续跑，重启只是暂停，不是重来 |
+
+## 怎么用
+
+安装一条命令：
 
 ```bash
 dsh plugin --profile web add dsh-api-master
 ```
 
-`package.json` 里声明了 `dsh.bundle.patch`，`dsh plugin add` 会自动把本插件追加进该 profile 的 bundle 列表，不需要手工改任何文件。
-
-装完重启宿主：
+装完要让 DSH 重新加载插件。用你平时的方式重启它，命令行是：
 
 ```bash
 dsh web
 ```
 
-**兼容性**：DSH `>= 0.2.2-rc.1`，Node `>= 20`，web profile。
+然后点侧栏底部的「模型池设置」（Model pool settings），弹层有六个选项卡：
 
-## 配置
+| 选项卡 | 是什么——对你有什么用 |
+| --- | --- |
+| 逻辑型 / 普通 / 多模态（Logic / Normal / Multimodal） | 三类任务各自的模型池。每页列出全部 API 的全部模型，勾上即参与、拖动即调优先级。推理任务走逻辑型、日常任务走普通、带图片的请求自动走多模态 |
+| agent 类型映射（Agent type mapping） | 给某个 agent 预设绑定一个池。没绑的 agent 按普通任务处理 |
+| API 总开关（API master switches） | 按 provider 分块，一行一个 API，取消勾选即整个关掉；还能给它加「禁用时段」，只在特定时间可用 |
+| 生效预览（Effective preview） | 只读。选一个对话和席位，看最终哪些 API 会参与、按什么顺序 |
 
-全部可在面板里点选，不需要改文件。需要手改时，在 profile 的 `cordis.patch.yml` 覆盖：
+最终可用 = 任务池顺序 ∩ 该对话勾选 ∩ 总开关（开启且不在禁用时段）。全部可在面板里点选，不需要改文件。
+
+需要手改时，在 profile 的 `cordis.patch.yml` 里覆盖配置键：
 
 ```yaml
 - id: api-master
   config:
-    statePath: '<自定义>/api-master-pools.json'     # 每对话池
-    modelPoolStatePath: '<自定义>/model-pools.json' # 全局模型池
-    disableMarkerPath: '<自定义>/api-master.disabled' # 紧急停用标志
+    statePath: '<自定义>/api-master-pools.json'              # 每对话池
+    modelPoolStatePath: '<自定义>/api-master-model-pools.json' # 全局模型池
+    disableMarkerPath: '<自定义>/api-master.disabled'        # 紧急停用标志
 ```
-
-所有键都有缺省值（落在 `$DSH_HOME/data/plugins/api-master/` 下）。完整键表见 [docs/DESIGN.md](./docs/DESIGN.md)。
 
 ## 怎么确认它在工作
 
-1. 打开侧栏「模型池设置」，六个选项卡都在 → 面板已加载。
-2. 全局池里勾一个模型，再开一个新对话 → 新对话的 API 请求会走池内候选。
-3. 在对话池里给某会话只留一个 API，然后让那个 API 返回一次错误 → 钩子应自动切到队列下一个（宿主日志或 `POST /api/api-master/api` 的 `activeComms.list` 可见）。
+1. 重启后看 DSH 进程输出里有没有 `[api-master] state=<路径> exists=<true|false>` 这一行——它告诉你状态文件落在哪。
+2. 在「逻辑型 / 普通 / 多模态」任一页勾一个模型，再开一个新对话发消息——新对话的请求会走池内候选。
+3. 想看自动续跑：重启 DSH，之前有子代理在跑的对话里会出现一条 `[api-master] 继续` 的点火消息。
 
-HTTP 端点：`POST /api/api-master/api`，body `{"method": "...", "params": {...}}`。方法清单见 [docs/DESIGN.md](./docs/DESIGN.md)。
+HTTP 端点是 `POST /api/api-master/api`，请求体 `{"method": "...", "params": {...}}`。方法清单见 [设计文档](https://github.com/hrsong/dsh-api-master/blob/main/docs/DESIGN.md)。
 
-## 边界
+## 它不做什么
 
-- **不改 DSH 原生模型选择控件** —— 面板是独立入口，不动宿主原有下拉。
-- **不做跨会话负载均衡** —— 每个会话独立选池，互不影响。
-- **不改请求内容** —— 只在 `llm/stream` 注入点改路由（provider/model/参数），不碰 messages。
-- **零外部依赖** —— 只用 Node 内置模块，无 npm 依赖树。
+- **不改 DSH 原生的模型选择控件**——面板是独立入口，不动宿主原有下拉。
+- **不做跨对话负载均衡**——每个对话独立选池，互不影响。
+- **不改请求内容**——只在 `llm/stream` 注入点改路由（provider/model/参数），不碰 messages。
+- **不联网**——只做路由，不向上游发任何额外请求；零 npm 依赖，只用 Node 内置模块。
 
-## 文档
+## 数据存在哪
+
+三个 JSON 文件，缺省都在 `$DSH_HOME/data/plugins/api-master/` 下（`DSH_HOME` 未设置时是 `~/.dsh`）：
+
+| 文件 | 内容 |
+| --- | --- |
+| `api-master-pools.json` | 每个对话勾选的 API |
+| `api-master-model-pools.json` | 三档任务池与 API 总开关、禁用时段 |
+| `api-master-preset-task-map.json` | agent 类型映射 |
+
+如果你从旧版本升级：旧版把文件直接放在家目录根（`~/.dsh_rule_api_master_*.json`）。新版本启动时若发现新位置没有、旧位置有，会把旧文件**复制**过去（旧文件保留，切回旧版本仍可用）；新位置已有数据则不覆盖。
+
+用独立 `DSH_HOME` 跑多个 DSH 实例时，各实例的状态文件自然分开，不会互相踩。想放到别处，用上面的 `statePath` 等配置键显式指定。
+
+紧急停用标志缺省在 `~/.dsh/api-master.disabled`（不随 `DSH_HOME`）。
+
+## 兼容性
+
+- DSH `>= 0.2.2-rc.1`，Node `>= 20`，web profile。
+
+## 更多
 
 | 文档 | 内容 |
 | --- | --- |
-| [docs/DESIGN.md](./docs/DESIGN.md) | 架构、lib 各文件职责、HTTP API 全表、配置键全表 |
-| [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) | 部署流程、四闸验收、回滚 |
-| [docs/UNATTENDED_RECOVERY.md](./docs/UNATTENDED_RECOVERY.md) | 无人值守恢复：活跃通信台账、重启续跑、子代理冷恢复 |
-| [docs/PRINCIPLES_UNENDING_RUN.md](./docs/PRINCIPLES_UNENDING_RUN.md) | 设计原则：重启即暂停不是死亡 |
-| [docs/ROUTE_RESOLUTION.md](./docs/ROUTE_RESOLUTION.md) | 路由解析链：主对话独立判断、子代理沿用上次胜出 |
-| [docs/TESTING.md](./docs/TESTING.md) | 测试结构、套件说明、已知基建债 |
-| [CHANGELOG.md](./CHANGELOG.md) | 变更记录 |
+| [设计原则：重启即暂停不是死亡](./docs/PRINCIPLES_UNENDING_RUN.md) | 本项目不可推翻的底线 |
+| [路由解析链](./docs/ROUTE_RESOLUTION.md) | 主对话每次独立判断；子代理沿用自己上次胜出的 API |
+| [架构与 HTTP API 全表](https://github.com/hrsong/dsh-api-master/blob/main/docs/DESIGN.md) | lib 各文件职责、方法清单、配置键全表 |
+| [部署流程](https://github.com/hrsong/dsh-api-master/blob/main/docs/DEPLOYMENT.md) | 四闸验收、回滚 |
+| [无人值守恢复](https://github.com/hrsong/dsh-api-master/blob/main/docs/UNATTENDED_RECOVERY.md) | 活跃通信台账、重启续跑、子代理冷恢复 |
+| [测试结构](https://github.com/hrsong/dsh-api-master/blob/main/docs/TESTING.md) | 套件说明、已知基建债 |
+| [变更记录](./CHANGELOG.md) | 版本历史 |
 
 ## 许可
 
