@@ -1,6 +1,6 @@
 {
   "name": "dsh-api-master",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": false,
   "type": "module",
   "description": "DSH 插件：每对话专属 API 权限池＋全局模型池（三任务池/总开关两层/时段禁用/拖动排序）＋agent 类型映射＋llm/stream 队列路由钩子。零外部依赖（Node ≥ 20，仅 node: 内置模块）。",
@@ -18,14 +18,24 @@
     "!docs/INCIDENTS.md",
     "README.md",
     "CHANGELOG.md",
-    "LICENSE"
+    "LICENSE",
+    "cordis.patch.yml"
   ],
   "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "inject": [
         "@deepseek-ai/dsh-client-ui-primitives"
       ],
       "platform": "web"
+    },
+    "compatibility": {
+      "dsh": ">=0.2.2-rc.1",
+      "profiles": [
+        "web"
+      ]
     }
   },
   "scripts": {
@@ -34,7 +44,8 @@
     "test:isolated": "pwsh -NoProfile -File scripts/test-isolated.ps1"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=20",
+    "dsh": ">=0.2.2-rc.1"
   },
   "license": "MIT",
   "author": "hrsong <hrsong@pmo.ac.cn>",
@@ -43,5 +54,17 @@
     "url": "git+https://github.com/hrsong/dsh-api-master.git"
   },
   "homepage": "https://github.com/hrsong/dsh-api-master#readme",
-  "bugs": "https://github.com/hrsong/dsh-api-master/issues"
+  "bugs": "https://github.com/hrsong/dsh-api-master/issues",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "api-pool",
+    "model-pool",
+    "provider",
+    "routing",
+    "failover",
+    "load-balancing",
+    "llm-proxy"
+  ]
 }
