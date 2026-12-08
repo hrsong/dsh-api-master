@@ -1,38 +1,54 @@
 # TESTING — api-master 测试指南
 
-## 1. 单测：npm test 十套件与计数基线
+## 1. 单测：npm test 十二套件与计数基线
 
-`npm test` 串行跑十个套件（`package.json:22`），零外部依赖（node:test 直跑、不启宿主）：
+`npm test` 串行跑十二个套件（`package.json:41`），零外部依赖（node:test 直跑、不启宿主）：
 
 | # | 套件 | 覆盖 |
 | --- | --- | --- |
+| 0 | `tests/state-path.test.mjs` | 状态文件路径：`$DSH_HOME` 解析、旧路径迁移与边界（显式 DSH_HOME 不迁移），全部用例注入临时目录 |
 | 1 | `tests/pool.test.mjs` | 会话池存储：schema 拒非法、sessionId 分槽隔离、原子写（模拟 rename 失败）、继承 resolve、pool.clear、内存回载、写互斥合并、pool.list |
 | 2 | `tests/model-pool.test.mjs` | 全局池存储：apiSwitches CRUD/禁用段校验合并（旧 window 兼容读）、三池结构、顺序保持、关 provider 三池全排除、allowedModels 映射、presetTaskMap |
-| 3 | `tests/api.test.mjs` | API 分发：未知 method/缺参 400、12 方法正路、allowedModels 三源与写回降级、杀开关 403 零副作用 |
+| 3 | `tests/api.test.mjs` | API 分发：未知 method/缺参 400、各数据方法正路、allowedModels 三源与写回降级、杀开关停用态端点照常 200、`identity.current` 无观测回 unknown／有观测与 `queuePlanOf` 的 taskKind 同源 |
 | 4 | `tests/config-signal.test.mjs` | 配置变更信号：bump 唤醒、去抖、与 signal 正交 |
-| 5 | `tests/client.test.mjs` | 客户端渲染：槽位注册、六选项卡、三法拉取/保存出口、池纯函数镜像 |
+| 5 | `tests/client.test.mjs` | 客户端渲染：槽位注册、六选项卡、三法拉取/保存出口、池纯函数镜像、入口类型标签（`identity.current` → 逻辑型/普通/多模态/未判定） |
 | 6 | `tests/client-activation.test.mjs` | inject=["slots"] → cordis fiber ACTIVE |
 | 7 | `tests/adapter/api-pool.test.mjs` | 判定链：switchVerdictOf/apiSwitchVerdictOf/manualPickAvailability/sessionAllowSetOf/sessionPoolAllows/taskKindOf |
 | 8 | `tests/adapter/plugin-shell.test.mjs` | 壳：next 适配、防重入、钩子总闸、事件订阅镜像 |
 | 9 | `tests/adapter/no-retry-append.test.mjs` | 不向会话日志 append 重试提示的不变式 |
 | 10 | `tests/adapter/memory-guard.test.mjs` | dsh-memory-guard 包 |
+| 11 | `tests/adapter/active-comm.test.mjs` | 活跃通信台账：进入/退出登记、残留与定启恢复、主会话与子代理冷恢复 |
 
 **计数基线演进（全绿口径）**：`305`（`d0618c0`，2026-12-02 15:2x 闸零档 GATE0_APIMASTER_D0618C0.md）→ `313`
 （`efb6952`，<内部档案>.md B13，日志 verify-sessionpool/npm-test-b13.log）→ `321`（HEAD `a198721` 及其后）→
-**当前基线 `351`**（HEAD `4ae0c67`；从 `321` 起 +30 全部来自 2026-12-03：手选 UDG 组 + 池自动跟随/源 B + 未登记废除 +
+**基线 `351`**（HEAD `4ae0c67`；从 `321` 起 +30 全部来自 2026-12-03：手选 UDG 组 + 池自动跟随/源 B + 未登记废除 +
 模型库跟随 + yml 源 + 死条目清洗 + 内置目录回归，均随 4c083c8~4ae0c67）。只增不减：新增行为必须带新用例，
 改口径先改测试。以本仓 `npm test` 实跑复核为准。
 
+**2026-12-09 实跑补记**：`427`（00:59，加「入口类型标签」前的本机基线；351→427 的中间演进未逐版登记）→
+**当前基线 `430`**（01:05；+3＝`identity.current` 两例＋入口类型标签一例）。逐套件例数：state-path 13、pool 24、
+model-pool 37、api 68、config-signal 8、client 105、client-activation 3、adapter/api-pool 95、adapter/plugin-shell 35、
+adapter/no-retry-append 2、adapter/memory-guard 8、adapter/active-comm 32；另有 1 例跳过（既有的
+`DEFAULT_DISABLE_MARKER 缺省形态`，本进程设了 DSH_HOME 时跳过）。
+
 ## 2. test:core（钩子核心）
 
-`npm run test:core` ＝ `node tests/adapter/hook-core.test.mjs`（`package.json:23`）。**已知外观问题**：全部用例
+`npm run test:core` ＝ `node tests/adapter/hook-core.test.mjs`（`package.json:42`）。**已知外观问题**：全部用例
 全绿后进程可能因泄漏句柄不退出（表现为命令行挂住、无新输出）。**判别法**：日志末尾出现收尾用例
-「清理: 还原持久件与假 profile」的 `✔`（`tests/adapter/hook-core.test.mjs:2208`）即全过，可安全 Ctrl-C 终止；
+「清理: 还原持久件与假 profile」的 `✔`（`tests/adapter/hook-core.test.mjs:2228`）即全过，可安全 Ctrl-C 终止；
 summary 行 `pass 0 fail` 为准，不因进程不退出判败。该外观须按「泄漏句柄」另行排查，不在测试内掩盖。
+
+**2026-12-09 01:08 实测状态：77 ✔／16 ✖，不满足上面的全过判据**；输出停在「清理」用例之后。在不包含「入口类型标签」
+改动的副本上同样 77 ✔／16 ✖（受控对照，差异 0 条），属既有失败。16 条均为「过程打印／去重／轮次打印」类：L3×2、C、B3、
+E2、E3、G2、G4、M1、P1、N4、T1、T2、S1、W1、U4。12-08 21:47—22:04 的三份运行日志里该套件还是 93 ✔／0 ✖。
+**根因（2026-12-09 01:53 因果验证）**：16 条的断言都是「应有播报而实际 0 条」；`silentNoticesEnabled()`（`hook-core.mjs:807-811`）
+在未注入读取器或键缺席时按「静默」处理，`emitNotice`（:816-821）遇静默直接返回，而这 16 条用例没有注入读取器。在临时副本里
+只把这一处改成「只有显式 true 才静默」，同一套件跑到「清理」用例为 93 ✔／0 ✖。怎么修（把这 16 条用例改成显式开启播报）
+与由谁修尚未定；2026-12-08 已定「静默重试提示默认开启」，改实现缺省会与它冲突。
 
 ## 3. test:isolated（隔离用户主目录）
 
-`npm run test:isolated` ＝ `pwsh -NoProfile -File scripts/test-isolated.ps1`（`package.json:24`）：把用户主目录重定向到
+`npm run test:isolated` ＝ `pwsh -NoProfile -File scripts/test-isolated.ps1`（`package.json:43`）：把用户主目录重定向到
 临时目录再跑，**根治测试与生产写同一份状态文件**（钩子停用标志/registry/state 的读写都在临时 home 内）。
 跑测试的默认姿势：改动 lib 后先 `npm run test:isolated` 再跑 `npm test`。适配器测试已内置用户主目录重定向
 （commit `7fb743b`，隔离真实 `~/.dsh` 下的钩子停用标志）。
@@ -64,10 +80,10 @@ testkit 真 kill E2E（脚本在 `<internal-doc>/`，均单 pwsh 调用内起→
 ## 5c. hook-core 整套件挂尾（node:test runner 行为，既有）
 
 - 现象：\
-ode tests/adapter/hook-core.test.mjs\ 全部测试通过（93 ✔）后进程不退出（node:test runner finalize 挂起；stdout 缓冲不刷尾部汇总）。kill 进程即可读结果：✔=93 ✖=0 即通过。
+ode tests/adapter/hook-core.test.mjs\ 全部测试通过（93 ✔）后进程不退出（node:test runner finalize 挂起；stdout 缓冲不刷尾部汇总）。kill 进程即可读结果：✔=93 ✖=0 即通过（2026-12-09 01:08 实测 77 ✔／16 ✖，见 §2 实测状态）。
 - 「清理」测试之后的 IMG-OFFLOAD×2/UDG-1~7 为历史死测试（在清理块还原隔离环境后定义，整文件运行从未执行过；单跑会因隔离环境已还原而挂/红）。
 - 发布门禁用 \
-pm test\（11 套件 382/382，不含 hook-core 大套件）；hook-core 以 \	est:core\ 参考（✔ 尽 0 ✖ 即通过）。
+pm test\（12 套件，2026-12-09 实跑 430 例：429 过／1 跳过，不含 hook-core 大套件）；hook-core 以 \	est:core\ 参考（✔ 尽 0 ✖ 即通过）。
 - 复现：\
 ode tests/adapter/hook-core.test.mjs > out.txt\（输出会停在清理测试附近，✔ 尽 0 ✖ + 含『清理: 还原』即全过）。
 

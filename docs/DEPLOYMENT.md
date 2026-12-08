@@ -41,10 +41,10 @@ revisions 部署登记行仅本入口可写（形态 A 写权隔离，deploy.mjs
   `~/.dsh/data/plugins/api-master/api-master.disabled`；可经 config `disableMarkerPath` 指定。2026-12-08 起缺省
   随 `DSH_HOME`、与状态文件同目录，旧位置 `~/.dsh/api-master.disabled` 不再是缺省也不被继承/回落）——**标志存在即
   钩子直通原生流，零副作用，无需重启；端点数据方法照常 200（2026-12-03 设计决定移除「命中即 403」）**
-  （`lib/index.js:1020-1035`；端点停用态照常 200 见 `tests/api.test.mjs:493`，钩子直通见 `tests/adapter/hook-core.test.mjs:2368-2382`）。
+  （`lib/index.js:1020-1035`；端点停用态照常 200 见 `tests/api.test.mjs:550`，钩子直通见 `tests/adapter/hook-core.test.mjs:2368-2382`）。
 - 环境变量 `API_MASTER_DISABLE=1` 同效；钩子入口另认旧名 `LLM_PRE_SEND_DISABLE`（env，兼容一版）；
   旧标志文件 `~/.dsh_llm_pre_send_disable` 的回落已删（2026-12-08，不继承旧位置）
-  （`hook-core.mjs:2275-2288`）；外部总闸 `hooksKillswitch.isDisabled('api-master')`（`plugin-shell.mjs:280-293`）。
+  （`hook-core.mjs:2321-2334`）；外部总闸 `hooksKillswitch.isDisabled('api-master')`（`plugin-shell.mjs:280-293`）。
 - 紧急例外仅限停用开关与回滚两项（设计决定（2026-11-22）），其余改动一律走四闸。
 
 ## 5. 回滚
@@ -60,7 +60,7 @@ revisions 部署登记行仅本入口可写（形态 A 写权隔离，deploy.mjs
   `~/.dsh_api_master_registry.json` / `~/.dsh_api_master_limits.json`（`hook-core.mjs:427-429`）。
 - 插件侧发现旧名而新名不存在只打 WARN、不自动搬文件（`hook-core.mjs:430-437`）；迁移由部署方做。
 - 第三轮实测（APIMASTER_DEPLOY.md 迁移节）：GATE2 已以 copy 形态迁移、新旧 SHA256 逐一相同、旧件原位留存；
-  代码每请求现读（`loadRegistry`/`getLimits` 无缓存，`hook-core.mjs:1233-1234,1446`）→ **运行中落新名即生效，
+  代码每请求现读（`loadRegistry`/`getLimits` 无缓存，`hook-core.mjs:1258-1259,1492`）→ **运行中落新名即生效，
   无需重启**；registry 实盘 19 条（含 3 条测试残条），任务书「18 项」与实盘差异如实入档。
 
 ## 7. 生产实例备忘（3080）
@@ -75,7 +75,7 @@ revisions 部署登记行仅本入口可写（形态 A 写权隔离，deploy.mjs
   `plugin/llm-pre-send/state/evidence/llm-pre-send.jsonl` 均不存在（目录无 state 子目录），且 profiles/web 全扫
   llm-pre-send 在役残留=0（仅 .bak 与注释）→ 3080 无双钩并存（APIMASTER_DEPLOY 第三轮 h/f 项）。
 - **宿主 isMarked 机制解释**：注入点仅当 `!isMarked(options)` 才调钩子 `intercept`（`dsh-llm/lib/index.js:2321`、
-  `:2427-2428`）；isMarked 是 WeakSet **对象级**标记（`hook-core.mjs:396-398`），只挡「同一请求对象」的重复拦截——
+  `:2473-2474`）；isMarked 是 WeakSet **对象级**标记（`hook-core.mjs:396-398`），只挡「同一请求对象」的重复拦截——
   宿主重跑/重建请求是**新对象**，会再次进入拦截。因此「台账零新增」是「该路径未发生拦截」的行为级判据
   （队内直透成功本就不落台账，台账只在 round/aborted 等事件落行）。
 - 状态文件落点：钩子观察记忆 `~/.dsh_rule_hook_state.json`；预配目录 `~/.dsh/data/plugins/api-master/`

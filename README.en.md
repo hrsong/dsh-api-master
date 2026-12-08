@@ -47,7 +47,7 @@ Click 「模型池设置」 (Model pool settings) at the bottom of the sidebar. 
 | API 总开关 (API master switches) | Grouped by provider, one row per API. Untick to switch one off entirely; add a 「禁用时段」 (disabled time window) so it is available only at certain hours |
 | 生效预览 (Effective preview) | Read-only. Pick a conversation and a seat (see below) to see which APIs take part and in what order |
 
-Click save when done. To restrict the APIs of one conversation, use the 「本对话 API 权限」 (API permissions for this conversation) entry to the right of the message input box and tick per seat. A seat is one of the three roles in a DSH conversation: the main conversation (you talking to the assistant), the team seat (subagents dispatched by the main conversation), and the task seat (subagents dispatched by other subagents).
+Click save when done. To restrict the APIs of one conversation, use the 「本对话 API 权限」 (API permissions for this conversation) entry to the right of the message input box and tick per seat. A seat is one of the three roles in a DSH conversation: the main conversation (you talking to the assistant), the team seat (subagents dispatched by the main conversation), and the task seat (subagents dispatched by other subagents). The entry button also shows which category this conversation currently falls under (逻辑型 / 普通 / 多模态, i.e. logic / normal / multimodal; it shows 「未判定」 (not determined yet) until this conversation has sent its first request), and that label comes from the same classification the actual routing uses.
 
 A few things to know:
 
