@@ -973,7 +973,17 @@ test('⑨ stateFilePath：API_MASTER_STATE_FILE 优先；旧名 LLM_PRE_SEND_STA
       assert.equal(warns.filter((w) => w.includes('LLM_PRE_SEND_STATE_FILE') && w.includes('弃用')).length, 1, '旧名命中打 WARN');
     } finally { console.warn = origWarn; }
     delete process.env.LLM_PRE_SEND_STATE_FILE;
-    assert.equal(stateFilePath(), path.resolve(os.homedir(), '.dsh_rule_hook_state.json'));
+    // 2026-12-09：缺省路径随 DSH_HOME（原缺省写真实用户主目录，导致独立实例越界）。
+    // 设了 DSH_HOME → 落在 <DSH_HOME>/data/plugins/api-master/；未设 → 落在 ~/.dsh/data/plugins/api-master/。
+    const prevHome = process.env.DSH_HOME;
+    try {
+      process.env.DSH_HOME = 'C:/tmp/dsh-home';
+      assert.equal(stateFilePath(), path.resolve('C:/tmp/dsh-home', 'data', 'plugins', 'api-master', '.dsh_rule_hook_state.json'), '设了 DSH_HOME 时随它');
+      delete process.env.DSH_HOME;
+      assert.equal(stateFilePath(), path.resolve(os.homedir(), '.dsh', 'data', 'plugins', 'api-master', '.dsh_rule_hook_state.json'), '未设 DSH_HOME 时落 ~/.dsh 下（不再写用户主目录根）');
+    } finally {
+      if (prevHome === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = prevHome;
+    }
   } finally {
     if (prevNew === undefined) delete process.env.API_MASTER_STATE_FILE; else process.env.API_MASTER_STATE_FILE = prevNew;
     if (prevOld === undefined) delete process.env.LLM_PRE_SEND_STATE_FILE; else process.env.LLM_PRE_SEND_STATE_FILE = prevOld;
