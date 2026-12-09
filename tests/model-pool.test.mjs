@@ -226,7 +226,7 @@ test('computeCandidates：关闭 apiSwitches 某 provider 后，三个池的候�
   assert.deepEqual(result.multimodal.excluded, [{ provider: 'deepseek-official', reason: 'disabled' }]);
 });
 
-test('computeCandidates：时段窗过滤——时段内保留、时段外排除；留空＝全天；表外 provider 自动可用（2026-12-03 裁决：旧 reason=unmanaged 剔除作废）', () => {
+test('computeCandidates：时段窗过滤——时段内保留、时段外排除；留空＝全天；表外 provider 自动可用（2026-12-03 设计决定：旧 reason=unmanaged 剔除作废）', () => {
   // 2026-12-03 设计决定「所有勾选直接反映状态」取代 2026-12-01「表非空时表外不可用」：表外 provider 视为
   // enabled:true 且无禁用段 → 保留；仅表内 enabled:false / 禁用段内 才剔除。
   const mp = {
@@ -243,7 +243,7 @@ test('computeCandidates：时段窗过滤——时段内保留、时段外排除
   const night = computeCandidates(mp, { nowMinute: 23 * 60 + 30 });
   assert.deepEqual(night.logic.rows, [{ provider: 'b', model: 'm2' }, { provider: 'c', model: 'm3' }, { provider: 'free', model: 'm4' }], '跨午夜 22:00-06:00 在 23:30 命中；表外 free 可用');
   assert.deepEqual(night.logic.excluded, [{ provider: 'a', reason: 'outside-window' }], '夜里 a 窗外记 outside-window、c 回窗内、free 表外可用');
-  // 表为空或缺省 → 全放行（lead 裁定 2026-12-01：避免新用户未登记即无候选）；excluded 为空
+  // 表为空或缺省 → 全放行（设计决定 2026-12-01：避免新用户未登记即无候选）；excluded 为空
   const noSwitch = computeCandidates({ apiSwitches: [], pools: { logic: [{ provider: 'a', model: 'm1' }], normal: [], multimodal: [] } }, { nowMinute: 12 * 60 });
   assert.deepEqual(noSwitch.logic.rows, [{ provider: 'a', model: 'm1' }], '空开关表＝全放行，池内候选保留');
   assert.deepEqual(noSwitch.logic.excluded, [], '空开关表 excluded 为空');
@@ -251,7 +251,7 @@ test('computeCandidates：时段窗过滤——时段内保留、时段外排除
   const noField = computeCandidates({ pools: { logic: [{ provider: 'a', model: 'm1' }], normal: [], multimodal: [] } }, { nowMinute: 12 * 60 });
   assert.deepEqual(noField.logic.rows, [{ provider: 'a', model: 'm1' }], 'apiSwitches 字段缺失＝空表全放行');
   assert.deepEqual(noField.logic.excluded, [], 'apiSwitches 字段缺失 excluded 为空');
-  // 表只登记 a 但池里还有 b → 表外 b 自动可用（2026-12-03 裁决；旧口径 b unmanaged 剔除作废）
+  // 表只登记 a 但池里还有 b → 表外 b 自动可用（2026-12-03 设计决定；旧口径 b unmanaged 剔除作废）
   const onlyA = computeCandidates({ apiSwitches: [{ provider: 'a', enabled: true, window: null }], pools: { logic: [{ provider: 'a', model: 'm1' }, { provider: 'b', model: 'm2' }], normal: [], multimodal: [] } }, { nowMinute: 12 * 60 });
   assert.deepEqual(onlyA.logic.rows, [{ provider: 'a', model: 'm1' }, { provider: 'b', model: 'm2' }], '表非空：登记放行，表外 b 自动可用');
   assert.deepEqual(onlyA.logic.excluded, [], '表外 b 不再记 unmanaged');
@@ -371,7 +371,7 @@ test('createPresetTaskMapStore：set 落盘原子写＋内存读；非法不落�
   assert.match(src, /statePath = resolveStatePath\(PRESET_TASK_MAP_FILE_NAME, \{ legacyFileName: LEGACY_PRESET_TASK_MAP_FILENAME \}\)/, 'createPresetTaskMapStore 默认参数形态');
 });
 
-test('I13 DEFAULT_PRESET_TASK_MAP（用户 2026-12-01 裁决预填）: 13 键、值全在 TASK_KINDS、冻结；守护类四键含 guard-directory 归 logic', () => {
+test('I13 DEFAULT_PRESET_TASK_MAP（设计决定 2026-12-01 预填）: 13 键、值全在 TASK_KINDS、冻结；守护类四键含 guard-directory 归 logic', () => {
   // 用户更正（2026-12-01）：守护类为「目录守护」，键 guard-directory。分类原话：读写用普通，多模态/识图用多模态，审查/分析/规划/守护类用逻辑。
   assert.deepEqual(Object.keys(DEFAULT_PRESET_TASK_MAP), [
     'review', 'audit', 'analysis', 'planning',
@@ -700,7 +700,7 @@ test('computeCandidates（disabledWindows 口径）：落在禁用段的 provide
   assert.deepEqual(morning.logic.excluded, []);
 });
 
-/* ---------- 静默重试提示开关（silentNotices，2026-12-08 新增可选键；用户裁决同日「默认开启」） ---------- */
+/* ---------- 静默重试提示开关（silentNotices，2026-12-08 新增可选键；设计决定同日默认开启） ---------- */
 
 test('silentNotices schema（默认开启）：缺键/null/true 放行且不落键；显式 false 落 silentNotices:false；非布尔拒', () => {
   assert.equal(validateModelPool(samplePool()).ok, true, '旧形态无此键 → 校验通过（schema 兼容，缺省＝静默开）');

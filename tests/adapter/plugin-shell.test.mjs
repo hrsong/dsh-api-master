@@ -258,7 +258,7 @@ test('③ 主代理默认 API＝手选，失败记忆不参与（2026-12-07 设�
   });
   const att = adapter.attach(ctx, { ledgerPath: LEDGER_OF() });
   try {
-    // 旧语义（A-1/UDG-6「有失败记忆→队外改路由」）已按用户 2026-12-07「主对话判断独立、不受历史影响」拆除：
+    // 旧语义（A-1/UDG-6「有失败记忆→队外改路由」）已按 2026-12-07 设计决定「主对话判断独立、不受历史影响」拆除：
     // payload 手选 p1/m1 是当下意图，直接作默认 API 直通；失败记忆不参与路由判定。
     core.recordApiFailure({ provider: 'p1', model: 'm1' }, { code: 'rate_limit', brief: 'seed-429' });
     const options = { provider: 'p1', model: 'm1', sessionId: 's3', messages: [{ role: 'user', content: 'q' }] };
@@ -271,7 +271,7 @@ test('③ 主代理默认 API＝手选，失败记忆不参与（2026-12-07 设�
     assert.equal(next.payloads[0], undefined, '无参形态＝透传原请求＝手选 p1/m1');
   } finally { att.dispose(); core.recordApiSuccess({ provider: 'p1', model: 'm1' }); }
 });
-// ———— ③b 手选强制直通（2026-12-03 最高优先级裁决，UDG-5 同源效果） ————
+// ———— ③b 手选强制直通（2026-12-03 最高优先级设计决定，UDG-5 同源效果） ————
 test('③b 手选强制可用（R1 覆盖但 payload 无近期失败记忆）：payload 手选经真 next 直发、llm.stream 零自调', async () => {
   const { adapter } = makeAdapter('a3b');
   const { ctx, calls, invoke } = makeCtx({
@@ -556,11 +556,11 @@ test('⑧ api-master apply 内挂钩子：apply 后 ctx 上有 llm/stream 与 se
   }
 });
 
-// ———— ⑨ 静默重试提示（2026-12-08，全局池开关 silentNotices；用户裁决「默认开启」：缺省＝静默）————
+// ———— ⑨ 静默重试提示（2026-12-08，全局池开关 silentNotices；设计决定「默认开启」：缺省＝静默）————
 test('⑨ 静默重试提示：createHookAdapter 装配的 reader 直读 modelPool.silentNotices——缺省/未配置/true 时 core.emitNotice 整体静默（零 append 零 stdout）；显式 false 照常播报；静默期不占去重窗口', async () => {
   const { adapter, modelPoolStore, dir } = makeAdapter('silent');
   try {
-    // reader 在场但模型池未配置（get()=null）→ 缺省 true＝静默（用户裁决「默认开启」，零 append 零 stdout 即回归红线）
+    // reader 在场但模型池未配置（get()=null）→ 缺省 true＝静默（设计决定「默认开启」，零 append 零 stdout 即回归红线）
     const sink0 = [];
     const logsBefore0 = logs.length;
     core.emitNotice('正在尝试 p / m…', { session: { append: (t, d) => { sink0.push([t, d]); } }, sessionId: 's-silent0', kind: 'trying:p::m', delayMs: 1 });

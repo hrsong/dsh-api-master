@@ -76,6 +76,7 @@ To place the files by hand, override the config keys (all optional) in your prof
 3. Switch to 「生效预览」, pick a conversation and the main-conversation seat; the order shown should match what you dragged.
 4. Start a new conversation and send a message; the request is tried in candidate-list order.
 5. Click 「停用插件」 in the top-right corner; a red banner 「插件已停用——请求直通原生流」 appears. Click again to re-enable.
+6. Look at the type label next to the "API 池" button to the right of the input box: it shows this conversation's role name and the task type it maps to (Logic / Normal / Multimodal). Before the conversation has sent any request it reads "未判定" (undetermined).
 
 The plugin also exposes one HTTP endpoint, `POST /api/api-master/api`, with a body such as `{"method": "...", "params": {...}}`; the panel reads and writes its configuration through it. The method list is in the [design document](https://github.com/hrsong/dsh-api-master/blob/main/docs/DESIGN.md).
 

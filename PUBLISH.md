@@ -66,7 +66,7 @@ git push origin v1.0.0
 | 类别 | 处理 |
 |---|---|
 | 本机路径 `C:\Users\Lenovo\…` | → `$HOME/…` / `$env:USERPROFILE` / `process.env.*` / `<repo>` / `<testkit>` |
-| 内部协作口吻（原话/批语/令/裁定、lead、gatekeeper、席位协作义、主控、实现席） | → `设计决定（日期）` / `维护者` / `审查者` / `角色` |
+| 内部协作口吻（对决策人与协作角色的内部称呼、决策过程记述） | → `设计决定（日期）` / `维护者` / `审查者` / `角色` |
 | 内部代号（Ephfit、dd5a、cc-style、rev-N、D22） | → `<项目>` / `<风格件>` / `<修订号>` 或删除 |
 | 悬空档名引用（reports/…、FEASIBILITY_…、GATE_…、ISSUES.md、ABORT_CONTRACT.md、WORKFLOW.md、MAINLINE.md、GOAL_TREE.md、~/.claude/…） | → `<内部档案>` / `<内部配置>` |
 | 环境变量名 | → `<PROVIDER>_API_KEY` / `<ENTRY_TOKEN>`（lib/index.js 功能常量抽为 `DEEPSEEK_KEY_REF` 并注「占位示例」）|

@@ -1,5 +1,5 @@
 /**
- * tests/adapter/active-comm.test.mjs — LLM 活跃通信台账＋重启后恢复（用户 2026-12-04）
+ * tests/adapter/active-comm.test.mjs — LLM 活跃通信台账＋重启后恢复（2026-12-04）
  *
  * 用例（派单既定效果 ①-⑥ ＋ 补充）：
  *   AC1 钩子正常走完（辅助 passNative / 身份 unknown / 队内直通成功 / 循环成功 / 单飞门跟随）→ 目录无残留，outcome 正确
@@ -166,7 +166,7 @@ t('AC2 intercept 中途 throw → finally 仍清目录，outcome=error', async (
 t('AC3 模拟重启：残留 → resolveAgent 被调、followup 消息为合规 UserMessage（id/role/source）且含硬约束文案、risk 字段、归档、端点列出 recovered、bumpConfig', async () => {
   resetComm();
   const now = Date.now();
-  // 残留形态照审查席 B4：payload.messages 是上一轮历史（用户指令），本轮正在流式生成的 tool-call 未落盘——
+  // 残留形态（审查项 B4）：payload.messages 是上一轮历史（用户指令），本轮正在流式生成的 tool-call 未落盘——
   // 这是「最危险窗口」：宿主 ToolCallRecovery 对它合成 0 条，恢复文案必须是硬约束而非「会以错误形式回填」。
   const rec = { id: '1-1-aaaa', pid: 1, phase: 'enter', at: new Date(now - 60_000).toISOString(), sessionId: 'sess-r1', identity: { kind: 'lead', name: 'r1' }, api: { provider: 'p1', model: 'm1' }, purpose: null, payload: { provider: 'p1', model: 'm1', messages: [{ role: 'user', content: [{ type: 'text', text: '把文件 a.txt 改名成 b.txt' }] }], sessionId: 'sess-r1' } };
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
@@ -757,7 +757,7 @@ t('AC24 子代理 checkpoint 断点续传（<内部档案>，不动宿主）：�
   assert.match(text, /不要重复已完成的步骤/, '要求不重跑已完成步骤');
   assert.match(text, /不要停下来等待用户确认/, '无人值守永动');
   assert.match(text, /以下 checkpoint 是它中断前的工作状态/, 'checkpoint 内嵌于文案（自足）');
-  assert.doesNotMatch(text, /checkpoint：（|已保存为 checkpoint：/, '不指向已清理的文件路径（恢复完即删裁决）');
+  assert.doesNotMatch(text, /checkpoint：（|已保存为 checkpoint：/, '不指向已清理的文件路径（设计决定：恢复完即删）');
   assert.equal(fs.existsSync(path.join(ACTIVE_DIR, '1-1-sub.json')), false, '残留处理即删');
   // checkpointSummary 单元：直接验解析
   const cs = ac.checkpointSummary({ payload });

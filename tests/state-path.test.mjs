@@ -1,7 +1,7 @@
 /**
  * state-path 专项测试：DSH_HOME 优先 + $DSH_HOME/data/plugins/api-master/ 新语义 + 旧路径迁移边界
  *
- * 语义基准（2026-12-08 用户裁决 + 同日迁移边界修复，lib/state-path.mjs 为被测事实）：
+ * 语义基准（2026-12-08 设计决定 + 同日迁移边界修复，lib/state-path.mjs 为被测事实）：
  *   resolveHome(env)        DSH_HOME 非空 → path.resolve(DSH_HOME)；否则 path.join(os.homedir(), '.dsh')
  *   targetPath(fileName)    <resolveHome>/data/plugins/api-master/<fileName>
  *   legacyPath(fileName)    <API_MASTER_LEGACY_HOME 或 os.homedir()>/<fileName>
@@ -10,7 +10,7 @@
  *                           目标已有→返回目标不覆盖；目标无+旧版有→mkdir+复制（不删旧）+迁移日志；
  *                           双无→返回目标不预创建；复制失败→告警且仍返回目标。
  *
- *   迁移边界依据（用户 2026-12-08 实测发现、lead 复现）：显式 DSH_HOME 的实例是独立安装，
+ *   迁移边界依据（2026-12-08 实测发现、复现）：显式 DSH_HOME 的实例是独立安装，
  *   ~ 下的旧文件不是它的历史；迁移只服务于「从旧版升级的默认安装用户」。
  *
  * 每条用例注明回归捕捉点：对应代码被改坏时本条必须红。

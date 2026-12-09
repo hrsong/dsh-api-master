@@ -331,7 +331,7 @@ test('createPoolStore 缺省路径：无 DSH_HOME 时解析为 ~/.dsh/data/plugi
 
 test('createPoolStore 缺省路径：设了 DSH_HOME 时即使旧家目录有旧名文件也不迁移（独立实例不继承 ~ 下历史）', () => {
   // 2026-12-08 新语义（lib/state-path.mjs:65-66 explicitHome 短路）：显式 DSH_HOME＝独立安装，
-  // 不查 legacy、不复制。旧语义「设了 DSH_HOME 仍迁到新位置」已废（用户实测：testkit 独立实例被
+  // 不查 legacy、不复制。旧语义「设了 DSH_HOME 仍迁到新位置」已废（实测：testkit 独立实例被
   // 真实家目录的生产配置污染）。迁移只服务 DSH_HOME 未设的「默认安装升级用户」。
   // 回归捕捉点：把 lib/state-path.mjs 的 explicitHome 短路拿掉 → 旧文件被复制到新位置、store 读到槽位 → 本用例红。
   // 隔离：DSH_HOME 与 API_MASTER_LEGACY_HOME 都注入 tmp，全程无真实 ~ 读写。

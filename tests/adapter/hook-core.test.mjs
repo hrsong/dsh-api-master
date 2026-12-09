@@ -542,7 +542,7 @@ test('F2 首块为 finish+stop 或 block-start: 判成功', async () => {
   assert.equal(out[1].text, 'hello');
 });
 
-test('F3 首块 block-start 后 finish+error（未提交，网络类）: 内部重发，调用方零错误（B-1 裁决：仅网络类流内重发）', async () => {
+test('F3 首块 block-start 后 finish+error（未提交，网络类）: 内部重发，调用方零错误（B-1 设计决定：仅网络类流内重发）', async () => {
   let calls = 0;
   const failure = { code: 'ECONNRESET', message: 'socket hang up' };
   const next = async () => {
@@ -559,7 +559,7 @@ test('F3 首块 block-start 后 finish+error（未提交，网络类）: 内部�
   assert.ok(!logs.some((l) => l.startsWith('[api-master] 流内失败：')), '未吐错给调用方');
 });
 
-test('F4 text-delta 后 finish+error（未提交，网络类）: 内部重发接续，调用方零错误（B-1 裁决：仅网络类流内重发）', async () => {
+test('F4 text-delta 后 finish+error（未提交，网络类）: 内部重发接续，调用方零错误（B-1 设计决定：仅网络类流内重发）', async () => {
   let calls = 0;
   const failure = { code: 'ECONNRESET', message: 'boom' };
   const next = async () => {
@@ -657,7 +657,7 @@ test('G4 请求 provider 恒入列（v4.15 改判据）: 原队外场景现走�
   assert.ok(calls >= 5, `先吃满队内五次机会再进循环（实际 ${calls} 次）`);
 });
 
-test('F7 reasoning-delta 若干后 finish+error（未提交，网络类）: 重发成功（B-1 裁决：仅网络类流内重发）', async () => {
+test('F7 reasoning-delta 若干后 finish+error（未提交，网络类）: 重发成功（B-1 设计决定：仅网络类流内重发）', async () => {
   let calls = 0;
   const failure = { code: 'ETIMEDOUT', message: 'later' };
   const next = async () => {
@@ -2269,8 +2269,8 @@ test('IMG-OFFLOAD abort 时不放回: 中断时同错误走 abort 收环而非 e
   assert.equal(calls <= 1, true, 'abort 下不重试');
 });
 
-/* ---------- 设计决定回归组（UDG·手选强制可用，2026-12-03 最高优先级裁决） ----------
- * 用户实测：手选 ustc-ping 报「当前 API 不在可用队列（队外请求）」——手选行 available=false 时
+/* ---------- 设计决定回归组（UDG·手选强制可用，2026-12-03 最高优先级设计决定） ----------
+ * 实测：手选 ustc-ping 报「当前 API 不在可用队列（队外请求）」——手选行 available=false 时
  * 入口队内判定不放行，违反「手选必须可用（除非禁用时段）」。三例锁死 manualRowHit：
  *   UDG-1 池页未勾选（available=false, reason=pool-unchecked）→ 放行
  *   UDG-2 总开关 disabled（available=false, reason=disabled）→ 放行
@@ -2278,7 +2278,7 @@ test('IMG-OFFLOAD abort 时不放回: 中断时同错误走 abort 收环而非 e
  */
 test('UDG-1 手选行 available=false(reason=pool-unchecked) → manualRowHit 放行（手选不因池勾选被拒）', () => {
   const queue = [{ api: { provider: 'ustc-ping', model: 'deepseek-v4-flash' }, source: 'request-payload', available: false, reason: 'pool-unchecked' }];
-  assert.equal(h.manualRowHit(queue, { provider: 'ustc-ping', model: 'deepseek-v4-flash' }), true, '手选 override 池未勾选（用户最高优先级裁决）');
+  assert.equal(h.manualRowHit(queue, { provider: 'ustc-ping', model: 'deepseek-v4-flash' }), true, '手选 override 池未勾选（最高优先级设计决定）');
 });
 test('UDG-2 手选行 reason=disabled（总开关关）→ 放行（手选 override 登记态）', () => {
   const queue = [{ api: { provider: 'glm-team', model: 'glm-5.4' }, source: 'request-payload', available: false, reason: 'disabled' }];
@@ -2294,7 +2294,7 @@ test('UDG-4 手选不在队列 → false（队外请求，走处理循环）', (
 /* ---------- UDG 既定效果组 v2（2026-12-03 设计决定「测试的目的是检验既定效果」） ----------
  * 与 UDG-1~4（叶子函数）的本质区别：本组从 h.intercept 真实入口驱动，断言用户可见行为——
  * 「手选 X → 请求发往 X」「刚失败旧 API → 不直通」「面板停用 → 钩子真停」。
- * 判据：实现完全重写但行为符合裁决时仍须绿；断言一律对用户可观测结果（next 收到的 provider、
+ * 判据：实现完全重写但行为符合设计决定时仍须绿；断言一律对用户可观测结果（next 收到的 provider、
  * 标志文件存在性），不对内部函数形态。槽位写入断言仅用于证明 lead 路径真实走到（防假通过）。
  */
 test('UDG-5 既定效果：手选 ustc-ping（宿主 current=glm-team 冲突）→ 首发必须是 ustc-ping', async () => {
@@ -2380,7 +2380,7 @@ test('UDG-7 既定效果：面板写的停用标志（配置注入路径）→ �
   }
 });
 
-// —— 静默重试提示（2026-12-08，全局池开关 silentNotices → emitNotice 收口静默；用户裁决「默认开启」：缺省＝静默）——
+// —— 静默重试提示（2026-12-08，全局池开关 silentNotices → emitNotice 收口静默；设计决定「默认开启」：缺省＝静默）——
 test('SN1 静默重试提示：emitNotice 缺省静默（未注入 reader/键缺席/true/读取异常）；显式 false 照常播报；静默期不占去重窗口', () => {
   const prevReader = h.getPoolReader();
   const mkSession = () => { const arr = []; return { arr, s: { append(type, data) { arr.push({ type, data }); return { type, data }; }, snapshotEvents: () => [] } }; };

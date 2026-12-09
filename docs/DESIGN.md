@@ -122,7 +122,7 @@ agent-loop 走 request-error → image-offload 剔图打标 → retry → 图已
 
 - **背景**：`providers.list` 早期以宿主 `llm.listModels`（pi-ai 适配器）为模型目录源。pi-ai 装目录自带显式
   `models` 时本应完全替换（`resolveRouteModels`：`configured.length>0 ? configured : defaults`），但运行时实测
-  （3082）yml 只剩 glm-5.4 仍返回 glm-5.3-flash——宿主目录与 yml 不一致，导致「齿轮删了池里还有」。
+  （3082）yml 只剩 glm-5.4 仍返回 glm-5.3-flash——宿主目录与 yml 不一致，导致「设置里删了池里还有」。
 - **修法**：`collectProviders` 的模型目录改为 `readProviderModelsFromYml(profileYmlPath)`（`lib/index.js`）解析
   `cordis.patch.yml` 的 `llm-pi-ai.config.providers.<id>.models` 为真相；该 provider 在 yml 有**非空** models → 以 yml
   为准（宿主多说的不收录），yml 无该 provider / models 空 → 回落 `llm.listModels` 宿主目录。
@@ -130,14 +130,14 @@ agent-loop 走 request-error → image-offload 剔图打标 → retry → 图已
 - **边界**：source B（subagent-model-selection-settings allowedModels）对目录来自 yml 的 provider 跳过合并，
   不复活 yml 已删的模型（D20，4082 实爆第二层根因）；目录来自宿主的照并（保留「宿主 UI 加的模型进池」D15）。
 
-### 2026-12-08 修订：齿轮是唯一权威
+### 2026-12-08 修订：宿主 providers 清单是唯一依据
 
 上述「yml 为真相源」仍是模型目录的读取方式，但收录口径在此基础上收紧为三条规则（2026-12-08 决定）：
 
-1. **齿轮唯一权威**（`collectProviders` 的收录闸）：已映射 provider 按凭据探测结果决定——未登录 / 无 key → 不收录；
+1. **宿主清单唯一依据**（`collectProviders` 的收录闸）：已映射 provider 按凭据探测结果决定——未登录 / 无 key → 不收录；
    **未映射 provider 一律不收录**（无法证明可用）。2026-12-03「有模型就收录，不得静默消失」的旧口径作废。
    `includeUnavailable` / `showUnknown` 为诊断开关，可让不可用 / 未映射项可见，默认关闭。
-2. **显示层同步**：`poolViewRows`（全局池）与 `initEditState`（对话池）对齿轮里没有的条目直接剔除，不再保留标 stale
+2. **显示层同步**：`poolViewRows`（全局池）与 `initEditState`（对话池）对宿主清单里没有的条目直接剔除，不再保留标 stale
    （陈旧标记）。注意：总开关页（apiSwitches）的 stale 保留语义不变——那是「用户配过的开关不丢」，与池无关。
 3. **状态路径与迁移边界**：三个状态文件缺省落
    `$DSH_HOME/data/plugins/api-master/api-master-{pools,model-pools,preset-task-map}.json`；仅当 `DSH_HOME` 未设

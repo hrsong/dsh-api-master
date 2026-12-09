@@ -9,7 +9,7 @@ import path from 'node:path';
 //   DSH_PROFILE 假 profile（允许清单 fixture）＋ API_MASTER_STATE_FILE/REGISTRY_FILE/LIMITS_FILE。
 // 池数据不再经文件：用真实 createPoolStore / createModelPoolStore / createPresetTaskMapStore 建内存 store，
 // 经 createHookAdapter().getPoolReader() 注入核心（setPoolReader）——测的是真实接线而非 mock。
-// 语义依据 reports/AGENT_ROLE_MAP_DESIGN.md、reports/PRE_SEND_MERGE_PLAN.md §4.1、用户四项裁决（2026-11-30）。
+// 语义依据 reports/AGENT_ROLE_MAP_DESIGN.md、reports/PRE_SEND_MERGE_PLAN.md §4.1、四项设计决定（2026-11-30）。
 //
 // 家目录重定向（2026-11-30 补，P24/P25 直跑失败根因，历史背景；2026-12-08 更新）：当时 core.intercept 入口
 // emergencyStopReason() 实时探测 os.homedir() 下的停用标志（~/.dsh/api-master.disabled ＋旧标志），本开发机
@@ -451,7 +451,7 @@ test('P25 集成·池含 provider Y 而手选 X 失败→换到 Y: 池 main 只�
 });
 
 test('P26 useSystem:true 时不限制（走原有 leader 逻辑）: poolSet=null → 池内候选不受会话池约束但仍有候选；总开关表为空则全放行', async () => {
-  // 2026-12-01 设计决定「全局池决定可用」（lead 推定表外 provider 不可用、用户未反对）：旧 fixture 用 apiSwitches:[] 模拟「无开关全放行」
+  // 2026-12-01 设计决定「全局池决定可用」（表外 provider 按不可用处理）：旧 fixture 用 apiSwitches:[] 模拟「无开关全放行」
   // 已不成立（空表＝全部未登记＝全不可用），改为登记全开；「空表全不可用」单独断言在末尾。
   await writePool({ 's-p26': slotOf({ useSystem: true }) }); // useSystem=true → 不限制
   await writeModelPool(modelPoolOf());                         // 总开关 alpha/beta/gamma 全开 → 池内候选 = normal 全量
@@ -560,7 +560,7 @@ test('P22 （改写）fail-open 行为: 横幅 WARN 后过滤面恒放行（null
   assert.deepEqual([...api.resolvePoolAllowSet('sB', 'subagent')], ['beta'], '面板保存后读到池');
 });
 
-// ===== 合并新增：任务类型判定 / 三交集 / apiSwitches / 手选优先（用户四项裁决 2026-11-30） =====
+// ===== 合并新增：任务类型判定 / 三交集 / apiSwitches / 手选优先（四项设计决定 2026-11-30） =====
 
 test('M1 contentHasImage: type===image 块命中（顶层/嵌套数组/子 content）；text 块与字符串不命中', () => {
   assert.equal(api.contentHasImage([{ type: 'text', text: 'hi' }]), false);
@@ -598,7 +598,7 @@ test('M3 taskKindOf: 请求含 image → multimodal（请求级优先于标识�
 test('M4 switchVerdictOf/switchAllowsCandidate: 表内关闭 → disabled；时段窗外 → outside-window；表外未登记 → 自动可用（reason=unregistered-auto-on）；空表/无表放行（unmanaged）；手选来源恒放行', () => {
   // 2026-12-03 设计决定「所有勾选直接反映状态」取代 2026-12-01「表非空时表外不可用」：表外 provider 视为
   // enabled:true 且无禁用段 → 放行 reason='unregistered-auto-on'（新 reason 仅日志/展示用）；仅表内 enabled:false / 禁用段内 才不可用。
-  // 空表（size 0）与无表（switchTable 为 null，开关面缺席）仍都放行（reason='unmanaged'，lead 裁定 2026-12-01）。
+  // 空表（size 0）与无表（switchTable 为 null，开关面缺席）仍都放行（reason='unmanaged'，设计决定 2026-12-01）。
   const table = api.switchTableOf({ apiSwitches: [
     { provider: 'off', enabled: false, window: null },
     { provider: 'night', enabled: true, window: '22:00-08:00' },
@@ -609,10 +609,10 @@ test('M4 switchVerdictOf/switchAllowsCandidate: 表内关闭 → disabled；时�
   assert.deepEqual(api.switchVerdictOf(table, 'night', 23 * 60), { allowed: true, reason: 'on' }, '跨零点时段 23:00 在窗内');
   assert.deepEqual(api.switchVerdictOf(table, 'night', 3 * 60), { allowed: true, reason: 'on' }, '跨零点时段 03:00 在窗内');
   assert.deepEqual(api.switchVerdictOf(table, 'always', 12 * 60), { allowed: true, reason: 'on' });
-  assert.deepEqual(api.switchVerdictOf(table, 'unmanaged', 12 * 60), { allowed: true, reason: 'unregistered-auto-on' }, '表外未登记 → 自动可用（2026-12-03 裁决，reason=unregistered-auto-on）');
-  assert.deepEqual(api.switchVerdictOf(api.switchTableOf({ apiSwitches: [] }), 'alpha', 12 * 60), { allowed: true, reason: 'unmanaged' }, '空表＝全放行（lead 裁定 2026-12-01，reason=unmanaged）');
+  assert.deepEqual(api.switchVerdictOf(table, 'unmanaged', 12 * 60), { allowed: true, reason: 'unregistered-auto-on' }, '表外未登记 → 自动可用（2026-12-03 设计决定，reason=unregistered-auto-on）');
+  assert.deepEqual(api.switchVerdictOf(api.switchTableOf({ apiSwitches: [] }), 'alpha', 12 * 60), { allowed: true, reason: 'unmanaged' }, '空表＝全放行（设计决定 2026-12-01，reason=unmanaged）');
   assert.deepEqual(api.switchVerdictOf(null, 'off', 12 * 60), { allowed: true, reason: 'unmanaged' }, '无表（开关面缺席）放行，fail-open 不动（reason=unmanaged）');
-  // 手选来源恒放行（裁决 3）
+  // 手选来源恒放行（设计决定 3）
   assert.equal(api.switchAllowsCandidate(table, { provider: 'off' }, 'leader-slot', 12 * 60), true, 'leader-slot 豁免开关');
   assert.equal(api.switchAllowsCandidate(table, { provider: 'off' }, 'request-payload', 12 * 60), true, 'request-payload 豁免开关');
   assert.equal(api.switchAllowsCandidate(table, { provider: 'off' }, 'allowlist', 12 * 60), false, '自动候选受开关约束');
@@ -644,7 +644,7 @@ test('M4b switchVerdictOf（disabledWindows 口径，设计决定（2026-12-02�
   assert.deepEqual(api.switchVerdictOf(table, 'legacy', m(10)), { allowed: true, reason: 'on' }, '旧 window 09-17：10:00 窗内');
   assert.deepEqual(api.switchVerdictOf(table, 'legacy', m(18)), { allowed: false, reason: 'outside-window' }, '旧 window 09-17：18:00 窗外（补集段 17:00-09:00 命中）');
   assert.deepEqual(api.switchVerdictOf(table, 'broken', m(12)), { allowed: false, reason: 'invalid-window' }, '零长段非法 → invalid-window（不可用，不放行）');
-  assert.deepEqual(api.switchVerdictOf(table, 'off-missing', m(12)), { allowed: true, reason: 'unregistered-auto-on' }, '表外未登记 → 自动可用（2026-12-03 裁决，reason=unregistered-auto-on）');
+  assert.deepEqual(api.switchVerdictOf(table, 'off-missing', m(12)), { allowed: true, reason: 'unregistered-auto-on' }, '表外未登记 → 自动可用（2026-12-03 设计决定，reason=unregistered-auto-on）');
 });
 
 test('M4d apiSwitchVerdictOf（设计决定（2026-12-02）「provider 分块两层」）: provider 总闸关 → 其下所有 API 全不可用（即使独立设为可用）；provider 开＋inherit/无覆盖 → 跟 provider 时段；provider 开＋独立 → 自己的 enabled/时段；provider 时段内但 API 独立时段外 → 不可用', () => {
@@ -681,7 +681,7 @@ test('M4d apiSwitchVerdictOf（设计决定（2026-12-02）「provider 分块两
   assert.deepEqual(api.manualPickAvailability(table, { provider: 'base', model: 'own-window' }, m(20, 30)), { available: false, reason: 'outside-window' }, '独立自己在禁用段 → 手选不 override，不可用');
 });
 
-test('M4c manualPickAvailability 三态（设计决定（2026-12-02）「手选模型可以 override 手动取消勾选，但不能 override 禁用时段」）: on → 可用；disabled → 可用（manual-override:disabled）；表外 unregistered-auto-on → 自动可用（2026-12-03 裁决，不再需要 override）；outside-window / invalid-window → 不可用', () => {
+test('M4c manualPickAvailability 三态（设计决定（2026-12-02）「手选模型可以 override 手动取消勾选，但不能 override 禁用时段」）: on → 可用；disabled → 可用（manual-override:disabled）；表外 unregistered-auto-on → 自动可用（2026-12-03 设计决定，不再需要 override）；outside-window / invalid-window → 不可用', () => {
   const table = api.switchTableOf({ apiSwitches: [
     { provider: 'always', enabled: true, disabledWindows: [] },
     { provider: 'off', enabled: false, disabledWindows: [] },
@@ -693,7 +693,7 @@ test('M4c manualPickAvailability 三态（设计决定（2026-12-02）「手选�
   assert.deepEqual(api.manualPickAvailability(table, { provider: 'always', model: 'x' }, m(12)), { available: true, reason: 'on' }, 'on → 可用');
   // ② disabled：手动取消勾选 → 手选 override，可用，原因带 manual-override 前缀
   assert.deepEqual(api.manualPickAvailability(table, { provider: 'off', model: 'x' }, m(12)), { available: true, reason: 'manual-override:disabled' }, 'disabled → 手选 override 可用');
-  // ③ unregistered-auto-on：表外未登记 → 自动可用（2026-12-03 裁决；旧「手选 override 才可用」作废）
+  // ③ unregistered-auto-on：表外未登记 → 自动可用（2026-12-03 设计决定；旧「手选 override 才可用」作废）
   assert.deepEqual(api.manualPickAvailability(table, { provider: 'ghost', model: 'x' }, m(12)), { available: true, reason: 'unregistered-auto-on' }, '表外未登记 → 自动可用（reason=unregistered-auto-on）');
   // ④ outside-window：落在禁用段 → 手选不 override，不可用；段外即恢复
   assert.deepEqual(api.manualPickAvailability(table, { provider: 'night', model: 'x' }, m(18)), { available: false, reason: 'outside-window' }, '18:00 在禁用段 17:00-09:00 内 → 不可用');
@@ -702,7 +702,7 @@ test('M4c manualPickAvailability 三态（设计决定（2026-12-02）「手选�
   // ⑤ invalid-window：时段字段非法 → 不可用，不放行
   assert.deepEqual(api.manualPickAvailability(table, { provider: 'broken', model: 'x' }, m(12)), { available: false, reason: 'invalid-window' }, '非法段 → 不可用');
   // ⑥ 空表/无表（开关面缺席）→ 走 switchVerdictOf 的放行路径，reason=unmanaged（与池内候选同口径）
-  assert.deepEqual(api.manualPickAvailability(api.switchTableOf({ apiSwitches: [] }), { provider: 'who' }, m(12)), { available: true, reason: 'unmanaged' }, '空表＝全放行（lead 裁定 2026-12-01）');
+  assert.deepEqual(api.manualPickAvailability(api.switchTableOf({ apiSwitches: [] }), { provider: 'who' }, m(12)), { available: true, reason: 'unmanaged' }, '空表＝全放行（设计决定 2026-12-01）');
   assert.deepEqual(api.manualPickAvailability(null, { provider: 'who' }, m(12)), { available: true, reason: 'unmanaged' }, '无表＝fail-open 放行');
   // ⑦ api 缺席：表非空 → 视为表外 → 自动可用（纯函数不抛；入队侧 add 另有 !api?.provider 守卫，不会真入队）
   assert.deepEqual(api.manualPickAvailability(table, null, m(12)), { available: true, reason: 'unregistered-auto-on' }, 'api=null 不抛错，表外自动可用（reason=unregistered-auto-on）');
@@ -727,7 +727,7 @@ test('M5 taskPoolCandidates: 按任务池顺序输出、过 apiSwitches；关闭
   const empty = api.taskPoolCandidates({ pools: { normal: [null, { provider: '', model: 'x' }, { provider: 'alpha' }] } }, 'normal', noon);
   assert.deepEqual(empty.rows, [{ provider: 'alpha', model: '' }], '空表全放行：非法行跳过、alpha 保留');
   assert.deepEqual(empty.excluded, [], '空表全放行：excluded 为空');
-  // 表非空但未登记 alpha → 自动可用（2026-12-03 裁决；旧口径「未登记不可用」作废）
+  // 表非空但未登记 alpha → 自动可用（2026-12-03 设计决定；旧口径「未登记不可用」作废）
   const registered = api.taskPoolCandidates({ apiSwitches: [{ provider: 'gamma', enabled: true, window: null }], pools: { normal: [null, { provider: 'alpha' }] } }, 'normal', noon);
   assert.deepEqual(registered.rows, [{ provider: 'alpha', model: '' }], '表非空：表外 alpha 自动可用');
   assert.deepEqual(registered.excluded, [], '表外 alpha 不再记 unmanaged');
@@ -776,7 +776,7 @@ test('M7 会话池收窄（subagent）: 池内候选须同时在会话池 task �
   assert.ok(plan.items.some((it) => it.source === 'request-payload'), '本请求 payload 豁免保留');
 });
 
-test('M8 总开关关闭后自动候选不落、手选仍落（裁决 3）: alpha 关闭 → allowlist/任务池中的 alpha 全剔除；手选 alpha 的 leader 请求仍以 alpha 首发', async () => {
+test('M8 总开关关闭后自动候选不落、手选仍落（设计决定 3）: alpha 关闭 → allowlist/任务池中的 alpha 全剔除；手选 alpha 的 leader 请求仍以 alpha 首发', async () => {
   await writeModelPool(modelPoolOf({ apiSwitches: [
     { provider: 'alpha', enabled: false, window: null },
     { provider: 'beta', enabled: true, window: null },
@@ -1179,13 +1179,13 @@ test('S2 同一 provider 作手选来源时保留（手选优先）: alpha 关�
   const rp = subPlan.items.filter((it) => it.source === 'request-payload');
   assert.deepEqual(rp.map((it) => it.api.provider), ['alpha'], '子代理本请求 payload=alpha 豁免保留');
   assert.deepEqual(subPlan.excludedBySwitch, [{ provider: 'alpha', model: 'm1', source: 'allowlist', reason: 'disabled' }], '同 provider 仅自动来源被记');
-  // 子代理：leader 分槽 alpha（leader-slot）豁免开关。用户 2026-12-02 裁决：非主对话手选放队尾（最低优先级）
+  // 子代理：leader 分槽 alpha（leader-slot）豁免开关。设计决定 2026-12-02：非主对话手选放队尾（最低优先级）
   h.writeState({ mainApis: { 's2-lead': { provider: 'alpha', model: 'm1', source: 'test', updatedAt: 1, writerSessionId: 's2-lead' } } });
   const slotPlan = h.queuePlanOf(subCtxOf('s2-sub', 's2-lead'));
   const slotIdx = slotPlan.items.findIndex((it) => it.source === 'leader-slot');
   const lastPoolIdx = slotPlan.items.reduce((acc, it, i) => (it.source === 'model-pool' ? i : acc), -1);
   assert.ok(slotIdx >= 0, 'leader-slot 入队');
-  assert.ok(slotIdx > lastPoolIdx, '子代理手选（leader-slot）排在池内候选之后（用户 2026-12-02：非主对话手选最低优先级）');
+  assert.ok(slotIdx > lastPoolIdx, '子代理手选（leader-slot）排在池内候选之后（设计决定 2026-12-02：非主对话手选最低优先级）');
   assert.equal(slotPlan.items[slotIdx]?.api.provider, 'alpha', 'leader 分槽 alpha（leader-slot）豁免开关');
   assert.ok(!slotPlan.excludedBySwitch.some((e) => e.source === 'leader-slot'), 'leader-slot 不进 excludedBySwitch');
 });
@@ -1227,7 +1227,7 @@ test('S4 跨零点时段（固定 now）: alpha 22:00-08:00，23:30 与 03:00 �
   } finally { fixedMinute = null; }
 });
 
-test('S5 表外 provider 自动可用（computeCandidates 同口径，2026-12-03 裁决取代）: 开关表无 delta，delta 作任务池候选直接可用；仅表内关闭的 alpha 剔除并记 reason=disabled', async () => {
+test('S5 表外 provider 自动可用（computeCandidates 同口径，2026-12-03 设计决定取代）: 开关表无 delta，delta 作任务池候选直接可用；仅表内关闭的 alpha 剔除并记 reason=disabled', async () => {
   // 2026-12-03 设计决定「所有勾选直接反映状态」：未登记 provider 自动可用（视为 enabled:true 且无禁用段），
   // 不再记 reason=unmanaged（旧 2026-12-01「表外不可用」作废，出处 lib/model-pool.mjs computeCandidates 与
   // lib/adapter/api-pool.mjs switchVerdictOf）。
@@ -1414,7 +1414,7 @@ test('N6 子代理手选（leader-slot）排队尾且不受全局池约束: 分�
   const slotIdx = plan.items.findIndex((it) => it.source === 'leader-slot');
   const lastPoolIdx = plan.items.reduce((acc, it, i) => (it.source === 'model-pool' ? i : acc), -1);
   assert.ok(slotIdx >= 0, '子代理手选入队');
-  assert.ok(slotIdx > lastPoolIdx, '子代理手选排在池内候选之后（用户 2026-12-02：非主对话手选最低优先级）');
+  assert.ok(slotIdx > lastPoolIdx, '子代理手选排在池内候选之后（设计决定 2026-12-02：非主对话手选最低优先级）');
   assert.equal(plan.items[slotIdx]?.api.provider, 'not-in-pool', '承载主对话手选结果的分槽仍入队，不受全局池约束');
   assert.deepEqual(keysOf(plan.items.filter((it) => it.source === 'model-pool')), ['gamma::g1'], '池内候选在前');
   assert.ok(!plan.excludedByPool.some((e) => e.source === 'leader-slot'), 'leader-slot 不进 excludedByPool');
@@ -1441,7 +1441,7 @@ test('N8 主对话兜底只有池内候选: 允许清单 [alpha,beta] 与旧 sta
   assert.equal(plan.includeAllowlist, false);
 });
 
-test('N9 总开关表外 provider 自动可用（纯函数层，2026-12-03 裁决取代 2026-12-01「未登记剔除」）: 未登记的 ghost 直接进入池内候选与自动兜底，不再记 reason=unmanaged', () => {
+test('N9 总开关表外 provider 自动可用（纯函数层，2026-12-03 设计决定取代 2026-12-01「未登记剔除」）: 未登记的 ghost 直接进入池内候选与自动兜底，不再记 reason=unmanaged', () => {
   const mp = { apiSwitches: [{ provider: 'alpha', enabled: true, window: null }], pools: { logic: [], normal: [{ provider: 'alpha', model: 'm1' }, { provider: 'ghost', model: 'g9' }], multimodal: [] } };
   const table = api.switchTableOf(mp);
   const r = api.planCandidates({ taskKind: 'normal', modelPool: mp, poolSet: null, switchTable: table, nowMinute: 12 * 60, fallbackRequests: [] });
@@ -1463,7 +1463,7 @@ test('N10 总开关未登记但作为手选来源时保留: 手选 leader 的 re
   assert.equal(lead.items[0]?.api.provider, 'ghost', '主对话手选未登记 provider 仍排第一');
   assert.ok(!lead.excludedBySwitch.some((e) => e.source === 'request-payload'), '手选不进 excludedBySwitch');
   // 子代理：leader-slot（ghost，上面 leader 建队已写槽）与本请求 payload（另一未登记 provider mystery）都豁免，
-  // 均排在池内候选之后（用户 2026-12-02：非主对话手选最低优先级）
+  // 均排在池内候选之后（设计决定 2026-12-02：非主对话手选最低优先级）
   const sub = h.queuePlanOf(subCtxOf('n10-sub', 'n10-lead', { provider: 'mystery', model: 'm0' }));
   const subSources = sub.items.map((it) => it.source);
   assert.equal(subSources[subSources.length - 2], 'leader-slot', 'leader-slot 排在队尾区（倒数第二）');
@@ -1637,7 +1637,7 @@ test('W1 queuePlanOf 主对话·手选进禁用段 → all[0] 仍为手选但 av
   } finally { fixedMinute = null; }
 });
 
-test('W2 queuePlanOf 主对话·手选 provider 被手动取消勾选（disabled）→ 手选 override：items[0] 仍是手选，all[0].reason=manual-override:disabled；表外未登记（unmanaged）→ 自动可用（2026-12-03 裁决）', async () => {
+test('W2 queuePlanOf 主对话·手选 provider 被手动取消勾选（disabled）→ 手选 override：items[0] 仍是手选，all[0].reason=manual-override:disabled；表外未登记（unmanaged）→ 自动可用（2026-12-03 设计决定）', async () => {
   await writePool({ 'w2': slotOf({ useSystem: true }) });
   await writeModelPool(WINDOW_MP({ apiSwitches: [
     { provider: 'hand', enabled: false, disabledWindows: [] },
@@ -1654,7 +1654,7 @@ test('W2 queuePlanOf 主对话·手选 provider 被手动取消勾选（disabled
     // 表外未登记（2026-12-03 起自动可用，无需 override）：手选 ghost 不在开关表 → 首位可用，reason 归一为 null
     await writeModelPool(WINDOW_MP());
     const unmanaged = h.queuePlanOf(leaderCtxOf('w2', { provider: 'ghost', model: 'g9' }));
-    assert.deepEqual(unmanaged.all[0], { api: { provider: 'ghost', model: 'g9' }, source: 'request-payload', available: true, reason: null }, '表外未登记 → 自动可用（2026-12-03 裁决），reason 清空');
+    assert.deepEqual(unmanaged.all[0], { api: { provider: 'ghost', model: 'g9' }, source: 'request-payload', available: true, reason: null }, '表外未登记 → 自动可用（2026-12-03 设计决定），reason 清空');
     assert.equal(unmanaged.items[0].api.provider, 'ghost', '未登记手选仍首位');
     assert.ok(!unmanaged.excludedBySwitch.some((e) => e.source === 'request-payload'), '手选来源不进 excludedBySwitch');
   } finally { fixedMinute = null; }
