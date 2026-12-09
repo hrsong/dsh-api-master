@@ -38,7 +38,7 @@ dsh web
 
 ### First configuration
 
-Click 「模型池设置」 (Model pool settings) at the bottom of the sidebar. The panel has six tabs:
+Click 「模型池设置」 (Model pool settings) at the bottom of the sidebar. The panel has six tabs across its top row — three task pools, one type mapping, one master-switch list, one preview:
 
 | Tab | What it is and what it does for you |
 | --- | --- |
@@ -88,7 +88,9 @@ The plugin also exposes one HTTP endpoint, `POST /api/api-master/api`, with a bo
 - It does not manage logins or keys: it only uses providers you have already configured in DSH.
 - It makes no network calls of its own: no extra requests, no data sent anywhere.
 
-If you have a single API or do not need automatic switching, this plugin adds nothing for you.
+## When it is not for you
+
+If you have a single model API, or do not need automatic switching between several, this plugin adds nothing for you.
 
 ## Where the data lives
 
