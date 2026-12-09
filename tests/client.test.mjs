@@ -2013,7 +2013,7 @@ test('总开关页时间条：p2 与 p1 同有勾选框（2026-12-03 无「未�
   assert.deepEqual(payload.apiSwitches[0].disabledWindows, ['02:00-10:00'], '保存前合并相邻段并格式化');
 });
 
-test('总开关页段标签：起止为可手输文本框（设计决定（2026-12-02）「禁用段的两个时间点允许手动输入，这样更精确」）——受控值取段数据、aria/形态；输入中不写回；blur/Enter 合法写回；非法恢复并 role=alert；起止相同拒绝；滑块与输入框互相同步；跨零点段显示原值', () => {
+test('总开关页段标签：起止为可手输文本框（设计决定（2026-12-02）「禁用段的两个时间点允许手动输入，这样更精确」）——受控值取段数据、aria/形态；输到一半不写回、输全即写回（2026-12-10）；blur/Enter 合法写回；非法恢复并 role=alert；起止相同拒绝；滑块与输入框互相同步；跨零点段显示原值', () => {
   // ① 纯函数 parseBoundInput：与服务端 validateTimeSegment 同口径（格式 / 起点上限 23:59 / 终点 24 只接受 24:00 / 起止须不同）
   assert.deepEqual(api.parseBoundInput('02:00', 'start', 360), { ok: true, minute: 120 });
   assert.deepEqual(api.parseBoundInput('2:05', 'end', 120), { ok: true, minute: 125 }, '小时可单位数（分钟两位）');
@@ -2102,15 +2102,21 @@ test('总开关页段标签：起止为可手输文本框（设计决定（2026-
   assert.equal(boundAlertOf(tree, 'p1', 0, 'start'), undefined);
   assert.equal(sliderOf(tree, 'p1', 0, 'start').p['aria-valuenow'], 180, '滑块值跟随输入框');
   assert.equal(sliderOf(tree, 'p1', 0, 'start').p['aria-valuetext'], '03:00');
-  // 非 Enter 键不动作；IME 合成中的 Enter 不提交
-  const before = harness.cells[index.apiSwitches].value[0].disabledWindows;
+  // 非 Enter 键不额外动作；IME 合成中的输入不即时写回（2026-12-10 输全即写回）；合成中 Enter 不提交
   boundOf(tree, 'p1', 0, 'end').p.onChange({ target: { value: '07:00' } });
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(180, 420)], '输全即写回 07:00（2026-12-10 起不等 Enter）');
+  const afterLive = harness.cells[index.apiSwitches].value[0].disabledWindows;
   tree = renderModelDialog(harness);
   const noPrevent = () => { assert.fail('不应 preventDefault'); };
   boundOf(tree, 'p1', 0, 'end').p.onKeyDown({ key: 'a', preventDefault: noPrevent });
   boundOf(tree, 'p1', 0, 'end').p.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: true }, preventDefault: noPrevent });
-  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, before, '非 Enter / 合成中 Enter 不提交');
-  assert.equal(boundOf(renderModelDialog(harness), 'p1', 0, 'end').p.value, '07:00', '编辑态保留');
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, afterLive, '非 Enter 键 / 合成中 Enter 不再改状态');
+  boundOf(tree, 'p1', 0, 'end').p.onChange({ target: { value: '07:30' }, nativeEvent: { isComposing: true } });
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, afterLive, 'IME 合成中的 onChange 不写回');
+  assert.equal(boundOf(renderModelDialog(harness), 'p1', 0, 'end').p.value, '07:30', '编辑态保留（合成中的原文）');
+  boundOf(renderModelDialog(harness), 'p1', 0, 'end').p.onChange({ target: { value: '07:00' } }); // 回到 07:00，草稿仍留着
+  tree = renderModelDialog(harness);
+  assert.equal(boundOf(tree, 'p1', 0, 'end').p.value, '07:00', '编辑态保留 07:00');
   // ⑥ 终点 blur 合法 → 420；随后拖滑块/键盘改边界 → 输入框实时跟随（受控）
   boundOf(renderModelDialog(harness), 'p1', 0, 'end').p.onBlur();
   assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(180, 420)], '终点 blur 合法写回 07:00');
@@ -2160,6 +2166,53 @@ test('总开关页段标签：起止为可手输文本框（设计决定（2026-
   // ⑩ 保存：手输结果经 buildModelPoolPayload 格式化成串（服务端 validateTimeSegment 可接受）
   const payload = api.buildModelPoolPayload({ apiSwitches: harness.cells[index.apiSwitches].value, pools: { logic: [], normal: [], multimodal: [] } });
   assert.deepEqual(payload.apiSwitches[0].disabledWindows, ['02:00-01:00']);
+});
+
+test('总开关页段标签：手输完整合法时刻立即写回（2026-12-10 修 G5 条2）——时间条灰块与滑块把手当场跟随，无需 blur/Enter；不完整文本仍不写回；API 级独立态同口径', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.activeTab] = { value: 'switches' };
+  harness.cells[index.apiSwitches] = { value: [{
+    provider: 'p1',
+    enabled: true,
+    disabledWindows: [seg(120, 360)],
+    apis: { m1: { model: 'm1', inherit: false, enabled: true, disabledWindows: [seg(120, 360)] } },
+  }] };
+  harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }] }] };
+  harness.cells[index.dirty] = { value: false };
+  harness.cells[index.boundDrafts] = { value: {} };
+  const barOf = (tree, key, model) => findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === key && n.p.role === 'img' && (model === undefined || n.p['data-model'] === model));
+  const grayOf = (bar) => findAll(bar, (n) => n.p?.['data-segment'] !== undefined).map((g) => g.p['data-segment']);
+  let tree = renderModelDialog(harness);
+  assert.deepEqual(grayOf(barOf(tree, 'time-bar')), ['02:00-06:00'], '前置：provider 条画 02:00-06:00');
+  assert.deepEqual(grayOf(barOf(tree, 'api-time-bar', 'm1')), ['02:00-06:00'], '前置：API 条画 02:00-06:00');
+  // ① provider 级：输入框 onChange 输入完整合法时刻 05:00 → 立即写回（不经 blur/Enter）
+  boundOf(tree, 'p1', 0, 'end').p.onChange({ target: { value: '05:00' } });
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(120, 300)], '完整合法输入立即写回（缺陷形态：只有 chip 文本变、时间条不动）');
+  assert.equal(harness.cells[index.dirty].value, true, '写回置脏');
+  tree = renderModelDialog(harness);
+  const bar1 = barOf(tree, 'time-bar');
+  assert.deepEqual(grayOf(bar1), ['02:00-05:00'], '时间条灰块 data-segment 跟着输入框变');
+  const block1 = findAll(bar1, (n) => n.p?.['data-segment'] !== undefined)[0];
+  assert.equal(block1.p.style.left, `${(120 / 1440) * 100}%`, '灰块 left 跟着变');
+  assert.equal(block1.p.style.width, `${((300 - 120) / 1440) * 100}%`, '灰块宽度跟着变');
+  assert.equal(sliderOf(tree, 'p1', 0, 'end').p['aria-valuenow'], 300, '终点滑块值跟着走');
+  assert.equal(sliderOf(tree, 'p1', 0, 'end').p.style.left, `${(300 / 1440) * 100}%`, '终点把手几何跟着走');
+  // ② 再输一次完整合法值 07:30：同样立即写回（与拖滑块同效果）
+  boundOf(tree, 'p1', 0, 'end').p.onChange({ target: { value: '07:30' } });
+  tree = renderModelDialog(harness);
+  assert.deepEqual(grayOf(barOf(tree, 'time-bar')), ['02:00-07:30'], '第二次手输同样立即跟随');
+  assert.equal(sliderOf(tree, 'p1', 0, 'end').p.style.left, `${(450 / 1440) * 100}%`, '第二次手输把手同样跟随');
+  // ③ 不完整文本仍不写回（保留「输入中不写回」语义）
+  boundOf(tree, 'p1', 0, 'start').p.onChange({ target: { value: '03:' } });
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(120, 450)], '"03:"（不完整）不写回');
+  // ④ API 级独立态同口径：03:30 → API 条与把手立即跟随，provider 条不受影响
+  const apiStart = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-segment-bound' && n.p['data-model'] === 'm1' && n.p['data-side'] === 'start');
+  apiStart.p.onChange({ target: { value: '03:30' } });
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].apis.m1.disabledWindows, [seg(210, 360)], 'API 级完整合法输入立即写回');
+  tree = renderModelDialog(harness);
+  assert.deepEqual(grayOf(barOf(tree, 'api-time-bar', 'm1')), ['03:30-06:00'], 'API 条跟着变');
+  assert.deepEqual(grayOf(barOf(tree, 'time-bar')), ['02:00-07:30'], 'provider 条不受 API 级改动影响');
 });
 
 test('总开关页段标签：重开面板（拉取 effect 重载存储）清掉残留的手输草稿与提示——输入框回到重载后的段数据当前值', async () => {
