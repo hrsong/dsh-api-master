@@ -50,6 +50,7 @@ import {
   POOL_KINDS,
   TASK_KINDS,
 } from '../lib/model-pool.mjs';
+import { taskKindOf } from '../lib/adapter/api-pool.mjs';
 import { resolveStatePath, targetPath } from '../lib/state-path.mjs';
 
 function tmpDir() {
@@ -416,12 +417,12 @@ test('I14 createPresetTaskMapStore 预填语义: 文件不存在 → BUILTIN∪�
   assert.deepEqual(store4.load(), DEFAULT_PRESET_TASK_MAP, 'load() 文件不存在 → 默认（原始数据，合并只在 get()）');
 });
 
-test('BUILTIN_PRESET_TASK_MAP（2026-12-03「agent 类型内置」缺省补齐）: 14 键、值全在 TASK_KINDS、冻结；逻辑型 6 键归 logic、其余归 normal；expert-team-ui/standard 显式 normal', () => {
+test('BUILTIN_PRESET_TASK_MAP（2026-12-03「agent 类型内置」缺省补齐）: 15 键、值全在 TASK_KINDS、冻结；逻辑型 7 键归 logic（含 2026-12-09 增补的 ptc）、其余归 normal；expert-team-ui/standard 显式 normal', () => {
   assert.deepEqual(Object.keys(BUILTIN_PRESET_TASK_MAP), [
     'expert-team', 'expert-team-reviewer', 'expert-team-architect', 'expert-team-qa',
     'expert-team-pm', 'expert-team-researcher', 'expert-team-backend', 'expert-team-devops',
     'expert-team-frontend', 'expert-team-dba', 'expert-team-sec', 'expert-team-docs',
-    'expert-team-ui', 'standard',
+    'expert-team-ui', 'standard', 'ptc',
   ], '键集与顺序');
   for (const v of Object.values(BUILTIN_PRESET_TASK_MAP)) assert.ok(TASK_KINDS.includes(v), `值 ${v} 在 TASK_KINDS 内`);
   assert.equal(Object.isFrozen(BUILTIN_PRESET_TASK_MAP), true, '冻结');
@@ -441,7 +442,33 @@ test('BUILTIN_PRESET_TASK_MAP（2026-12-03「agent 类型内置」缺省补齐�
     'expert-team-docs': 'normal',
     'expert-team-ui': 'normal',
     'standard': 'normal',
-  }, '逐键映射（任务书 2026-12-03 二原文）');
+    'ptc': 'logic',
+  }, '逐键映射（任务书 2026-12-03 二原文；ptc 行为 2026-12-09 增补）');
+});
+
+test('BUILTIN_PRESET_TASK_MAP 含 ptc→logic（2026-12-09：ptc 是 Ephfit 论文项目的自定义预设——出版编辑／审阅／写章节，推理审校类，归逻辑型）: 键在表且值为 logic；store.get() 读到；taskKindOf 判 logic（表外预设仍缺省普通）；同值不落盘；用户显式改值优先', async () => {
+  assert.equal(Object.hasOwn(BUILTIN_PRESET_TASK_MAP, 'ptc'), true, '内置表有 ptc 键');
+  assert.equal(BUILTIN_PRESET_TASK_MAP.ptc, 'logic', 'ptc 归逻辑型');
+  const dir = tmpDir();
+  const p = path.join(dir, 'ptm-ptc.json');
+  const store = createPresetTaskMapStore({ statePath: p, fs: nodeFs });
+  const got = store.get();
+  assert.equal(got.ptc, 'logic', '文件不存在时读取侧由内置表补齐 ptc→logic');
+  // 路由判定走钩子同一纯函数：有 ptc 行 → logic；不在表里的宿主预设 → 缺省 normal（对照，证明是 ptc 行起的作用）
+  const textPayload = { messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] };
+  assert.equal(taskKindOf({ payload: textPayload, identityKey: 'ptc', presetTaskMap: got }), 'logic');
+  assert.equal(taskKindOf({ payload: textPayload, identityKey: 'minimal', presetTaskMap: got }), 'normal', '表外预设按缺省普通');
+  // 写盘：面板全量回写内置同值 → 盘上不落 ptc（运行时兜底已有）；回载后仍读到
+  assert.equal((await store.set({ ...BUILTIN_PRESET_TASK_MAP })).ok, true);
+  assert.equal(Object.hasOwn(JSON.parse(nodeFs.readFileSync(p, 'utf8')).presetTaskMap, 'ptc'), false, 'ptc 同值不落盘');
+  assert.equal(createPresetTaskMapStore({ statePath: p, fs: nodeFs }).get().ptc, 'logic', '回载后 ptc 仍由内置表补回');
+  // 用户在面板把 ptc 显式改成别的类型 → 用户值优先于内置初值，且照常落盘
+  const p2 = path.join(dir, 'ptm-ptc-2.json');
+  const store2 = createPresetTaskMapStore({ statePath: p2, fs: nodeFs });
+  assert.equal((await store2.set({ ptc: 'normal' })).ok, true);
+  assert.equal(store2.get().ptc, 'normal', '用户显式覆盖优先于内置初值');
+  assert.deepEqual(JSON.parse(nodeFs.readFileSync(p2, 'utf8')).presetTaskMap, { ptc: 'normal' }, '改值落盘');
+  assert.equal(taskKindOf({ payload: textPayload, identityKey: 'ptc', presetTaskMap: store2.get() }), 'normal', '覆盖后路由判定随之改变');
 });
 
 test('BUILTIN 写盘语义（2026-12-03「写盘不落 BUILTIN 键；用户改值则落盘显式覆盖」）: set 传全量合并映射 → 同值 BUILTIN 键不落盘、文件干净；用户对 BUILTIN 键改值 → 照常落盘且读时用户值优先', async () => {

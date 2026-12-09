@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import os from 'node:os';
 import path from 'node:path';
 
 /* ---------- 定时器隔离（2026-12-03 新增轮询后） ----------
@@ -352,12 +353,28 @@ test('徽标：pool.get 返回 useSystem=false 的槽位 → 徽标出现；useS
   assert.equal(findNode(withoutBadge, (n) => n.p?.['data-dsh-api-master'] === 'badge'), undefined, '系统默认 → 徽标不显示');
 });
 
-test('类型标签：identity.current 的 taskKind → 逻辑型/普通/多模态；unknown → 未判定；默认未拉取为未判定', async () => {
+test('类型标签：identity.current 的 taskKind → 逻辑型/普通/多模态；unknown → 未判定；默认未拉取为未判定；有角色名 →「角色名 · 归类」（2026-12-09）', async () => {
   const cases = [
+    // 没有角色名（fallback：无席位名、无 preset）→ 只显示归类
     [{ taskKind: 'logic' }, '类型：逻辑型'],
     [{ taskKind: 'normal' }, '类型：普通'],
     [{ taskKind: 'multimodal' }, '类型：多模态'],
     [{ unknown: true }, '类型：未判定'],
+    // 2026-12-09「标签显示 agentPreset 角色名」：有角色名 →「角色名 · 归类」（角色名取原名不翻译）
+    // ① 只有 agentPreset 字段、identityKey 缺席 → 用 agentPreset
+    [{ agentPreset: 'expert-team-architect', taskKind: 'logic' }, '类型：expert-team-architect · 逻辑型'],
+    // ② 宿主自定义预设（source=preset：无席位名，identityKey＝agentPreset）
+    [{ unknown: false, identityKey: 'ptc', taskKind: 'logic', source: 'preset', agentPreset: 'ptc' }, '类型：ptc · 逻辑型'],
+    // ③ 只有 identityKey（payload-mark 来源；agentPreset 为 null）→ 用 identityKey
+    [{ unknown: false, identityKey: 'expert-team-reviewer', taskKind: 'logic', source: 'payload-mark', agentPreset: null }, '类型：expert-team-reviewer · 逻辑型'],
+    [{ identityKey: 'expert-team-architect', taskKind: 'logic' }, '类型：expert-team-architect · 逻辑型'],
+    // ④ 专家团席位（source=role-name）：席位名在 identityKey，会话头 agentPreset 是宿主 preset（standard）→ 显示席位名，不是 standard
+    [{ unknown: false, identityKey: 'expert-team-backend', taskKind: 'normal', source: 'role-name', agentPreset: 'standard' }, '类型：expert-team-backend · 普通'],
+    // ⑤ 都没有（服务端完整形态：identityKey/agentPreset 均 null）→ 只显示归类
+    [{ unknown: false, identityKey: null, taskKind: 'normal', source: 'fallback', agentPreset: null }, '类型：普通'],
+    // ⑥ 未知 kind / 带角色名但 unknown → 不猜，一律未判定
+    [{ unknown: false, identityKey: 'ptc', taskKind: 'nope', agentPreset: 'ptc' }, '类型：未判定'],
+    [{ unknown: true, identityKey: 'ptc', taskKind: 'logic', agentPreset: 'ptc' }, '类型：未判定'],
   ];
   const originalFetch = globalThis.fetch;
   try {
@@ -386,6 +403,60 @@ test('类型标签：identity.current 的 taskKind → 逻辑型/普通/多模�
   }
   assert.equal(typeof api.identityTypeLabel, 'function');
   assert.equal(api.identityTypeLabel({ unknown: true }), '未判定');
+});
+
+test('类型标签（2026-12-09 角色名）：identityTypeLabel 纯函数——角色名优先 identityKey、缺席回落 agentPreset；去首尾空白；空白/非字符串视为无；拿不到角色名只显示归类；unknown／缺 taskKind／未知 kind 一律未判定', () => {
+  const label = api.identityTypeLabel;
+  assert.equal(typeof label, 'function');
+  // 角色名优先 identityKey（路由查映射表用的同一身份标识），即使 agentPreset 同时在场且不同
+  assert.equal(label({ unknown: false, identityKey: 'expert-team-backend', taskKind: 'normal', source: 'role-name', agentPreset: 'standard' }), 'expert-team-backend · 普通');
+  assert.equal(label({ unknown: false, identityKey: 'expert-team-architect', taskKind: 'logic', source: 'payload-mark', agentPreset: 'standard' }), 'expert-team-architect · 逻辑型');
+  // identityKey 缺席/空白/非字符串 → 回落 agentPreset（去首尾空白）
+  assert.equal(label({ taskKind: 'logic', agentPreset: 'expert-team-architect' }), 'expert-team-architect · 逻辑型');
+  assert.equal(label({ taskKind: 'logic', identityKey: null, agentPreset: 'ptc' }), 'ptc · 逻辑型');
+  assert.equal(label({ taskKind: 'logic', identityKey: '   ', agentPreset: ' ptc ' }), 'ptc · 逻辑型');
+  assert.equal(label({ taskKind: 'multimodal', identityKey: 123, agentPreset: ' vision ' }), 'vision · 多模态');
+  // 只有 identityKey
+  assert.equal(label({ taskKind: 'logic', identityKey: 'expert-team-reviewer' }), 'expert-team-reviewer · 逻辑型');
+  // 都没有 → 只显示归类（三类各自的原中文）
+  assert.equal(label({ taskKind: 'logic' }), '逻辑型');
+  assert.equal(label({ taskKind: 'normal' }), '普通');
+  assert.equal(label({ taskKind: 'multimodal' }), '多模态');
+  assert.equal(label({ taskKind: 'normal', identityKey: '', agentPreset: null }), '普通');
+  assert.equal(label({ taskKind: 'normal', identityKey: 7, agentPreset: {} }), '普通');
+  // 不猜：unknown、缺 taskKind、未知 kind、原型上的键名 → 未判定（即便带角色名）
+  assert.equal(label({ unknown: true, taskKind: 'logic', identityKey: 'ptc', agentPreset: 'ptc' }), '未判定');
+  assert.equal(label({ identityKey: 'ptc', agentPreset: 'ptc' }), '未判定');
+  assert.equal(label({ taskKind: 'nope', identityKey: 'ptc' }), '未判定');
+  assert.equal(label({ taskKind: 'constructor', identityKey: 'ptc' }), '未判定');
+  assert.equal(label({ taskKind: 'toString' }), '未判定');
+  assert.equal(label({ taskKind: '' }), '未判定');
+  assert.equal(label({ taskKind: 123 }), '未判定');
+  assert.equal(label({}), '未判定');
+  assert.equal(label(null), '未判定');
+  assert.equal(label(undefined), '未判定');
+  assert.equal(label('logic'), '未判定');
+  assert.equal(label([]), '未判定');
+  // 角色名与归类之间＝一个空格＋中点（U+00B7）＋一个空格
+  assert.equal(label({ taskKind: 'logic', agentPreset: 'ptc' }), `ptc${String.fromCharCode(0x20, 0xb7, 0x20)}逻辑型`);
+});
+
+test('类型标签与路由同源（2026-12-09 ptc）：内置映射表 ptc→logic 经钩子判定同一纯函数 taskKindOf 得 logic，按 identity.current 返回形状喂给标签 →「ptc · 逻辑型」；表外的宿主预设仍按缺省普通', async () => {
+  const { taskKindOf } = await import('../lib/adapter/api-pool.mjs');
+  const { createPresetTaskMapStore } = await import('../lib/model-pool.mjs');
+  // statePath 指向临时目录下一个不存在的文件：只读不落盘 → get()＝内置表∪预填默认（读取侧缺省补齐）
+  const map = createPresetTaskMapStore({ statePath: path.join(os.tmpdir(), `api-master-client-ptc-${process.pid}-absent.json`) }).get();
+  assert.equal(map.ptc, 'logic', '读取侧拿到内置的 ptc→logic');
+  const dataOf = (preset) => {
+    const taskKind = taskKindOf({ payload: { messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] }, identityKey: preset, presetTaskMap: map });
+    return { unknown: false, identityKey: preset, taskKind, source: 'preset', agentPreset: preset };
+  };
+  assert.equal(dataOf('ptc').taskKind, 'logic', '钩子对 ptc 会话判定的任务类型＝逻辑型');
+  assert.equal(api.identityTypeLabel(dataOf('ptc')), 'ptc · 逻辑型');
+  // 对照：不在表里的宿主预设 → 缺省普通（证明上一条是 ptc 那一行起的作用）
+  assert.equal(dataOf('minimal').taskKind, 'normal');
+  assert.equal(api.identityTypeLabel(dataOf('minimal')), 'minimal · 普通');
+  assert.equal(api.identityTypeLabel(dataOf('standard')), 'standard · 普通');
 });
 
 /* ---------- ⑥ 面板渲染与继承列 ---------- */

@@ -16,6 +16,7 @@ import { createApiHandler, createKillswitch, collectProviders, normalizeConfig, 
 import { queuePlanOf, clearIdentityObservations } from '../lib/adapter/hook-core.mjs';
 import { setPoolReader } from '../lib/adapter/api-pool.mjs';
 import { createPoolStore } from '../lib/pool.mjs';
+import { createPresetTaskMapStore } from '../lib/model-pool.mjs';
 import { resolveStatePath } from '../lib/state-path.mjs';
 import { bumpConfig, configVersionNow, configBumpedAt, configBumpSource, resetConfigSignalForTest } from '../lib/config-signal.mjs';
 import { maybeWarmModelListings, sessionModelCurrentOf, getDisableMarkerPath, setDisableMarkerPath, emergencyStopReason } from '../lib/adapter/hook-core.mjs';
@@ -191,12 +192,17 @@ test('identity.current：无观测 → unknown:true（不猜类型）；缺 sess
   assert.deepEqual(none.json.data, { unknown: true, sessionId: 'session-never-requested' });
 });
 
-test('identity.current 与 queuePlanOf 的 taskKind 同源（normal/logic/multimodal 三例，值必须相等）', async () => {
+test('identity.current 与 queuePlanOf 的 taskKind 同源（normal/logic/multimodal 三例＋2026-12-09 ptc 一例，值必须相等）', async () => {
   clearIdentityObservations();
+  // 映射表取真实内置表（statePath 指向临时目录下不存在的文件：只读不落盘 → 读取侧＝内置∪预填默认）。
+  // expert-team→logic、expert-team-backend→normal、ptc→logic 都来自 lib/model-pool.mjs 的 BUILTIN_PRESET_TASK_MAP，
+  // 不在测试里手写——内置表删掉 ptc 行，本用例必须红。
+  const builtinMap = createPresetTaskMapStore({ statePath: path.join(tmpDir(), 'absent-preset.json') }).get();
+  assert.equal(builtinMap.ptc, 'logic', '前置：内置表含 ptc→logic');
   setPoolReader({
     sessionAllowSet: () => null,
     modelPool: () => ({ apiSwitches: [], pools: { logic: [{ provider: 'p-logic', model: 'm1' }], normal: [{ provider: 'p-normal', model: 'm1' }], multimodal: [{ provider: 'p-mm', model: 'm1' }] } }),
-    presetTaskMap: () => ({ 'expert-team': 'logic', 'expert-team-backend': 'normal' }),
+    presetTaskMap: () => builtinMap,
     nowMinute: () => 600,
   });
   const originalFetch = globalThis.fetch;
@@ -206,6 +212,8 @@ test('identity.current 与 queuePlanOf 的 taskKind 同源（normal/logic/multim
       { preset: 'expert-team', expect: 'logic', image: false },
       { preset: 'expert-team-backend', expect: 'normal', image: false },
       { preset: 'expert-team', expect: 'multimodal', image: true },
+      // 2026-12-09：ptc（Ephfit 论文项目的自定义预设，推理审校类）内置归逻辑型——此前不在表里走缺省普通
+      { preset: 'ptc', expect: 'logic', image: false },
     ];
     for (const [i, c] of cases.entries()) {
       const sessionId = `session-identity-${i}`;
@@ -225,6 +233,7 @@ test('identity.current 与 queuePlanOf 的 taskKind 同源（normal/logic/multim
       assert.equal(json.data.taskKind, plan.taskKind, '端点返回的任务类型必须与路由判定同一值');
       assert.equal(json.data.identityKey, c.preset);
       assert.equal(json.data.source, 'preset');
+      assert.equal(json.data.agentPreset, c.preset, '端点带回会话头里的 preset（入口类型标签角色名的数据来源之一）');
       assert.equal(json.data.poolConfigured, true);
       assert.ok(json.data.at, '带判定时刻');
     }
