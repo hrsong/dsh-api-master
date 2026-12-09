@@ -647,6 +647,30 @@ test('M4b switchVerdictOf（disabledWindows 口径，设计决定（2026-12-02�
   assert.deepEqual(api.switchVerdictOf(table, 'off-missing', m(12)), { allowed: true, reason: 'unregistered-auto-on' }, '表外未登记 → 自动可用（2026-12-03 设计决定，reason=unregistered-auto-on）');
 });
 
+test('M4e 停用时段（2026-12-09「停用按钮」回归红线）：enabled:false 的时段当不存在——落在停用段内不判 outside-window；生效段仍禁制；删掉 enabled 判定（把停用段当生效段）此用例即红', () => {
+  const table = api.switchTableOf({ apiSwitches: [
+    // 只有停用段 ＝ 全天可用（效果与删除一致，数据保留）
+    { provider: 'stopped-only', enabled: true, disabledWindows: [{ start: '12:00', end: '13:00', enabled: false }] },
+    // 混合：生效段 02:00-06:00 ＋ 停用段 12:00-13:00
+    { provider: 'mixed', enabled: true, disabledWindows: ['02:00-06:00', { start: '12:00', end: '13:00', enabled: false }] },
+    // API 级独立覆盖的停用段（inherit=false）同样当不存在
+    { provider: 'base', enabled: true, disabledWindows: [], apis: [
+      { model: 'own-stopped', inherit: false, enabled: true, disabledWindows: [{ start: '20:00', end: '21:00', enabled: false }] },
+    ] },
+  ] });
+  const m = (h, mm = 0) => h * 60 + mm;
+  assert.deepEqual(api.switchVerdictOf(table, 'stopped-only', m(12, 30)), { allowed: true, reason: 'on' }, '12:30 落停用段 → 可用（当不存在）');
+  assert.deepEqual(api.switchVerdictOf(table, 'mixed', m(12, 30)), { allowed: true, reason: 'on' }, '停用段不参与判定');
+  assert.deepEqual(api.switchVerdictOf(table, 'mixed', m(3)), { allowed: false, reason: 'outside-window' }, '03:00 落生效段 → 仍禁用');
+  assert.deepEqual(api.switchVerdictOf(table, 'mixed', m(15)), { allowed: true, reason: 'on' }, '15:00 段外可用');
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'base', model: 'own-stopped' }, m(20, 30)), { allowed: true, reason: 'on' }, 'API 级停用段同样当不存在');
+  // 手选路径同口径：停用段不构成不可用
+  assert.deepEqual(api.manualPickAvailability(table, { provider: 'mixed', model: 'x' }, m(12, 30)), { available: true, reason: 'on' }, '手选落停用段 → 可用');
+  // 非法对象形态（enabled 非布尔 / 时刻非法）→ invalid-window 不可用（不猜）
+  const bad = api.switchTableOf({ apiSwitches: [{ provider: 'bad', enabled: true, disabledWindows: [{ start: '12:00', end: '13:00', enabled: 'yes' }] }] });
+  assert.deepEqual(api.switchVerdictOf(bad, 'bad', m(12)), { allowed: false, reason: 'invalid-window' }, 'enabled 非布尔 → invalid-window');
+});
+
 test('M4d apiSwitchVerdictOf（设计决定（2026-12-02）「provider 分块两层」）: provider 总闸关 → 其下所有 API 全不可用（即使独立设为可用）；provider 开＋inherit/无覆盖 → 跟 provider 时段；provider 开＋独立 → 自己的 enabled/时段；provider 时段内但 API 独立时段外 → 不可用', () => {
   const table = api.switchTableOf({ apiSwitches: [
     { provider: 'main-off', enabled: false, disabledWindows: [], apis: [{ model: 'm1', inherit: false, enabled: true, disabledWindows: [] }] },

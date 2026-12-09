@@ -49,6 +49,12 @@ import {
   MODEL_POOL_VERSION,
   POOL_KINDS,
   TASK_KINDS,
+  validateDisabledWindowEntry,
+  disabledWindowCacheKey,
+  sanitizeDisabledWindowCache,
+  deriveDisabledWindowCache,
+  DISABLED_WINDOW_CACHE_LIMIT,
+  DISABLED_WINDOW_PROVIDER_SLOT,
 } from '../lib/model-pool.mjs';
 import { taskKindOf } from '../lib/adapter/api-pool.mjs';
 import { resolveStatePath, targetPath } from '../lib/state-path.mjs';
@@ -749,4 +755,186 @@ test('silentNotices store（默认开启）：未配置/缺键读＝静默；显
   nodeFs.writeFileSync(legacyPath, JSON.stringify({ version: MODEL_POOL_VERSION, modelPool: samplePool() }), 'utf8');
   const legacy = createModelPoolStore({ statePath: legacyPath });
   assert.equal(legacy.get()?.silentNotices !== false, true, '旧文件无此键 → 静默，不报错');
+});
+
+/* ---------- 时段停用与按序号缓存（2026-12-09；元素双形态 string|object、enabled:false 当不存在、缓存键按模型隔离） ---------- */
+
+const stopped = (start, end) => ({ start, end, enabled: false });
+
+test('时段双形态：validateDisabledWindowEntry 字符串＝启用、{start,end,enabled:false}＝停用；enabled:true 对象按启用；enabled 非布尔/越界/零长拒收', () => {
+  // 字符串（旧形态）：启用，归一后仍是字符串
+  assert.deepEqual(validateDisabledWindowEntry('2:5-6:00'), { ok: true, value: { start: 125, end: 360, enabled: true, entry: '02:05-06:00' } }, '宽松解析并补零，存储形态不变');
+  // 对象形态：停用
+  assert.deepEqual(validateDisabledWindowEntry({ start: '22:00', end: '06:00', enabled: false }), { ok: true, value: { start: 1320, end: 360, enabled: false, entry: { start: '22:00', end: '06:00', enabled: false } } }, '停用段对象保留原时刻');
+  // 对象形态：enabled 缺省＝启用 → 归一成字符串（旧版本可读）
+  assert.deepEqual(validateDisabledWindowEntry({ start: '02:00', end: '06:00' }), { ok: true, value: { start: 120, end: 360, enabled: true, entry: '02:00-06:00' } }, '对象缺 enabled ＝ 启用，归一写回字符串');
+  assert.deepEqual(validateDisabledWindowEntry({ start: '02:00', end: '06:00', enabled: true }).value.entry, '02:00-06:00', 'enabled:true 同字符串形态');
+  // 终点 24:00
+  assert.deepEqual(validateDisabledWindowEntry({ start: '00:00', end: '24:00', enabled: false }).value.entry, { start: '00:00', end: '24:00', enabled: false });
+  // 拒收
+  for (const [bad, re] of [
+    [42, /must be a/], [null, /must be a/], [{}, /invalid time segment start/],
+    [{ start: '02:00', end: '25:00' }, /invalid time segment end/], [{ start: '02:00', end: '24:30' }, /invalid time segment end/],
+    [{ start: '02:00', end: 360 }, /invalid time segment end/], [{ start: '02:00', end: '02:00' }, /must differ/],
+    [{ start: '02:00', end: '06:00', enabled: 'yes' }, /enabled must be a boolean/],
+  ]) {
+    const r = validateDisabledWindowEntry(bad);
+    assert.equal(r.ok, false, `应拒收：${JSON.stringify(bad)}`);
+    assert.match(r.errors.join(';'), re, `错误文案：${JSON.stringify(bad)}`);
+  }
+});
+
+test('时段双形态：validateDisabledWindows 返回生效段（value）与存储形态（entries）——启用段合并排序为字符串在前、停用段对象在后', () => {
+  const r = validateDisabledWindows(['22:00-06:00', { start: '12:00', end: '13:00', enabled: false }, '12:30-14:00', { start: '20:00', end: '21:00' }]);
+  assert.equal(r.ok, true);
+  // 生效段：22:00-06:00 跨零点 + 12:30-14:00 + 20:00-21:00（缺 enabled 的对象＝启用；停用段 12:00-13:00 不参与）
+  assert.deepEqual(r.value, [{ start: 750, end: 840 }, { start: 1200, end: 1260 }, { start: 1320, end: 360 }], 'value＝生效段归一（停用段当不存在）');
+  // 存储形态：启用段字符串在前（合并排序），停用段对象按原相对顺序在后
+  assert.deepEqual(r.entries, ['12:30-14:00', '20:00-21:00', '22:00-06:00', { start: '12:00', end: '13:00', enabled: false }], 'entries＝存储形态');
+  // 全旧字符串：entries 全字符串＝旧存储形态零变化
+  const legacy = validateDisabledWindows(['02:00-06:00', '05:00-07:00']);
+  assert.deepEqual(legacy.entries, ['02:00-07:00'], '纯字符串输入 → 归一后仍全字符串（旧形态不变）');
+  assert.deepEqual(legacy.value, [{ start: 120, end: 420 }]);
+  // 非法元素带下标
+  const bad = validateDisabledWindows(['02:00-02:00']);
+  assert.equal(bad.ok, false);
+  assert.match(bad.errors.join(';'), /disabledWindows\[0\]: .*must differ/);
+  assert.deepEqual(validateDisabledWindows(null), { ok: true, value: [], entries: [] });
+});
+
+test('回归红线（停用判定）：enabled:false 的时段当不存在——落在停用段内不判 outside-window（删掉 enabled 判定此用例即红）', () => {
+  // 12:00 落在停用段 12:00-13:00 内：停用段不参与判定 → within
+  const onlyStopped = { enabled: true, disabledWindows: [{ start: '12:00', end: '13:00', enabled: false }] };
+  assert.deepEqual(switchTimeVerdict(onlyStopped, 720), { within: true, reason: 'all-day' }, '只有停用段 ＝ 无生效段 → all-day');
+  // 混合：生效段 02:00-06:00 + 停用段 12:00-13:00：12:30 可用、03:00 仍禁用
+  const mixed = { enabled: true, disabledWindows: ['02:00-06:00', { start: '12:00', end: '13:00', enabled: false }] };
+  assert.deepEqual(switchTimeVerdict(mixed, 750), { within: true, reason: 'inside' }, '12:30 落停用段 → 可用（当不存在）');
+  assert.equal(isSwitchActive(mixed, 180), false, '03:00 落生效段 → 仍禁用');
+  // 归一后停用段仍保留在存储里（删掉 enabled 判定把它当生效段的话，value 会含 12:00-13:00 → 12:30 变 outside，本用例红）
+  assert.deepEqual(validateDisabledWindows(mixed.disabledWindows).value, [{ start: 120, end: 360 }], '生效段只含启用段');
+});
+
+test('时段缓存键：provider::model——不同模型键不同、provider 级用 _provider_ 占位（删掉 cacheKey 的 model 部分此用例即红）', () => {
+  assert.equal(disabledWindowCacheKey('p1', 'mA'), 'p1::mA', 'API 级键＝provider::model');
+  assert.equal(disabledWindowCacheKey('p1', 'mB'), 'p1::mB', '不同 model → 不同键（互不影响）');
+  assert.equal(disabledWindowCacheKey('p1'), `p1::${DISABLED_WINDOW_PROVIDER_SLOT}`, 'provider 级键用占位');
+  assert.equal(disabledWindowCacheKey('p1', null), `p1::${DISABLED_WINDOW_PROVIDER_SLOT}`);
+  assert.equal(disabledWindowCacheKey('p1', ''), `p1::${DISABLED_WINDOW_PROVIDER_SLOT}`, '空串 model 视作 provider 级');
+  assert.notEqual(disabledWindowCacheKey('p1', 'mA'), disabledWindowCacheKey('p1'), 'API 级与 provider 级键必不同');
+  assert.notEqual(disabledWindowCacheKey('p1', 'mA'), disabledWindowCacheKey('p2', 'mA'), '不同 provider 也不同键');
+  assert.equal(DISABLED_WINDOW_CACHE_LIMIT, 10, '缓存槽位上限 10');
+});
+
+test('时段缓存清洗：sanitize 只留合法键/槽位/时段串；坏形态丢弃不抛错；上限外的槽位丢弃', () => {
+  const clean = sanitizeDisabledWindowCache({
+    'p1::mA': { 0: '2:5-6:00', '1': '22:00-24:00', 9: '00:00-24:00', 10: '01:00-02:00', bad: 'x', '-1': '01:00-02:00', 2: 'nonsense', 3: 42 },
+    'p1::mB': { 0: '08:00-09:00' },
+    nokey: { 0: '01:00-02:00' },
+    broken: 'not-an-object',
+    empty: {},
+  });
+  assert.deepEqual(clean, {
+    'p1::mA': { 0: '02:05-06:00', 1: '22:00-24:00', 9: '00:00-24:00' },
+    'p1::mB': { 0: '08:00-09:00' },
+  }, '槽位 10/-1/非整数丢弃；非法时段丢弃；无 "::" 键丢弃；空表丢弃；其余归一补零');
+  assert.deepEqual(sanitizeDisabledWindowCache(null), {});
+  assert.deepEqual(sanitizeDisabledWindowCache('x'), {});
+});
+
+test('时段缓存推导：本次仍在取本次值；本次删除取上次值（删了再建能回填）；清空不删缓存；客户端提交的缓存被忽略', async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, 'mp-cache.json');
+  const store = createModelPoolStore({ statePath });
+  const sw = (disabledWindows) => [{ provider: 'p1', enabled: true, disabledWindows, apis: [
+    { model: 'mA', inherit: false, enabled: true, disabledWindows },
+    { model: 'mB', inherit: false, enabled: true, disabledWindows: [] },
+  ] }];
+  // 第一次保存：两段（provider 级与 mA 同形）
+  const r1 = await store.set({ apiSwitches: sw(['02:00-06:00', '22:00-23:00']), pools: { logic: [], normal: [], multimodal: [] } });
+  assert.equal(r1.ok, true, JSON.stringify(r1.errors ?? []));
+  const c1 = r1.data.disabledWindowCache;
+  assert.deepEqual(c1['p1::_provider_'], { 0: '02:00-06:00', 1: '22:00-23:00' }, 'provider 级两槽');
+  assert.deepEqual(c1['p1::mA'], { 0: '02:00-06:00', 1: '22:00-23:00' }, 'mA 独立键两槽');
+  assert.equal(c1['p1::mB'], undefined, '无时段的键不落缓存');
+  // 第二次保存：删掉第二段（第一段换时刻）→ 槽0 取本次新值、槽1 取上次值（删了再建能回填）
+  const r2 = await store.set({ apiSwitches: sw(['09:00-10:00']), pools: { logic: [], normal: [], multimodal: [] } });
+  assert.deepEqual(r2.data.disabledWindowCache['p1::_provider_'], { 0: '09:00-10:00', 1: '22:00-23:00' }, '槽0 记本次；槽1 保留上次（删除进缓存）');
+  // 第三次保存：清空 → 缓存不删（仍两个槽）
+  const r3 = await store.set({ apiSwitches: sw([]), pools: { logic: [], normal: [], multimodal: [] } });
+  assert.deepEqual(r3.data.disabledWindowCache['p1::mA'], { 0: '09:00-10:00', 1: '22:00-23:00' }, '清空时段不删缓存');
+  // 第四次保存：客户端提交 disabledWindowCache 一律忽略（推导不看入参）
+  const r4 = await store.set({
+    apiSwitches: sw(['02:00-06:00']),
+    pools: { logic: [], normal: [], multimodal: [] },
+    disabledWindowCache: { 'p1::mA': { 5: '11:00-12:00' } },
+  });
+  assert.equal(r4.data.disabledWindowCache['p1::mA']?.[5], undefined, '客户端提交的槽位不入缓存');
+  assert.equal(r4.data.disabledWindowCache['p1::mA']?.[1], '22:00-23:00', '推导链不受客户端提交影响');
+  // 停用段只记时刻串（回填回来是启用态）
+  const r5 = await store.set({ apiSwitches: sw([{ start: '03:00', end: '05:00', enabled: false }]), pools: { logic: [], normal: [], multimodal: [] } });
+  assert.equal(r5.data.disabledWindowCache['p1::mA'][0], '03:00-05:00', '停用段进缓存只记时刻');
+});
+
+test('时段缓存键隔离（行为级，走 store）：A 模型写缓存不影响 B 模型与 provider 级（删掉 cacheKey 的 model 部分，A/B 同键互踩，本用例红）', async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, 'mp-cache-isolation.json');
+  const store = createModelPoolStore({ statePath });
+  const saveOnce = async (model, disabledWindows) => {
+    const r = await store.set({ apiSwitches: [{ provider: 'p1', enabled: true, disabledWindows: [], apis: [
+      { model, inherit: false, enabled: true, disabledWindows },
+    ] }], pools: { logic: [], normal: [], multimodal: [] } });
+    assert.equal(r.ok, true, JSON.stringify(r.errors ?? []));
+    return r.data.disabledWindowCache;
+  };
+  await saveOnce('mA', ['02:00-06:00', '22:00-23:00']);
+  // B 模型自己只建过一段
+  const afterB = await saveOnce('mB', ['08:00-09:00']);
+  assert.deepEqual(afterB['p1::mB'], { 0: '08:00-09:00' }, 'B 模型只有自己的槽');
+  assert.deepEqual(afterB['p1::mA'], { 0: '02:00-06:00', 1: '22:00-23:00' }, 'A 模型缓存原样——B 的保存不影响 A（不同模型互不影响）');
+  assert.equal(afterB['p1::_provider_'], undefined, 'provider 行从未有过时段 → provider 级键不出现');
+  // 再单独改 provider 级 → A/B 均不动
+  const r = await store.set({ apiSwitches: [{ provider: 'p1', enabled: true, disabledWindows: ['12:00-13:00'] }], pools: { logic: [], normal: [], multimodal: [] } });
+  const afterProvider = r.data.disabledWindowCache;
+  assert.deepEqual(afterProvider['p1::mA'], { 0: '02:00-06:00', 1: '22:00-23:00' }, 'provider 级保存不动 A');
+  assert.deepEqual(afterProvider['p1::mB'], { 0: '08:00-09:00' }, 'provider 级保存不动 B');
+  assert.deepEqual(afterProvider['p1::_provider_'], { 0: '12:00-13:00' }, 'provider 级键独立自记，不串 A/B 的槽');
+});
+
+test('旧文件零变化读入（回归红线）：纯字符串时段＋无缓存键的盘上文件，load 后 modelPool 原样、无 disabledWindowCache 键；对象形态可回载', async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, 'mp-legacy-read.json');
+  const legacyPool = {
+    apiSwitches: [
+      { provider: 'p1', enabled: true, disabledWindows: ['02:00-06:00', '22:00-06:00'], apis: [{ model: 'mA', inherit: false, enabled: true, disabledWindows: ['08:00-09:00'] }] },
+      { provider: 'p2', enabled: false, window: '09:00-18:00' },
+    ],
+    pools: { logic: [], normal: [], multimodal: [], },
+    updatedAt: 1700000000000,
+  };
+  nodeFs.writeFileSync(statePath, JSON.stringify({ version: MODEL_POOL_VERSION, modelPool: legacyPool }, null, 2), 'utf8');
+  const store = createModelPoolStore({ statePath });
+  const got = store.get();
+  assert.deepEqual(got, legacyPool, '回载逐字段一致（无缓存键 → 不新增键、时段仍是纯字符串）');
+  assert.equal(Object.prototype.hasOwnProperty.call(got, 'disabledWindowCache'), false, '旧文件读入零变化');
+  // 带 disabledWindowCache 键的文件也照常回载（清洗）；坏缓存只丢缓存不拖垮整池
+  nodeFs.writeFileSync(statePath, JSON.stringify({ version: MODEL_POOL_VERSION, modelPool: {
+    ...legacyPool,
+    apiSwitches: [{ provider: 'p1', enabled: true, disabledWindows: [{ start: '02:00', end: '06:00', enabled: false }] }],
+    disabledWindowCache: { 'p1::mA': { 0: '08:00-09:00' }, junk: { 0: 'x' } },
+  } }), 'utf8');
+  const store2 = createModelPoolStore({ statePath });
+  const got2 = store2.get();
+  assert.deepEqual(got2.apiSwitches[0].disabledWindows, [{ start: '02:00', end: '06:00', enabled: false }], '停用段对象形态回载原样');
+  assert.deepEqual(got2.disabledWindowCache, { 'p1::mA': { 0: '08:00-09:00' } }, '合法键保留、junk 键丢弃');
+});
+
+test('时段缓存上限：每 cacheKey 至多 10 槽；derive 只写 0..9；第 11 段不进缓存', () => {
+  const many = Array.from({ length: 12 }, (_, i) => `${String(Math.floor(i / 60)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}-${String(Math.floor((i + 1) / 60)).padStart(2, '0')}:${String((i + 1) % 60).padStart(2, '0')}`);
+  const prev = [], next = [{ provider: 'p1', enabled: true, disabledWindows: many }];
+  const out = deriveDisabledWindowCache({}, prev, next);
+  const slots = out['p1::_provider_'];
+  assert.equal(Object.keys(slots).length, DISABLED_WINDOW_CACHE_LIMIT, '只记 10 槽');
+  assert.equal(slots[0], '00:00-00:01');
+  assert.equal(slots[9], '00:09-00:10');
+  assert.equal(slots[10], undefined, '第 11 段不进缓存');
 });

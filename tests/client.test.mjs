@@ -11,6 +11,7 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
+import { disabledWindowCacheKey } from '../lib/model-pool.mjs';
 
 /* ---------- 定时器隔离（2026-12-03 新增轮询后） ----------
  * 模型池/会话池面板「打开期间每 30 秒重拉 providers.list」的轮询 effect 用 setInterval；node 测试若不替换会
@@ -905,8 +906,9 @@ test('模型池：initModelPoolState——无存储无 allowed → 空默认；�
   assert.match(settings.syncHint, /已与宿主/);
   assert.equal(settings.apiSwitches[0].stale, false, 'p1 在 providers 清单 → 非 stale');
   // 时段：旧字段 window（可用 09-18）→ 编辑态禁用段补集 18:00-09:00；新字段 disabledWindows 重叠段合并 02:00-07:00
-  assert.deepEqual(settings.apiSwitches[0].disabledWindows, [{ start: 1080, end: 540 }], '旧 window 兼容读：补集一段（跨零点）');
-  assert.deepEqual(settings.apiSwitches[1].disabledWindows, [{ start: 120, end: 420 }], 'disabledWindows 归一：重叠合并');
+  // （2026-12-09 起编辑态段对象带 enabled 标志：启用 true／停用 false）
+  assert.deepEqual(settings.apiSwitches[0].disabledWindows, [{ start: 1080, end: 540, enabled: true }], '旧 window 兼容读：补集一段（跨零点）');
+  assert.deepEqual(settings.apiSwitches[1].disabledWindows, [{ start: 120, end: 420, enabled: true }], 'disabledWindows 归一：重叠合并');
   // allowed source='none'（宿主未登记）→ 用本地普通池
   const none = api.initModelPoolState(stored, { source: 'none', enabled: false, allowedModels: [] }, []);
   assert.deepEqual(none.pools.normal, [{ provider: 'p2', model: 'm2', enabled: true }]);
@@ -1030,7 +1032,7 @@ test('模型池：initSwitchApis——存储态 apis 数组 → 编辑态字典�
     { model: '', inherit: false },
     null,
   ]);
-  assert.deepEqual(map.m1, { model: 'm1', inherit: false, enabled: false, disabledWindows: [{ start: 120, end: 360 }] }, 'inherit:false → enabled+段对象（disabledWindows 归一）');
+  assert.deepEqual(map.m1, { model: 'm1', inherit: false, enabled: false, disabledWindows: [{ start: 120, end: 360, enabled: true }] }, 'inherit:false → enabled+段对象（disabledWindows 归一；2026-12-09 段对象带 enabled 标志）');
   assert.deepEqual(map.m2, { model: 'm2', inherit: true, enabled: true, disabledWindows: [] }, 'inherit:true → inherit:true 剥 enabled/disabledWindows');
   assert.equal(map[''], undefined, '空 model 项跳过');
   assert.deepEqual(api.initSwitchApis(null), {}, 'null/非法输入 → {}');
@@ -1478,6 +1480,7 @@ function modelDialogCells() {
     catalogVersionRef: 35, catalogStale: 36, // 2026-12-03 模型库跟随：上次见过的 config.version（useRef）＋ dirty 暂缓提示（useState）
     // 载入 effect:37、轮询 effect:38、焦点 effect:39、拉取 effect:40（既有四个 useEffect，占位无名）；
     silentNotices: 41, silentBusy: 42, // 静默重试提示镜像＋set 在途（2026-12-08 追加，组件全部 hook 之后＝真尾部保索引）
+    disabledWindowCache: 43, // 禁用时段按序号缓存镜像（2026-12-09 追加，真尾部保索引）
   };
 }
 function renderModelDialog(harness, { open = true } = {}) {
@@ -1806,7 +1809,11 @@ test('总开关页时间条：p2 与 p1 同有勾选框（2026-12-03 无「未�
   assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [], '× 删段');
   assert.equal(findNode(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'slider-handle'), undefined, '删后无滑块');
   // 再加一段：02:00-06:00 已空 → 默认落 02:00-06:00；再加第二段 → 取最空 4 小时
+  // （先清空缓存镜像：前面的 Home/End·跨零点·删段路径已把 22:00-01:00 记进缓存槽 0——「删了再建回填」是新行为，
+  //  此处测的是无缓存时的默认落点；回填行为另有专测）
+  harness.cells[index.disabledWindowCache] = { value: {} };
   findAll(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'add-segment')[0].p.onClick();
+  harness.cells[index.disabledWindowCache] = { value: {} };
   findAll(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'add-segment')[0].p.onClick();
   assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(120, 360), seg(360, 600)], '两段：默认段＋最空段 06:00-10:00');
   tree = renderModelDialog(harness);
@@ -2012,6 +2019,148 @@ test('总开关页：表内已失效 provider（不在 providers 清单）仍展
   assert.deepEqual(rows.map((r) => r.p['data-provider']), ['p1', 'gone'], '已注册在前，失效行在后（不丢数据）');
   assert.equal(rows[1].p['data-stale'], 'true');
   assert.match(texts(rows[1]).join(' '), /gone\s*（已失效）/);
+});
+
+/* ---------- 时段停用开关＋绿底斜杠配色＋按序号缓存（2026-12-09） ---------- */
+
+test('时段停用（2026-12-09）：芯片停用开关——取消勾选＝停用（数据保留、滑块与灰段消失、aria 文案变全天、「已停用」标签、aria-disabled）；勾回恢复；停用态配色＝绿底＋斜杠（不灰化）', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.activeTab] = { value: 'switches' };
+  harness.cells[index.apiSwitches] = { value: [{ provider: 'p1', enabled: true, disabledWindows: [seg(120, 360)] }] };
+  harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One' }] };
+  let tree = renderModelDialog(harness);
+  // 启用态：芯片灰底斜纹（原样）、开关勾着、无 aria-disabled
+  const chipOn = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-chip');
+  assert.equal(chipOn.p['data-enabled'], 'true');
+  assert.equal(chipOn.p.style.backgroundColor, '#d9d9d9', '启用态芯片＝灰底（原样）');
+  assert.equal(chipOn.p['aria-disabled'], undefined);
+  const toggle = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-toggle');
+  assert.equal(toggle.p.type, 'checkbox', '停用开关是 checkbox');
+  assert.equal(toggle.p.checked, true);
+  assert.equal(toggle.p['aria-label'], 'p1 禁用段 1 停用', 'aria-label 含「停用」');
+  assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-disabled-tag').length, 0, '启用态无「已停用」标签');
+  // 取消勾选 → 停用（数据保留不删除）
+  toggle.p.onChange({ target: { checked: false } });
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [{ start: 120, end: 360, enabled: false }], '停用只翻 enabled，起止不动');
+  assert.equal(harness.cells[index.dirty].value, true, '停用置脏（需保存）');
+  // 停用态渲染
+  tree = renderModelDialog(harness);
+  const chipOff = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-chip');
+  assert.equal(chipOff.p['data-enabled'], 'false');
+  assert.equal(chipOff.p['aria-disabled'], 'true', '芯片 aria-disabled');
+  assert.equal(chipOff.p.style.backgroundColor, 'rgba(31,122,71,0.12)', '停用态＝绿底（用户定案「绿底加斜杠」，不灰化）');
+  assert.match(chipOff.p.style.backgroundImage, /repeating-linear-gradient/, '停用态叠斜杠纹理');
+  assert.match(chipOff.p.style.border, /dashed #1f7a47/, '虚线边框进一步区分（不只靠颜色）');
+  assert.equal(chipOff.p['data-segment'], '02:00-06:00', '停用段起止仍随芯片展示');
+  const tag = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-disabled-tag');
+  assert.equal(texts(tag).join(''), '已停用', '文字标签「已停用」（不只靠颜色）');
+  const toggleOff = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-toggle');
+  assert.equal(toggleOff.p.checked, false, '开关镜像停用态');
+  assert.equal(toggleOff.p['aria-disabled'], 'true', '开关 aria-disabled');
+  assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'slider-handle').length, 0, '停用段不渲染滑块（当不存在）');
+  assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-bound').length, 0, '停用段不渲染手输框（只读展示时刻文本）');
+  const bar = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar' && n.p.role === 'img');
+  assert.equal(bar.p['aria-label'], 'p1 可用时段：全天', '停用段不参与 aria 可用时段文案');
+  assert.equal(findAll(bar, (n) => n.p?.['data-segment'] !== undefined).length, 0, '时间条上无灰段（停用当不存在）');
+  // 勾回 → 恢复启用（数据原样回来）
+  toggleOff.p.onChange({ target: { checked: true } });
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [{ start: 120, end: 360, enabled: true }], '勾回恢复 enabled:true');
+  tree = renderModelDialog(harness);
+  assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'slider-handle').length, 2, '恢复后滑块回来');
+  assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-disabled-tag').length, 0);
+});
+
+test('时段停用（回归红线，client 面）：apiSwitchState 对落停用段的时刻判 on（停用段当不存在）——删掉 enabled 过滤此用例即红', () => {
+  const switches = [{ provider: 'p1', enabled: true, disabledWindows: [{ start: 120, end: 360, enabled: false }] }];
+  // 03:00（180）落在停用段内：启用（不判 window）
+  assert.equal(api.apiSwitchState(switches, 'p1', new Date(2026, 11, 9, 3, 0)), 'on');
+  // 生效段仍禁制：12:00 落生效段 11:00-13:00 → window
+  const mixed = [{ provider: 'p1', enabled: true, disabledWindows: [{ start: 660, end: 780 }, { start: 120, end: 360, enabled: false }] }];
+  assert.equal(api.apiSwitchState(mixed, 'p1', new Date(2026, 11, 9, 12, 30)), 'window');
+});
+
+test('时段缓存（2026-12-09）：面板加载「建过即记」补槽；+ 禁用时段按同序号回填（无缓存才默认 02:00-06:00）；cacheKey 按 provider::model 隔离——同序号 A/B 各回各的值（删掉 model 部分 A/B 同键互踩即红）', () => {
+  // 纯函数面：initDisabledWindowCache＝服务端缓存＋建过即记（上限 10、坏槽丢弃）
+  const cached = api.initDisabledWindowCache(
+    { 'p1::mA': { 0: '07:00-08:00', 9: '23:00-24:00', bad: 'x' } },
+    [{ provider: 'p1', enabled: true, disabledWindows: [seg(120, 360), seg(720, 780)], apis: {} }],
+  );
+  assert.deepEqual(cached['p1::_provider_'], { 0: '02:00-06:00', 1: '12:00-13:00' }, '建过即记：provider 级两槽（本表值补进）');
+  assert.deepEqual(cached['p1::mA'], { 0: '07:00-08:00', 9: '23:00-24:00' }, '服务端键保留、坏槽丢弃');
+  assert.equal(api.windowCacheKey('p1'), 'p1::_provider_', 'provider 级占位键');
+  assert.equal(api.windowCacheKey('p1', 'mA'), 'p1::mA');
+  assert.notEqual(api.windowCacheKey('p1', 'mA'), api.windowCacheKey('p1', 'mB'), '不同模型不同键（隔离硬约束）');
+  // 键同构锚：客户端键与服务端 disabledWindowCacheKey 输出逐字一致（两份实现漂移即红——键不一致＝面板回填与落盘缓存对不上号）
+  assert.equal(api.windowCacheKey('p1', 'mA'), disabledWindowCacheKey('p1', 'mA'));
+  assert.equal(api.windowCacheKey('p1'), disabledWindowCacheKey('p1'));
+  assert.equal(api.windowCacheKey('p1', 'mB'), disabledWindowCacheKey('p1', 'mB'));
+  // 行为面：无缓存 → add 落默认 02:00-06:00
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.activeTab] = { value: 'switches' };
+  harness.cells[index.apiSwitches] = { value: [{ provider: 'p1', enabled: true, disabledWindows: [] }] };
+  harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One' }] };
+  harness.cells[index.disabledWindowCache] = { value: {} };
+  let tree = renderModelDialog(harness);
+  findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'add-segment')[0].p.onClick();
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(120, 360)], '无缓存 → 默认段');
+  // 写入即记缓存（建过即记）
+  assert.deepEqual(harness.cells[index.disabledWindowCache].value['p1::_provider_'], { 0: '02:00-06:00' }, '写入时段即记同序号槽');
+  // 预填缓存 → add 回填同序号槽值（不是默认 02:00-06:00）
+  harness.cells[index.disabledWindowCache] = { value: { 'p1::_provider_': { 0: '08:00-09:00', 1: '22:00-23:00' } } };
+  tree = renderModelDialog(harness);
+  findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'add-segment')[0].p.onClick();
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(120, 360), { start: 1320, end: 1380, enabled: true }], '第二段按序号 1 回填缓存 22:00-23:00');
+  // 删了再建 → 同槽回填（「不需要每次都重新设置」）
+  tree = renderModelDialog(harness);
+  findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'remove-segment')[1].p.onClick(); // 删第二段（段序＝按钮序）
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(120, 360)], '删掉第二段');
+  assert.deepEqual(harness.cells[index.disabledWindowCache].value['p1::_provider_'][1], '22:00-23:00', '删除不删缓存');
+  tree = renderModelDialog(harness);
+  findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'add-segment')[0].p.onClick();
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows[1], { start: 1320, end: 1380, enabled: true }, '删了再建回填同一时段');
+  // 模型隔离（行为级）：mA 与 mB 各自的同序号槽互不影响
+  const harness2 = createHookHarness();
+  const idx2 = modelDialogCells();
+  harness2.cells[idx2.activeTab] = { value: 'switches' };
+  harness2.cells[idx2.providers] = { value: [{ id: 'p1', name: 'P One', models: [{ id: 'mA' }, { id: 'mB' }] }] };
+  harness2.cells[idx2.apiSwitches] = { value: api.initModelPoolState(
+    { apiSwitches: [{ provider: 'p1', enabled: true, disabledWindows: [], apis: [
+      { model: 'mA', inherit: false, enabled: true, disabledWindows: [] },
+      { model: 'mB', inherit: false, enabled: true, disabledWindows: [] },
+    ] }], pools: { logic: [], normal: [], multimodal: [] } },
+    { source: 'none', enabled: false, allowedModels: [] }, harness2.cells[idx2.providers].value,
+  ).apiSwitches };
+  harness2.cells[idx2.disabledWindowCache] = { value: { 'p1::mA': { 0: '07:00-08:00' }, 'p1::mB': { 0: '09:00-10:00' } } };
+  const tree2 = renderModelDialog(harness2);
+  const addBtns = findAll(tree2, (n) => n.p?.['data-dsh-model-pool'] === 'api-add-segment');
+  assert.equal(addBtns.length, 2, 'mA/mB 两个独立行各有 + 禁用时段');
+  addBtns[0].p.onClick();
+  addBtns[1].p.onClick();
+  const rows = harness2.cells[idx2.apiSwitches].value[0].apis;
+  assert.deepEqual(rows.mA.disabledWindows, [{ start: 420, end: 480, enabled: true }], 'mA 第 1 段回填缓存 07:00-08:00');
+  assert.deepEqual(rows.mB.disabledWindows, [{ start: 540, end: 600, enabled: true }], 'mB 第 1 段回填自己的缓存 09:00-10:00——同序号不同值＝互不影响');
+  assert.deepEqual(harness2.cells[idx2.disabledWindowCache].value['p1::mA'][0], '07:00-08:00', 'mA 槽未被 B 写入');
+  assert.deepEqual(harness2.cells[idx2.disabledWindowCache].value['p1::mB'][0], '09:00-10:00', 'mB 槽未被 A 写入');
+});
+
+test('时段双形态 payload（2026-12-09）：启用段合并排序为字符串在前、停用段对象 {start,end,enabled:false} 在后；纯启用段输出全字符串（旧存储形态零变化）；保存不提交 disabledWindowCache', () => {
+  const payload = api.buildModelPoolPayload({
+    apiSwitches: [{ provider: 'p1', enabled: true, disabledWindows: [seg(1320, 360), seg(480, 540), { start: 720, end: 780, enabled: false }, { start: 900, end: 960, enabled: false }] }],
+    pools: { logic: [], normal: [], multimodal: [] },
+  });
+  assert.deepEqual(payload.apiSwitches[0].disabledWindows, [
+    '08:00-09:00', '22:00-06:00',
+    { start: '12:00', end: '13:00', enabled: false }, { start: '15:00', end: '16:00', enabled: false },
+  ], '启用段归一排序字符串在前；停用段对象按原序在后');
+  const legacyLike = api.buildModelPoolPayload({
+    apiSwitches: [{ provider: 'p1', enabled: true, disabledWindows: [seg(120, 360), seg(360, 600)] }],
+    pools: { logic: [], normal: [], multimodal: [] },
+  });
+  assert.deepEqual(legacyLike.apiSwitches[0].disabledWindows, ['02:00-10:00'], '纯启用段 → 全字符串（与旧版本存储一致）');
+  const apis = api.apiOverridesOf({ mA: { model: 'mA', inherit: false, enabled: true, disabledWindows: [seg(120, 360), { start: 720, end: 780, enabled: false }] } });
+  assert.deepEqual(apis[0].disabledWindows, ['02:00-06:00', { start: '12:00', end: '13:00', enabled: false }], 'API 级覆盖同口径');
 });
 
 test('总开关页两层（设计决定（2026-12-02））：provider 块头＋API 行（继承/独立、勾选、时间条）；勾选→默认展开、未勾→默认折叠；继承态只读镜像；provider 未勾时 API 行灰；折叠覆盖记住用户选择', () => {

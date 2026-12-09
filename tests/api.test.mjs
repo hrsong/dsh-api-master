@@ -1060,6 +1060,65 @@ test('modelPool.set：disabledWindows 校验——非数组/非法段/零长段 
   assert.deepEqual(got.json.data.apiSwitches[0].disabledWindows, ['12:00-14:00', '22:00-06:30'], '保存前归一：重叠/相邻合并、跨零点接回一段、按起点排序');
 });
 
+/* ---------- ④c 时段停用与按序号缓存（2026-12-09：元素双形态 string|object、disabledWindowCache 服务端自推导） ---------- */
+
+test('modelPool.set/get（时段停用 2026-12-09）：对象形态 {start,end,enabled:false} 合法且落盘保留对象；启用段仍归一成字符串（旧版本可读）；enabled 非布尔 400；停用段不参与判定（outside-window 判定只吃生效段）', async () => {
+  const dir = tmpDir();
+  const { handler } = makeHandler({ modelPoolStatePath: path.join(dir, 'model-pool.json') });
+  const ok = await call(handler, { method: 'modelPool.set', params: modelPoolPayload({ apiSwitches: [
+    { provider: 'a', enabled: true, disabledWindows: ['22:00-06:00', { start: '12:00', end: '13:00', enabled: false }, { start: '05:00', end: '07:00' }] },
+  ] }) });
+  assert.equal(ok.status, 200, '对象形态合法');
+  const got = (await call(handler, { method: 'modelPool.get', params: {} })).json.data;
+  // 22:00-06:00 ∪ 05:00-07:00 → 跨零点合并 22:00-07:00（启用段字符串）；停用段对象原样保留在后
+  assert.deepEqual(got.apiSwitches[0].disabledWindows, [
+    '22:00-07:00',
+    { start: '12:00', end: '13:00', enabled: false },
+  ], '启用段合并为字符串在前；停用段对象在后（旧版本读到也不报错）');
+  const disk = JSON.parse(nodeFs.readFileSync(path.join(dir, 'model-pool.json'), 'utf8'));
+  assert.deepEqual(disk.modelPool.apiSwitches[0].disabledWindows, got.apiSwitches[0].disabledWindows, '落盘形态与回读一致');
+  for (const [label, item, re] of [
+    ['enabled 非布尔', { start: '12:00', end: '13:00', enabled: 'yes' }, /enabled must be a boolean/],
+    ['start 越界', { start: '25:00', end: '13:00' }, /invalid time segment start/],
+    ['end 24:30', { start: '12:00', end: '24:30' }, /invalid time segment end/],
+    ['起止相同', { start: '12:00', end: '12:00' }, /must differ/],
+  ]) {
+    const r = await call(handler, { method: 'modelPool.set', params: modelPoolPayload({ apiSwitches: [{ provider: 'a', enabled: true, disabledWindows: [item] }] }) });
+    assert.equal(r.status, 400, `${label} → 400`);
+    assert.match(r.json.error, re, `${label} 错误文案`);
+  }
+});
+
+test('modelPool.set/get（时段缓存 2026-12-09）：set 后 disabledWindowCache 按模型键落盘回读（provider 级与 API 级键各一）；删除时段进缓存；清空不删缓存；客户端提交缓存被忽略', async () => {
+  const dir = tmpDir();
+  const { handler } = makeHandler({ modelPoolStatePath: path.join(dir, 'model-pool.json') });
+  const sw = (apiWindows) => ({ apiSwitches: [
+    { provider: 'a', enabled: true, disabledWindows: ['02:00-06:00'], apis: [
+      { model: 'mA', inherit: false, enabled: true, disabledWindows: apiWindows },
+      { model: 'mB', inherit: false, enabled: true, disabledWindows: [] },
+    ] },
+  ], pools: { logic: [], normal: [], multimodal: [] } });
+  // 第一次保存：mA 两段
+  const r1 = await call(handler, { method: 'modelPool.set', params: modelPoolPayload(sw(['22:00-23:00', '08:00-09:00'])) });
+  assert.equal(r1.status, 200);
+  const c1 = (await call(handler, { method: 'modelPool.get', params: {} })).json.data.disabledWindowCache;
+  assert.deepEqual(c1['a::_provider_'], { 0: '02:00-06:00' }, 'provider 级键');
+  // 段保存前归一按起点排序：08:00-09:00 在前、22:00-23:00 在后
+  assert.deepEqual(c1['a::mA'], { 0: '08:00-09:00', 1: '22:00-23:00' }, 'mA 独立键两槽');
+  assert.equal(c1['a::mB'], undefined, '无时段无键');
+  // 第二次保存：mA 只留一段 → 槽1 保留上次值（删除进缓存）
+  await call(handler, { method: 'modelPool.set', params: modelPoolPayload(sw(['06:00-07:00'])) });
+  const c2 = (await call(handler, { method: 'modelPool.get', params: {} })).json.data.disabledWindowCache;
+  assert.deepEqual(c2['a::mA'], { 0: '06:00-07:00', 1: '22:00-23:00' }, '槽0 本次；槽1 删除进缓存');
+  // 第三次保存：客户端提交 disabledWindowCache 被忽略
+  const params = sw(['06:00-07:00']);
+  params.disabledWindowCache = { 'a::mA': { 5: '11:00-12:00' } };
+  await call(handler, { method: 'modelPool.set', params });
+  const c3 = (await call(handler, { method: 'modelPool.get', params: {} })).json.data.disabledWindowCache;
+  assert.equal(c3['a::mA']?.[5], undefined, '客户端提交的缓存不入盘');
+  assert.deepEqual(c3['a::mA'], { 0: '06:00-07:00', 1: '22:00-23:00' }, '服务端自推导不受客户端提交影响');
+});
+
 /* ---------- ④b 静默重试提示（modelPool.silentNotices.set，2026-12-08 新端点；设计决定「默认开启」） ---------- */
 
 test('modelPool.silentNotices.set：单键写读现值整存；池数据原样保留；缺参 400；modelPool.get 回读开关值（缺省开）', async () => {
