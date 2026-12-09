@@ -131,6 +131,14 @@ When you run several DSH instances with different `DSH_HOME` values, each instan
 | [Changelog](./CHANGELOG.md) | Changes per version |
 | [Issues](https://github.com/hrsong/dsh-api-master/issues) | Bug reports and feature requests |
 
+## How it was built
+
+This project was developed with AI coding agents: the author defined the requirements, design and acceptance criteria; the implementation and tests were written by AI agents.
+
+## Acknowledgements
+
+Part of the model API credits used during development were sponsored by the Large Model Public Service Platform of the University of Science and Technology of China.
+
 ## License
 
 MIT © 2026 hrsong

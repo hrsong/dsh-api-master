@@ -131,6 +131,14 @@ dsh web
 | [变更记录](./CHANGELOG.md) | 各版本变化 |
 | [问题反馈](https://github.com/hrsong/dsh-api-master/issues) | 提 bug 与需求 |
 
+## 开发方式
+
+本项目由 AI 编码代理协作开发：作者负责需求、设计与验收，代码实现与测试由 AI 代理完成。
+
+## 致谢
+
+开发期间的部分模型 API 额度由中国科学技术大学大模型公共服务平台赞助。
+
 ## 许可
 
 MIT © 2026 hrsong
