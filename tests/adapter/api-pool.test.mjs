@@ -595,6 +595,25 @@ test('M3 taskKindOf: 请求含 image → multimodal（请求级优先于标识�
   assert.equal(api.taskKindOf({ agentPreset: 'reviewer', presetTaskMap: map }), 'normal', '旧入参 agentPreset 已废（不再参与判定）→ normal');
 });
 
+test('M3-b taskKindOf 规范类型词（2026-12-09 修复「类型选择与模型池中的类型完全不一致」）：identityKey 本身是 logic/normal/multimodal → 直接作为类型，不再要求映射表同名条目', () => {
+  // 用户路径：席位类型面板「直接指定类型」存的就是类型词。旧口径 identityKey='logic' 查映射表未命中 → normal，
+  // 用户选「逻辑型」却落普通池——两套词表完全对不上。新口径：类型词即类型。
+  const emptyMap = {};
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, identityKey: 'logic', presetTaskMap: emptyMap }), 'logic', 'identityKey=logic → logic（无需映射条目）');
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, identityKey: 'normal', presetTaskMap: emptyMap }), 'normal', 'identityKey=normal → normal');
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, identityKey: 'multimodal', presetTaskMap: emptyMap }), 'multimodal', 'identityKey=multimodal → multimodal');
+  assert.equal(api.taskKindOf({ identityKey: 'logic' }), 'logic', '连映射表都不传（null）→ 类型词仍生效（席位覆盖值不依赖映射表）');
+  // 带图优先级不变：非手选时 image 压过类型词（身份优先、带图改走多模态）
+  const image = { messages: [{ content: [{ type: 'image' }] }] };
+  assert.equal(api.taskKindOf({ payload: image, identityKey: 'logic', presetTaskMap: emptyMap }), 'multimodal', '非手选：带图压过类型词 → multimodal');
+  // 手选优先级不变：manual（席位覆盖）＋类型词 → 手选即判定依据，带图不越过（与 manual&&mapped 同一支）
+  assert.equal(api.taskKindOf({ payload: image, identityKey: 'logic', presetTaskMap: emptyMap, manual: true }), 'logic', '手选＋类型词＋带图 → 按手选 logic');
+  // 映射表同名条目优先于类型词自身（显式配置压过默认语义；两值都是合法类型，不产生不可判状态）
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, identityKey: 'logic', presetTaskMap: { logic: 'normal' } }), 'normal', '映射表里有 logic 条目 → 用条目值');
+  // 角色名语义不变：非类型词未命中仍 normal
+  assert.equal(api.taskKindOf({ payload: { messages: [{ content: 'text' }] }, identityKey: 'reviewer', presetTaskMap: emptyMap }), 'normal', '非类型词未命中 → normal（角色名语义不变）');
+});
+
 test('M4 switchVerdictOf/switchAllowsCandidate: 表内关闭 → disabled；时段窗外 → outside-window；表外未登记 → 自动可用（reason=unregistered-auto-on）；空表/无表放行（unmanaged）；手选来源恒放行', () => {
   // 2026-12-03 设计决定「所有勾选直接反映状态」取代 2026-12-01「表非空时表外不可用」：表外 provider 视为
   // enabled:true 且无禁用段 → 放行 reason='unregistered-auto-on'（新 reason 仅日志/展示用）；仅表内 enabled:false / 禁用段内 才不可用。

@@ -445,12 +445,11 @@ test('providers.list：includeUnavailable=true 调试开关返回全部（附 av
   ]);
 });
 
-test('providers.list（2026-12-08 设计决定·宿主清单为唯一依据）：credentialRefs 未映射的 provider 即使宿主 listModels 返回模型 → 不收录（2026-12-03 旧规则作废）', async () => {
-  // 2026-12-08 设计决定：设置里没有的模型，不应出现在模型池里，没有任何借口。
-  // 一切模型必须以设置里的清单为准。
-  // → 宿主清单（providers.list 的显示结果）是唯一依据。2026-12-03「未映射 provider 有模型就必须收录、
-  // 不得静默消失」被本设计决定覆盖作废：宿主 listModels 返回非空目录 ≠ 清单里有（它未必校验凭据），
-  // 未映射＝无法证明可用 → 不收录。
+test('providers.list（2026-12-09 修订·用户实测回归）：credentialRefs 未映射的 provider 宿主目录非空 → 收录（available=true 不误报）；目录空 → 仍不收录', async () => {
+  // 2026-12-08 旧决定「未映射一律不收录」被用户实测证伪（2026-12-09 报告「设置里新增模型后所有池都没有同步」）：
+  // credentialRefs 是部署期静态清单，用户经宿主设置页新增的 provider 永远不在里面（生产 yml 现证：
+  // ustc-xxzx 在 providers 段但不在 credentialRefs），其模型从此在所有池中消失。
+  // pi-ai 类适配器的 listModels 自带凭据校验（MISSING_CREDENTIAL → 空目录），「目录非空」即宿主给出的可用证明。
   const llm = {
     listProviders: () => [{ id: 'ustc-ping', name: 'ustc-ping' }, { id: 'ustc-lgj', name: 'ustc-lgj' }],
     listModels: async (provider) => (provider === 'ustc-lgj' ? [{ provider, id: 'deepseek-v4-flash', name: 'deepseek-v4-flash-lgj' }] : [{ provider, id: 'deepseek-v4-flash' }]),
@@ -464,26 +463,52 @@ test('providers.list（2026-12-08 设计决定·宿主清单为唯一依据）�
   const { status, json } = await call(handler, { method: 'providers.list', params: {} });
   assert.equal(status, 200);
   const ids = json.data.map((r) => r.id);
-  // 回归捕捉点：收录闸改回 2026-12-03 旧口径（row.models.length > 0 也算收录）→ ustc-lgj 混入 → 本断言红
-  assert.deepEqual(ids, ['ustc-ping'], `宿主清单为唯一依据：未登记 provider 不收录，即使宿主返回了非空模型目录（实际 ${JSON.stringify(ids)}）`);
-  assert.equal(json.data.some((r) => r.id === 'ustc-lgj'), false, '未映射 provider 的行不得出现（空壳行也不留）');
+  // 回归捕捉点（用户实测缺陷）：收录闸收回到 2026-12-08 旧口径（未映射一律隐藏）→ ustc-lgj 消失 → 本断言红
+  assert.deepEqual(ids, ['ustc-ping', 'ustc-lgj'], `未映射但宿主目录非空 → 收录（实际 ${JSON.stringify(ids)}）`);
+  const lgj = json.data.find((r) => r.id === 'ustc-lgj');
+  assert.deepEqual(lgj.models, [{ id: 'deepseek-v4-flash', name: 'deepseek-v4-flash-lgj' }], '收录行带出宿主目录');
+  assert.equal(lgj.available, true, '未探测（映射未知）→ available=true 不误报「不可用」');
 });
 
-test('providers.list（2026-12-08 设计决定补面）：includeUnavailable=true 时未映射 provider 仍可见（诊断开关有效）', async () => {
-  // 该设计决定不废调试面：诊断开关显式打开时仍可看见未映射 provider（附 available 供甄别），默认仍隐藏。
+test('providers.list（2026-12-09 修订补面）：未映射 provider 仅 yml 有 models（宿主目录空，如凭据未配）→ 仍收录（yml 是用户配置的真相）', async () => {
+  // 用户在设置页加了 provider+models（写进 yml）但 key 尚未保存：宿主 listModels 空（MISSING_CREDENTIAL 口径），
+  // yml 目录非空 → 收录——面板能看到用户加的模型，请求时凭据缺失由路由层如实报错，不在显示层静默吞掉。
+  const dir = tmpDir();
+  const yml = path.join(dir, 'cordis.patch.yml');
+  nodeFs.writeFileSync(yml, [
+    '- id: llm-pi-ai',
+    '  config:',
+    '    providers:',
+    '      new-guy:',
+    '        apiKeyEnv: NEW_GUY_API_KEY',
+    '        models:',
+    '          - id: m1',
+    '            name: M1',
+  ].join('\n'), 'utf8');
+  const llm = {
+    listProviders: () => [{ id: 'new-guy', name: 'new-guy' }],
+    listModels: async () => [], // 宿主凭据校验失败 → 空目录
+  };
+  const { handler } = makeHandler({ statePath: path.join(dir, 'pools.json'), profileYmlPath: yml, getService: (n) => (n === 'llm' ? llm : undefined) });
+  const { json } = await call(handler, { method: 'providers.list', params: {} });
+  assert.deepEqual(json.data.map((r) => r.id), ['new-guy'], 'yml 目录非空 → 未映射 provider 收录');
+  assert.deepEqual(json.data[0].models, [{ id: 'm1', name: 'M1' }], '目录取 yml（name 同步）');
+});
+
+test('providers.list：includeUnavailable=true 调试开关对「目录也空的未映射 provider」仍放行（诊断面不因收录闸收窄而失效）', async () => {
+  // 2026-12-09 修订后收录闸＝已映射看探测、未映射看目录非空；两者都不满足的 provider（未映射＋目录空）
+  // 只有诊断开关显式打开才可见——本用例锁这条诊断面。
   const llm = {
     listProviders: () => [{ id: 'ghost-um', name: 'ghost-um' }],
-    listModels: async () => [{ provider: 'ghost-um', id: 'gm1' }],
+    listModels: async () => [], // 目录空（未配置/无凭据）
   };
   const getService = (n) => (n === 'llm' ? llm : undefined);
   const shown = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService, includeUnavailable: true });
   const a = await call(shown.handler, { method: 'providers.list', params: {} });
-  assert.deepEqual(a.json.data.map((r) => r.id), ['ghost-um'], 'includeUnavailable 显式打开 → 未映射 provider 可见');
-  assert.deepEqual(a.json.data[0].models, [{ id: 'gm1', name: 'gm1' }], '诊断面照常带出模型目录');
+  assert.deepEqual(a.json.data.map((r) => r.id), ['ghost-um'], 'includeUnavailable 显式打开 → 目录空的未映射 provider 也可见（诊断）');
   const hidden = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService });
   const b = await call(hidden.handler, { method: 'providers.list', params: {} });
-  // 回归捕捉点：收录闸改回旧口径 → 同一替身默认也可见 → 本断言红
-  assert.deepEqual(b.json.data, [], '同一替身不打开开关 → 不收录（宿主清单里没有它）');
+  assert.deepEqual(b.json.data, [], '同一替身不打开开关 → 不收录（目录空，无可用证明）');
 });
 
 test('providers.list（既定效果补面）：未映射 provider 且宿主 listModels 返回空（无凭据/未配置）→ 不收录（交宿主判，不误收）', async () => {
@@ -1369,13 +1394,14 @@ test('config.version：返回 {version, bumpedAt, lastSource}，与 config-signa
 
 test('providers-changed 兜底：两次 providers.list 返回集相同 → version 不变；返回集变化（加/删 model）→ version +1 且 lastSource=providers-changed；再相同 → 不变', async () => {
   resetConfigSignalForTest();
-  // 2026-12-08 设计决定：宿主清单为唯一依据——仅映射了 p1；ghost-x 未映射（宿主清单里没有它）→ 不得进返回集。
+  // 2026-12-09 修订：未映射 ghost-x（宿主目录非空）→ 收录进返回集——它也是「返回集内容」的一部分，
+  // 其目录变化同样该触发 bump（用户路径：设置页新增 provider 即此形态）。
   const box = makeMutableLlm([{ id: 'p1', models: ['m1'] }, { id: 'ghost-x', models: ['g1'] }]);
   const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), getService: box.getService, credentialRefs: { p1: { kind: 'api-key', ref: 'P1_KEY' } } });
   const v0 = configVersionNow();
   const first = await call(handler, { method: 'providers.list', params: {} });
-  // 回归捕捉点：收录闸改回 2026-12-03 旧口径 → ghost-x（宿主有目录但未映射）混入 → 长度变 2 → 红
-  assert.deepEqual(first.json.data.map((r) => r.id), ['p1'], '首拉：只收录宿主清单里的 p1；未映射 ghost-x 不收录');
+  // 回归捕捉点（用户实测缺陷 2026-12-09）：收录闸收回到 2026-12-08 旧口径（未映射一律隐藏）→ ghost-x 消失 → 长度变 1 → 红
+  assert.deepEqual(first.json.data.map((r) => r.id), ['p1', 'ghost-x'], '首拉：p1（已映射可用）＋ghost-x（未映射目录非空）都在返回集');
   assert.equal(configVersionNow(), v0, '首拉只记基线哈希，不 bump（没有「上次」可比）');
   const second = await call(handler, { method: 'providers.list', params: {} });
   assert.deepEqual(second.json.data, first.json.data);
@@ -1396,9 +1422,10 @@ test('providers-changed 兜底：两次 providers.list 返回集相同 → versi
 test('系统库删模型 → 磁盘池死条目自动清洗（设计决定 2026-12-03「宿主删模型→池同步移除」，治本在状态源）：providers.list 检测到目录变化时剔除三池里系统库已无的条目并回写；目录不可得时不动', async () => {
   resetConfigSignalForTest();
   const statePath = path.join(tmpDir(), 'prune-pools.json');
-  // 2026-12-08 设计决定：清洗只认宿主清单（providers.list 返回集）。zai/ustc 显式映射 → 在宿主清单里；
-  // ghost 未映射（宿主有目录但没登记）→ 不在宿主清单里，不得进返回集、也不得参与清洗。
-  const box = makeMutableLlm([{ id: 'zai', models: ['glm-4.6v', 'glm-5.3', 'glm-5.4'] }, { id: 'ustc', models: ['v4'] }, { id: 'ghost', models: ['gm1'] }]);
+  // 清洗只认宿主清单（providers.list 返回集）。zai/ustc 显式映射 → 在宿主清单里；
+  // ghost 未映射且目录空（models: []）→ 不在返回集里，不得参与清洗（2026-12-09 收录口径：未映射要有目录才收录，
+  // 这里故意给空目录让它留在返回集之外——「provider 缺席清单不参与清洗」的语义由本用例锁住）。
+  const box = makeMutableLlm([{ id: 'zai', models: ['glm-4.6v', 'glm-5.3', 'glm-5.4'] }, { id: 'ustc', models: ['v4'] }, { id: 'ghost', models: [] }]);
   const { handler } = makeHandler({
     statePath,
     getService: box.getService,
@@ -1415,8 +1442,8 @@ test('系统库删模型 → 磁盘池死条目自动清洗（设计决定 2026-
   // 真实场景（宿主重启后系统库已是删过的状态，哈希不变化）：首拉即对账清洗——清洗看状态不看变化事件
   box.llm.setModels('zai', ['glm-5.4']);
   const firstList = await call(handler, { method: 'providers.list', params: {} });
-  // 回归捕捉点：收录闸改回 2026-12-03 旧口径 → ghost（未映射、宿主返回了目录）混入返回集 → 本断言红
-  assert.deepEqual(firstList.json.data.map((p) => p.id).sort(), ['ustc', 'zai'], '宿主清单为唯一依据：未映射 ghost 不进返回集（也就不参与清洗）');
+  // 回归捕捉点：ghost 若进返回集（目录非空被收录）→ 本断言红；固件故意给 ghost 空目录（见上）锁定「缺席清单不参与清洗」
+  assert.deepEqual(firstList.json.data.map((p) => p.id).sort(), ['ustc', 'zai'], 'ghost（未映射且目录空）不进返回集（也就不参与清洗）');
   let pool = (await call(handler, { method: 'modelPool.get', params: {} })).json.data;
   const keysOf = (k) => pool.pools[k].map((e) => `${e.provider}::${e.model}`);
   assert.deepEqual(keysOf('logic'), ['zai::glm-5.4', 'ustc::v4'], 'logic 池：两条死条目（glm-4.6v/glm-5.3）首拉即清洗，存活条目保序');
@@ -1506,8 +1533,9 @@ test('池读 yml（设计决定 2026-12-03「池读 yml」）：providers.list �
 test('会话池清洗（2026-12-04 实报缺陷「全局和会话两个池都没有跟随同步」）：宿主清单删模型后，全部会话槽位三席位里该 provider::model 键清空；裸 provider 旧行保留；无死键不写', async () => {
   resetConfigSignalForTest();
   const statePath = path.join(tmpDir(), 'prune-session-pools.json');
-  // 2026-12-08 设计决定：清洗只认宿主清单。zai/ustc 显式映射 → 在宿主清单里；ghostv 未映射 → 不在宿主清单里。
-  const box = makeMutableLlm([{ id: 'zai', models: ['glm-5.4', 'glm-5.3-flash'] }, { id: 'ustc', models: ['v4'] }, { id: 'ghostv', models: ['gv1'] }]);
+  // 清洗只认宿主清单（providers.list 返回集）。zai/ustc 显式映射 → 在宿主清单里；ghostv 未映射且目录空
+  // （models: []，2026-12-09 收录口径下留在返回集之外）→ 不参与清洗。
+  const box = makeMutableLlm([{ id: 'zai', models: ['glm-5.4', 'glm-5.3-flash'] }, { id: 'ustc', models: ['v4'] }, { id: 'ghostv', models: [] }]);
   const { handler } = makeHandler({
     statePath,
     getService: box.getService,
@@ -1527,8 +1555,8 @@ test('会话池清洗（2026-12-04 实报缺陷「全局和会话两个池都没
   ]) } });
   await call(handler, { method: 'pool.set', params: { sessionId: 'sess-0003-clean', pool: slot([row('ustc · v4', 'ustc::v4', '', '')]) } });
   const baselineList = await call(handler, { method: 'providers.list', params: {} }); // 基线拉取（无死键，不写）
-  // 回归捕捉点：收录闸改回 2026-12-03 旧口径 → ghostv（未映射、宿主返回了目录）混入返回集 → 本断言红
-  assert.deepEqual(baselineList.json.data.map((p) => p.id).sort(), ['ustc', 'zai'], '宿主清单为唯一依据：未映射 ghostv 不进返回集（也就不参与清洗）');
+  // 回归捕捉点：ghostv 若进返回集 → 本断言红；固件故意给 ghostv 空目录（见上）锁定「缺席清单不参与清洗」
+  assert.deepEqual(baselineList.json.data.map((p) => p.id).sort(), ['ustc', 'zai'], 'ghostv（未映射且目录空）不进返回集（也就不参与清洗）');
   const s1Before = (await call(handler, { method: 'pool.get', params: { sessionId: 'sess-0001-prune' } })).json.data;
   assert.equal(s1Before.apis[0].main, 'zai::glm-5.3-flash', '基线：死键尚在（系统库未变，不动）');
   // 宿主清单删掉 zai 的 glm-5.3-flash

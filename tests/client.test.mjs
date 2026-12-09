@@ -933,6 +933,52 @@ test('类型面板保存：seatRole.set({ sessionId, seat, role }) → 拉 ident
   await new Promise((resolve) => setTimeout(resolve, 6100)); // 等 toast 定时器走完，避免悬挂 timer
 });
 
+test('类型面板三类型直选（2026-12-09 修复「类型选择与模型池中的类型完全不一致」）：三档按钮与模型池同名同义，点击即 seatRole.set 规范类型词；保存后输入框不回填类型词、按压态落按钮、标签与判定行显示中文类型', async () => {
+  const sessionId = 'session-seat-kind1';
+  const auto = { unknown: false, identityKind: 'teammate', identityKey: 'expert-team-backend', taskKind: 'normal', source: 'role-name', agentPreset: 'standard', override: false, setting: 'auto', overrideRole: null };
+  const manualLogic = { unknown: false, identityKind: 'teammate', identityKey: 'logic', taskKind: 'logic', source: 'seat-override', agentPreset: 'standard', override: true, setting: 'manual', overrideRole: 'logic' };
+  const presets = { source: 'unavailable', presets: [] };
+  const harness = createHookHarness();
+  const { tree, surface } = await openSeatType(harness, sessionId, { 'identity.current': auto, 'presets.list': presets });
+  const panel = seatTypePanel(tree);
+  const kindRow = findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-kind-row');
+  assert.ok(kindRow, '三类型直选行存在');
+  const kindButtons = findAll(kindRow, (n) => n.p?.['data-dsh-api-master'] === 'seat-kind');
+  assert.deepEqual(kindButtons.map((b) => b.p['data-kind']), ['logic', 'normal', 'multimodal'], '三档与服务端 POOL_KINDS 同序同名');
+  assert.deepEqual(kindButtons.map((b) => texts(b).join('')), ['逻辑型', '普通', '多模态'], '按钮文字＝模型池类型名（同名同义，不再两套词表）');
+  assert.ok(kindButtons.every((b) => b.p['aria-pressed'] === 'false'), '自动判定 → 无按压态');
+  assert.ok(kindButtons.every((b) => b.p.disabled === false), '席位已知 → 可点');
+  // 点「逻辑型」→ 与角色定位同一保存链：seatRole.set role='logic' → identity.current 刷新
+  const fetchBox = makeFetch({ 'seatRole.set': { saved: true }, 'identity.current': manualLogic, 'presets.list': presets });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetchBox.fetchImpl;
+  try { kindButtons[0].p.onClick(); await flush(); } finally { globalThis.fetch = originalFetch; }
+  assert.deepEqual(fetchBox.calls.map((c) => c.method), ['seatRole.set', 'identity.current'], '直选链＝seatRole.set → identity.current');
+  assert.deepEqual(fetchBox.calls[0].params, { sessionId, seat: 'team', role: 'logic' }, '存的是规范类型词（服务端 taskKindOf 直接按类型生效）');
+  assert.equal(surface.identityType, '逻辑型 · 手动', '入口标签显示中文类型（不出现英文键）');
+  const saved = renderSeatTypeOnce(harness, sessionId);
+  assert.match(seatTypeText(saved), /当前判定：逻辑型（手动）/, '判定行不叠写「逻辑型 · 逻辑型」');
+  assert.equal(findNode(seatTypePanel(saved), (n) => n.p?.['data-dsh-api-master'] === 'seat-type-input').p.value, '', '角色输入框不回填类型词（角色框只承载按角色定位）');
+  const savedKinds = findAll(seatTypePanel(saved), (n) => n.p?.['data-dsh-api-master'] === 'seat-kind');
+  assert.equal(savedKinds[0].p['aria-pressed'], 'true', '逻辑型按钮按压态');
+  assert.equal(savedKinds[1].p['aria-pressed'], 'false', '普通按钮无按压态');
+  assert.equal(savedKinds[2].p['aria-pressed'], 'false', '多模态按钮无按压态');
+  assert.match(texts(findNode(seatTypePanel(saved), (n) => n.p?.['data-dsh-api-master'] === 'toast')).join(''), /已保存：逻辑型（手动），对新请求生效/);
+  await new Promise((resolve) => setTimeout(resolve, 6100)); // 等 toast 定时器走完，避免悬挂 timer
+});
+
+test('seatTypeOf/identityTypeLabel：规范类型词覆盖 → role 保留原值、roleDisplay/标签显示中文（logic 与 逻辑型 不双词表叠写）；角色定位语义不变', () => {
+  const data = { unknown: false, identityKind: 'lead', identityKey: 'logic', taskKind: 'logic', source: 'seat-override', agentPreset: 'standard', override: true, setting: 'manual', overrideRole: 'logic' };
+  const st = api.seatTypeOf(data);
+  assert.equal(st.role, 'logic', 'role 保持原值（类型词覆盖的判定依据）');
+  assert.equal(st.roleDisplay, '逻辑型', 'roleDisplay＝中文类型名');
+  assert.equal(st.kindLabel, '逻辑型');
+  assert.equal(api.identityTypeLabel(data), '逻辑型 · 手动', '标签＝类型名 · 手动（不出现英文键、不叠写）');
+  assert.equal(api.identityTypeLabel({ ...data, overrideRole: 'multimodal', identityKey: 'multimodal', taskKind: 'multimodal' }), '多模态 · 手动');
+  // 角色定位语义不变：非类型词 override 仍按旧形态显示
+  assert.equal(api.identityTypeLabel({ ...data, overrideRole: 'ptc', identityKey: 'ptc', taskKind: 'logic' }), 'ptc · 逻辑型 · 手动');
+});
+
 test('类型面板：identityKind 拿不到（会话刚建 unknown:true／身份不在三类）→ 显示「当前席位未知」、输入框与保存/清空禁用；直接调 onClick 也不发 seatRole.set', async () => {
   const cases = [
     [{ unknown: true, sessionId: 'session-seat-unk0' }, '点此设定', '尚未判定'],
@@ -997,10 +1043,12 @@ test('seatTypeOf：identityKind → 席位键（lead→main、teammate→team、
   assert.equal(api.seatTypeOf({ unknown: false }).seat, null, '缺 identityKind');
   assert.equal(api.seatTypeOf(null).seat, null);
   assert.equal(api.seatTypeOf({ unknown: false, identityKind: 'constructor' }).seat, null, '原型上的键名不算');
-  assert.deepEqual(api.seatTypeOf({ unknown: true }), { seat: null, known: false, manual: false, role: '', kindLabel: '' });
+  assert.deepEqual(api.seatTypeOf({ unknown: true }), { seat: null, known: false, manual: false, role: '', roleDisplay: '', kindLabel: '' });
   // 手选优先：role 取 overrideRole；自动：role 取 identityKey
-  assert.deepEqual(api.seatTypeOf({ unknown: false, identityKind: 'lead', identityKey: 'standard', override: true, overrideRole: 'ptc', taskKind: 'logic' }), { seat: 'main', known: true, manual: true, role: 'ptc', kindLabel: '逻辑型' });
-  assert.deepEqual(api.seatTypeOf({ unknown: false, identityKind: 'lead', identityKey: 'standard', override: false, overrideRole: 'ptc', taskKind: 'nope' }), { seat: 'main', known: true, manual: false, role: 'standard', kindLabel: '' }, 'override=false 不看 overrideRole');
+  assert.deepEqual(api.seatTypeOf({ unknown: false, identityKind: 'lead', identityKey: 'standard', override: true, overrideRole: 'ptc', taskKind: 'logic' }), { seat: 'main', known: true, manual: true, role: 'ptc', roleDisplay: 'ptc', kindLabel: '逻辑型' });
+  assert.deepEqual(api.seatTypeOf({ unknown: false, identityKind: 'lead', identityKey: 'standard', override: false, overrideRole: 'ptc', taskKind: 'nope' }), { seat: 'main', known: true, manual: false, role: 'standard', roleDisplay: 'standard', kindLabel: '' }, 'override=false 不看 overrideRole');
+  // 规范类型词覆盖（2026-12-09 三类型直选）：role 原样保留、roleDisplay 翻中文
+  assert.deepEqual(api.seatTypeOf({ unknown: false, identityKind: 'lead', identityKey: 'logic', override: true, overrideRole: 'logic', taskKind: 'logic' }), { seat: 'main', known: true, manual: true, role: 'logic', roleDisplay: '逻辑型', kindLabel: '逻辑型' });
   // 回归捕捉点：删掉手选优先逻辑（改成恒取 identityKey）→ 上一条第一条红
 });
 

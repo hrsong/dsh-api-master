@@ -211,6 +211,42 @@ test('queuePlanOf：覆盖值不在映射表也生效——未命中走 normal�
   assert.equal(obs.override, true);
 });
 
+test('queuePlanOf：席位覆盖值是规范类型词（logic/normal/multimodal）→ 直接按该类型取池（2026-12-09 三类型直选，修复「类型选择与模型池类型不一致」）', () => {
+  // 用户路径：席位类型面板「直接指定类型」存的就是类型词本身——不再要求映射表里有同名角色。
+  // 旧口径 identityKey='logic' 查映射表未命中 → normal，用户选「逻辑型」却落普通池。
+  const reader = makeReader({ seatRoles: { 'sess-kind': { main: 'logic' } } });
+  setPoolReader(reader);
+  const plan = queuePlanOf({
+    identity: { kind: 'lead', name: 'lead', sessionId: 'sess-kind' },
+    payload: { provider: 'p-logic', model: 'm1', ...textPayload() },
+    isMainDialogue: true,
+    rt: { ctx: { get: () => undefined } },
+  });
+  assert.equal(plan.taskKind, 'logic', '手选类型词 logic → logic 池（旧口径落 normal）');
+  let obs = getIdentityObservation('sess-kind');
+  assert.equal(obs.overrideRole, 'logic', '观测保留用户设的类型词');
+  assert.equal(obs.taskKind, 'logic', '观测与路由同源');
+  assert.equal(obs.taskKindSource, 'default', '类型词生效不经映射表（source=default）');
+  // 手选类型词＋带图 → 仍按手选（与「手选命中映射表」同一支：手选即判定依据，带图不越过）
+  clearIdentityObservations();
+  const planImg = queuePlanOf({
+    identity: { kind: 'lead', name: 'lead', sessionId: 'sess-kind' },
+    payload: { provider: 'p-logic', model: 'm1', ...imagePayload() },
+    isMainDialogue: true,
+    rt: { ctx: { get: () => undefined } },
+  });
+  assert.equal(planImg.taskKind, 'logic', '手选类型词＋带图 → 按手选 logic');
+  // multimodal 类型词同样直接生效（无图）
+  setPoolReader(makeReader({ seatRoles: { 'sess-kind2': { team: 'multimodal' } } }));
+  const planMm = queuePlanOf({
+    identity: { kind: 'teammate', name: 'expert-team-frontend', sessionId: 'sess-kind2' },
+    payload: textPayload(),
+    requestApi: { provider: 'p-mm', model: 'm1' },
+    rt: { ctx: { get: () => undefined } },
+  });
+  assert.equal(planMm.taskKind, 'multimodal', '手选类型词 multimodal → multimodal 池');
+});
+
 /* ---------- ③ refreshIdentityObservation（保存后标签同源即时刷新） ---------- */
 
 test('refreshIdentityObservation：设覆盖 → identityKey/taskKind/override 即时重算（与路由同一 taskKindOf）；清覆盖 → 回自动标识与来源', () => {
