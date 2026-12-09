@@ -83,9 +83,11 @@ git push origin v1.0.0
 
 ## 五、回滚
 
-- npm：`npm unpublish dsh-api-master@1.0.0`（24h 内有效）或 `npm deprecate dsh-api-master@1.0.0 "reason"` 后发新补丁版
-- GitHub：删 tag `git push origin :refs/tags/v1.0.0`；Release 页手动删
-- 生产已部署的冻结副本：`~/.dsh/installed/api-master-0921c2c`（旧版 `installed/api-master-f5ad7c8` 保留可回切）
+详见 `docs/ROLLBACK_1.0.4.md`（三面命令、台账迁移步骤、时限）。要点：
+
+- npm：`npm dist-tag add dsh-api-master@1.0.2 latest` 把 latest 指回；`npm deprecate dsh-api-master@1.0.4 "reason"` 标记废弃；彻底撤回 `npm unpublish dsh-api-master@1.0.4` **仅限发布后 72 小时内**且无依赖者，超时只能 deprecate
+- GitHub：删 tag `git push origin --delete v1.0.4`；Release 页手动删。不建议 force-push（不可逆）
+- 生产：保留 `~/.dsh/installed/dsh-api-master-1.0.3.tgz`，从 web profile 目录 `pnpm add` 装回 + 重启。**升级前必须先把包内 `state/evidence/*.jsonl` 复制到 `$DSH_HOME/data/plugins/api-master/`**（1.0.4 把台账迁出了安装目录，不迁会在 `pnpm add` 时被删）
 
 ## 六、待用户提供
 

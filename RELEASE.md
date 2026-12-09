@@ -70,7 +70,8 @@ pnpm install
 ```
 
 ## 8. 回滚
-保留 `~/.dsh/installed/api-master-<旧版>`；切回 `package.json` 的 file: 指向旧版 + `pnpm install` + 重启。
+
+详见 `docs/ROLLBACK_1.0.4.md`。生产面：停 3080 → 从 web profile 目录 `pnpm add ~/.dsh/installed/dsh-api-master-1.0.3.tgz` → 恢复备份的 `package.json`/`cordis.patch.yml` → 重启。**升级前必须先迁台账**（包内 `state/evidence/*.jsonl` → `$DSH_HOME/data/plugins/api-master/`），否则 `pnpm add` 重建目录时历史被删。
 
 ## 9. 已知边界（如实）
 - **无人值守自动续跑（AI 无限续航底线，2026-12-08）**：重启后 kickRecoveredSessions 自动点火（followup \[api-master] 继续\ 一条短消息），钩子层取残留注入恢复详情——GUI 显示这一条短消息（续航优先于无痕）。
