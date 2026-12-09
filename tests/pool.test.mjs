@@ -423,3 +423,114 @@ test('启动横幅：onDebug 缺省（默认 console.log）不抛错', () => {
   assert.doesNotThrow(() => createPoolStore({ statePath: path.join(dir, 'pools.json') }));
   nodeFs.rmSync(dir, { recursive: true, force: true });
 });
+
+/* ---------- ⑥ 席位定位覆盖 seatRoles（2026-12-09「按席位手动修改定位」） ---------- */
+
+test('seatRoles：新 store 无覆盖键行为不变——getSeatRoles 返回 null、快照空、pool.set 照常', async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, 'pools.json');
+  const store = createPoolStore({ statePath, onDebug: () => {} });
+  assert.equal(store.getSeatRoles('session-a'), null, '无覆盖 → null');
+  assert.deepEqual(store.seatRolesSnapshot(), {}, 'seatRoles 快照为空');
+  const saved = await store.set('session-a', samplePool());
+  assert.equal(saved.ok, true, '无覆盖键不影响 pool.set');
+  assert.deepEqual(store.seatRolesSnapshot(), {}, 'pool.set 不产生 seatRoles');
+  nodeFs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('seatRole.set/get：设覆盖读回一致；值 trim；落盘文件含 seatRoles 顶层键', async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, 'pools.json');
+  const store = createPoolStore({ statePath, onDebug: () => {} });
+  const set = await store.setSeatRole('session-a', 'team', '  expert-team-architect  ');
+  assert.equal(set.ok, true, JSON.stringify(set.errors ?? []));
+  assert.deepEqual(set.seatRoles, { team: 'expert-team-architect' }, 'trim 后存储');
+  assert.deepEqual(store.getSeatRoles('session-a'), { team: 'expert-team-architect' });
+  const disk = JSON.parse(nodeFs.readFileSync(statePath, 'utf8'));
+  assert.deepEqual(disk.seatRoles, { 'session-a': { team: 'expert-team-architect' } }, '顶层 seatRoles 键落盘');
+  assert.equal(disk.version, SCHEMA_VERSION, 'schema 版本不变');
+  nodeFs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('seatRole.set：非法 seat 拒（明确报错不落盘）；role 非字符串/超 64 字符拒', async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, 'pools.json');
+  const store = createPoolStore({ statePath, onDebug: () => {} });
+  const badSeat = await store.setSeatRole('session-a', 'nope', 'x');
+  assert.equal(badSeat.ok, false);
+  assert.match(badSeat.errors.join(';'), /seat must be one of main\|team\|task/);
+  const badRole = await store.setSeatRole('session-a', 'main', 123);
+  assert.equal(badRole.ok, false);
+  assert.match(badRole.errors.join(';'), /role must be a non-empty string/);
+  const tooLong = await store.setSeatRole('session-a', 'main', 'r'.repeat(65));
+  assert.equal(tooLong.ok, false, '65 字符拒');
+  assert.equal(nodeFs.existsSync(statePath), false, '非法调用不落盘（此前零次合法写）');
+  const okLen = await store.setSeatRole('session-a', 'main', 'r'.repeat(64));
+  assert.equal(okLen.ok, true, '64 字符放行');
+  assert.equal(nodeFs.existsSync(statePath), true, '合法写落盘');
+  nodeFs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('seatRole.set：空串/null 清除回自动；全部席位清空后该会话条目不残留', async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, 'pools.json');
+  const store = createPoolStore({ statePath, onDebug: () => {} });
+  await store.setSeatRole('session-a', 'main', 'ptc');
+  await store.setSeatRole('session-a', 'team', 'expert-team-architect');
+  assert.deepEqual(store.getSeatRoles('session-a'), { main: 'ptc', team: 'expert-team-architect' });
+  const cleared = await store.setSeatRole('session-a', 'team', null);
+  assert.equal(cleared.ok, true);
+  assert.deepEqual(store.getSeatRoles('session-a'), { main: 'ptc' }, '单席清除');
+  const clearedEmpty = await store.setSeatRole('session-a', 'main', '   ');
+  assert.equal(clearedEmpty.ok, true, '空白串视为清除');
+  assert.equal(store.getSeatRoles('session-a'), null, '全部清空 → 条目删除（无覆盖）');
+  const disk = JSON.parse(nodeFs.readFileSync(statePath, 'utf8'));
+  assert.equal(Object.hasOwn(disk.seatRoles ?? {}, 'session-a'), false, '盘上该会话条目不残留');
+  nodeFs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('seatRoles：旧文件无此键回载不报错；坏条目（非法席位/非法值/非法 sessionId）回载跳过、好条目保留', async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, 'pools.json');
+  // ① 旧文件（无 seatRoles 键）
+  nodeFs.writeFileSync(statePath, JSON.stringify({ version: 1, pools: { 's-old': samplePool() } }), 'utf8');
+  const old = createPoolStore({ statePath, onDebug: () => {} });
+  assert.equal(old.get('s-old')?.useSystem, false, 'pools 正常回载');
+  assert.deepEqual(old.seatRolesSnapshot(), {}, '无键 → 空（＝无覆盖）');
+  // ② 混合好坏条目
+  const mixed = {
+    version: 1,
+    pools: {},
+    seatRoles: {
+      's-good': { team: 'ptc', nope: 'ignored-unknown-seat' },
+      's-bad-seat': { wrongSeat: 'x' },
+      's-bad-role': { main: '   ' },
+      's-bad-long': { task: 'r'.repeat(65) },
+      '': { main: 'x' },
+    },
+  };
+  nodeFs.writeFileSync(statePath, JSON.stringify(mixed), 'utf8');
+  const store = createPoolStore({ statePath, onDebug: () => {} });
+  assert.deepEqual(store.seatRolesSnapshot(), { 's-good': { team: 'ptc' } }, '非法条目跳过、合法条目保留，回载不抛不崩');
+  nodeFs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('seatRoles 与 pools 同文件互不覆盖：pool.set 保留 seatRoles；seatRole.set 保留 pools（read-modify-write 合并）', async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, 'pools.json');
+  const store = createPoolStore({ statePath, onDebug: () => {} });
+  await store.set('session-a', samplePool());
+  await store.setSeatRole('session-a', 'task', 'ptc');
+  await store.set('session-b', samplePool({ useSystem: true }));
+  await store.setSeatRole('session-c', 'main', 'ptc');
+  // pools 与 seatRoles 双双健在（互相的写不抹掉对方）
+  assert.equal(store.get('session-a')?.apis?.[0]?.name, 'opencode-go', 'seatRole 写后 pools 保留');
+  assert.deepEqual(store.getSeatRoles('session-a'), { task: 'ptc' }, 'pool 写后 seatRoles 保留');
+  assert.equal(store.get('session-b')?.useSystem, true);
+  assert.deepEqual(store.getSeatRoles('session-c'), { main: 'ptc' });
+  // 重启回载：两者都在
+  const reloaded = createPoolStore({ statePath, onDebug: () => {} });
+  assert.equal(reloaded.get('session-a')?.apis?.[0]?.name, 'opencode-go');
+  assert.deepEqual(reloaded.getSeatRoles('session-a'), { task: 'ptc' }, '重启后覆盖仍在');
+  nodeFs.rmSync(dir, { recursive: true, force: true });
+});

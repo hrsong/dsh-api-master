@@ -67,8 +67,8 @@ function samplePool(overrides = {}) {
   };
 }
 
-/** 造 handler + 临时存储。env 默认无杀开关变量。 */
-function makeHandler({ env = {}, statePath, modelPoolStatePath, markerPath, markerByEnv = false, getService, includeConfigurable = false, includeUnavailable = false, showUnknown = false, credentialRefs = {}, profileYmlPath = null, fs = undefined } = {}) {
+/** 造 handler + 临时存储。env 默认无杀开关变量。presetTaskMapStore 可选注入（席位定位刷新观测的映射表用例）。 */
+function makeHandler({ env = {}, statePath, modelPoolStatePath, markerPath, markerByEnv = false, getService, includeConfigurable = false, includeUnavailable = false, showUnknown = false, credentialRefs = {}, profileYmlPath = null, fs = undefined, presetTaskMapStore = null } = {}) {
   // 隔离（硬约束：测试绝不写真实家目录）：未显式给 statePath 时也落临时目录，
   // 不让 createPoolStore 走缺省解析（缺省 = <DSH_HOME>/data/plugins/api-master/，DSH_HOME 未设时会解析到真实 ~/.dsh）。
   const store = createPoolStore({ statePath: statePath ?? path.join(tmpDir(), 'pools.json') });
@@ -79,7 +79,7 @@ function makeHandler({ env = {}, statePath, modelPoolStatePath, markerPath, mark
   const gate = markerByEnv
     ? createKillswitch({ env })
     : createKillswitch({ env, markerPath: markerPath ?? path.join(tmpDir(), 'api-master.disabled') });
-  const handler = createApiHandler({ store, modelPoolStore, gate, getService, includeConfigurable, includeUnavailable, showUnknown, credentialRefs, env, profileYmlPath, fs });
+  const handler = createApiHandler({ store, modelPoolStore, presetTaskMapStore, gate, getService, includeConfigurable, includeUnavailable, showUnknown, credentialRefs, env, profileYmlPath, fs });
   return { store, modelPoolStore, gate, handler };
 }
 
@@ -242,6 +242,127 @@ test('identity.current 与 queuePlanOf 的 taskKind 同源（normal/logic/multim
     clearIdentityObservations();
     globalThis.fetch = originalFetch;
   }
+});
+
+test('seatRole.get：无覆盖 → seatRoles:{}；缺/空 sessionId → 400', async () => {
+  const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json') });
+  const none = await call(handler, { method: 'seatRole.get', params: { sessionId: 'session-none' } });
+  assert.equal(none.status, 200);
+  assert.deepEqual(none.json.data, { sessionId: 'session-none', seatRoles: {} }, '无覆盖 seatRoles 为空对象（前端直接可读）');
+  const missing = await call(handler, { method: 'seatRole.get', params: {} });
+  assert.equal(missing.status, 400);
+  assert.match(missing.json.error, /sessionId must be a non-empty string/);
+});
+
+test('seatRole.set：正路 saved:true 回读一致；空串清除；非法 seat 与缺 role → 400 不落盘', async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, 'pools.json');
+  const { store, handler } = makeHandler({ statePath });
+  const set = await call(handler, { method: 'seatRole.set', params: { sessionId: 'session-1111', seat: 'team', role: ' expert-team-architect ' } });
+  assert.equal(set.status, 200);
+  assert.equal(set.json.data.saved, true);
+  assert.deepEqual(set.json.data.seatRoles, { team: 'expert-team-architect' }, 'trim 后回显');
+  const got = await call(handler, { method: 'seatRole.get', params: { sessionId: 'session-1111' } });
+  assert.deepEqual(got.json.data.seatRoles, { team: 'expert-team-architect' }, 'get 回读一致');
+  // 非法 seat → 400（明确报错）
+  const badSeat = await call(handler, { method: 'seatRole.set', params: { sessionId: 'session-1111', seat: 'nope', role: 'x' } });
+  assert.equal(badSeat.status, 400);
+  assert.match(badSeat.json.error, /seat must be one of main\|team\|task/);
+  // 缺 role → 400
+  const noRole = await call(handler, { method: 'seatRole.set', params: { sessionId: 'session-1111', seat: 'team' } });
+  assert.equal(noRole.status, 400);
+  assert.match(noRole.json.error, /requires \{ sessionId, seat, role \}/);
+  // 空 role → 清除该席位
+  const clear = await call(handler, { method: 'seatRole.set', params: { sessionId: 'session-1111', seat: 'team', role: '' } });
+  assert.equal(clear.status, 200);
+  assert.deepEqual(clear.json.data.seatRoles, {}, '清除后无覆盖');
+  assert.equal(store.getSeatRoles('session-1111'), null, '全部清空后条目不残留');
+  // 超长 role → 400
+  const tooLong = await call(handler, { method: 'seatRole.set', params: { sessionId: 'session-1111', seat: 'main', role: 'r'.repeat(65) } });
+  assert.equal(tooLong.status, 400);
+  assert.match(tooLong.json.error, /max 64 chars/);
+});
+
+test('seatRole.set → identity.current 立即带 override/setting/overrideRole，且 taskKind 与覆盖后 queuePlanOf 同值（2026-12-09）', async () => {
+  clearIdentityObservations();
+  // 映射表用真实内置∪预填（ptc→logic），不手写——内置表删掉 ptc 行本用例必须红
+  const presetTaskMapStore = createPresetTaskMapStore({ statePath: path.join(tmpDir(), 'absent-preset.json') });
+  const builtinMap = presetTaskMapStore.get();
+  assert.equal(builtinMap.ptc, 'logic', '前置：内置表含 ptc→logic');
+  const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json'), presetTaskMapStore });
+  setPoolReader({
+    sessionAllowSet: () => null,
+    modelPool: () => ({ apiSwitches: [], pools: { logic: [{ provider: 'p-logic', model: 'm1' }], normal: [{ provider: 'p-normal', model: 'm1' }], multimodal: [{ provider: 'p-mm', model: 'm1' }] } }),
+    presetTaskMap: () => builtinMap,
+    nowMinute: () => 600,
+    seatRole: () => null, // 初始无覆盖：钩子判 auto（normal）
+  });
+  const originalFetch = globalThis.fetch;
+  try {
+    // ① 造自动观测：teammate 会话，标记 ptc……注意 payload 标记即自动标识；先不给覆盖
+    const sessionId = 'session-override-1';
+    const payload = { messages: [{ role: 'user', content: [{ type: 'text', text: 'hi\n[api-master:identity expert-team-backend]' }] }] };
+    const planAuto = queuePlanOf({
+      identity: { kind: 'teammate', name: 'expert-team-frontend', sessionId },
+      payload,
+      requestApi: { provider: 'p-normal', model: 'm1' },
+      rt: { ctx: { get: () => undefined } },
+    });
+    assert.equal(planAuto.taskKind, 'normal', '自动判定＝标记 backend → normal');
+    const before = await call(handler, { method: 'identity.current', params: { sessionId } });
+    assert.equal(before.json.data.override, false);
+    assert.equal(before.json.data.setting, 'auto');
+    assert.equal(before.json.data.taskKind, 'normal');
+    assert.equal(before.json.data.identityKey, 'expert-team-backend');
+    // ② 面板保存：手动定位 ptc（覆盖值不在映射表也生效，但 ptc 在 → logic）
+    const saved = await call(handler, { method: 'seatRole.set', params: { sessionId, seat: 'team', role: 'ptc' } });
+    assert.equal(saved.status, 200);
+    const after = await call(handler, { method: 'identity.current', params: { sessionId } });
+    assert.equal(after.json.data.override, true, '保存后 override 立即翻 true');
+    assert.equal(after.json.data.setting, 'manual');
+    assert.equal(after.json.data.overrideRole, 'ptc');
+    assert.equal(after.json.data.identityKey, 'ptc', '标签数据源＝用户设的定位');
+    assert.equal(after.json.data.taskKind, 'logic', '保存即按同源 taskKindOf 重算（ptc→logic）');
+    // ③ 同源断言：钩子（带着同一覆盖）路由判定与端点刷新值一致
+    setPoolReader({
+      sessionAllowSet: () => null,
+      modelPool: () => ({ apiSwitches: [], pools: { logic: [{ provider: 'p-logic', model: 'm1' }], normal: [{ provider: 'p-normal', model: 'm1' }], multimodal: [{ provider: 'p-mm', model: 'm1' }] } }),
+      presetTaskMap: () => builtinMap,
+      nowMinute: () => 600,
+      seatRole: (sid) => (sid === sessionId ? { team: 'ptc' } : null),
+    });
+    const planAfter = queuePlanOf({
+      identity: { kind: 'teammate', name: 'expert-team-frontend', sessionId },
+      payload,
+      requestApi: { provider: 'p-logic', model: 'm1' },
+      rt: { ctx: { get: () => undefined } },
+    });
+    assert.equal(planAfter.taskKind, 'logic', '钩子按覆盖路由 logic');
+    assert.equal(planAfter.taskKind, after.json.data.taskKind, '端点刷新值与路由同值（UI 不另造判定）');
+    // ④ 清除覆盖 → 端点回自动（identityKey/来源还原），setting=auto
+    const cleared = await call(handler, { method: 'seatRole.set', params: { sessionId, seat: 'team', role: '' } });
+    assert.equal(cleared.status, 200);
+    const restored = await call(handler, { method: 'identity.current', params: { sessionId } });
+    assert.equal(restored.json.data.override, false);
+    assert.equal(restored.json.data.setting, 'auto');
+    assert.equal(restored.json.data.identityKey, 'expert-team-backend', '回自动标识');
+    assert.equal(restored.json.data.taskKind, 'normal');
+  } finally {
+    setPoolReader(null);
+    clearIdentityObservations();
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('seatRole.set：无观测会话保存成功但不造数（identity.current 仍 unknown，不猜）', async () => {
+  clearIdentityObservations();
+  const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json') });
+  const saved = await call(handler, { method: 'seatRole.set', params: { sessionId: 'session-never-requested', seat: 'main', role: 'ptc' } });
+  assert.equal(saved.status, 200, '保存本身成功（存储面与观测面分离）');
+  const obs = await call(handler, { method: 'identity.current', params: { sessionId: 'session-never-requested' } });
+  assert.equal(obs.json.data.unknown, true, '无观测不造数（该会话还没有被钩子处理过的请求）');
+  const got = await call(handler, { method: 'seatRole.get', params: { sessionId: 'session-never-requested' } });
+  assert.deepEqual(got.json.data.seatRoles, { main: 'ptc' }, '覆盖照常存储，等下一次请求即生效');
 });
 
 test('providers.list：无凭据 provider 被过滤（根因修复——有路由不等于有凭据）', async () => {

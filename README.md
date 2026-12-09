@@ -84,7 +84,7 @@ dsh web
 
 - 不改 DSH 自带的模型选择器，两者各自独立。
 - 不做跨对话的负载均衡：每个对话各自按列表顺序尝试，不会在多个对话之间轮流分配 API。
-- 不改请求内容：只决定这次请求发往哪个 API，消息一个字不动。
+- 不改你写的内容：它只决定这次请求发往哪个 API。它会在首条消息末尾附加一小段身份标记（形如 `[api-master:identity <角色>]`），用于让被派发的子代理沿用同一套分池规则；这段标记对回答内容没有影响。
 - 不代管登录和密钥：只使用你已经在 DSH 里配置好的服务商。
 - 不自己联网：不发任何额外请求，不把数据发往别处。
 
@@ -122,7 +122,7 @@ dsh web
 
 | 文档 | 内容 |
 | --- | --- |
-| [设计原则](./docs/PRINCIPLES_UNENDING_RUN.md) | 重启视为暂停、对话应当续跑等基本约定 |
+| [设计原则](https://github.com/hrsong/dsh-api-master/blob/main/docs/PRINCIPLES_UNENDING_RUN.md) | 重启视为暂停、对话应当续跑等基本约定 |
 | [路由解析](./docs/ROUTE_RESOLUTION.md) | 主对话每次独立选择候选；子代理沿用上次成功的 API |
 | [设计与 HTTP API 全表](https://github.com/hrsong/dsh-api-master/blob/main/docs/DESIGN.md) | 模块职责、方法清单、配置键全表 |
 | [部署流程](https://github.com/hrsong/dsh-api-master/blob/main/docs/DEPLOYMENT.md) | 验收步骤与回滚 |

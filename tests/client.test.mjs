@@ -176,7 +176,7 @@ test('factory 产出 apply 与可复用的导出面；inject=["slots"]（super-m
   assert.equal(typeof api.addPresetMapping, 'function', 'Preset 映射纯函数导出');
   assert.equal(typeof api.buildPresetTaskMapPayload, 'function');
   assert.equal(api.API_PATH, '/api/api-master/api');
-  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'pool.list', 'modelPool.get', 'modelPool.set', 'modelPool.silentNotices.set', 'allowedModels.get', 'allowedModels.set', 'presetTaskMap.get', 'presetTaskMap.set', 'identity.current', 'presets.list', 'killswitch.get', 'killswitch.set', 'config.version']);
+  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'pool.list', 'modelPool.get', 'modelPool.set', 'modelPool.silentNotices.set', 'allowedModels.get', 'allowedModels.set', 'presetTaskMap.get', 'presetTaskMap.set', 'identity.current', 'presets.list', 'seatRole.get', 'seatRole.set', 'killswitch.get', 'killswitch.set', 'config.version']);
 });
 
 /* ---------- ② 三槽注册＋激活标记 ---------- */
@@ -472,14 +472,16 @@ function renderDialogOnce(harness, sessionId = 'session-abcd1234', { open = true
 /** 把面板 state 直接摆到「已解锁＋两行数据」形态（cells 索引见组件 hook 序）。
  *  2026-12-02 粒度改 API：rows 行键 name=`provider::model`；尾部追加 groups(12)＝旧 provider 级行。
  *  QA B10/SG-a11y（2026-12-02）：尾部追加焦点设施 useRef dialogRef(15)/returnFocus(16)＋焦点管理 useEffect(17，
- *  依赖 [open])——新增 hook 一律追加在尾部以保既有索引。 */
+ *  依赖 [open])——新增 hook 一律追加在尾部以保既有索引。
+ *  2026-12-09 席位定位：尾部追加 presetCandidates(21)/seatRoles(22)/seatRolesDraft(23)。 */
 function dialogCells(harness) {
   return {
     life: 0, open: 2, loading: 3, error: 4, useSystem: 5, configureTeam: 6, configureTask: 7, rows: 8, busy: 9, toast: 10,
     globalNormal: 11, groups: 12,
     dialogRef: 15, returnFocus: 16, // 焦点管理（照 ModelPoolDialog 同形态）：useRef ×2，焦点 effect 为 effects[3]
     runtimeProviders: 19, // 2026-12-03：刷新模型清单时重拉的 providers（保存滤 stale 键依据）；hook 序追加在组件末尾
-    catalogVersionRef: 20 // 2026-12-03 模型库跟随：上次见过的 config.version（useRef，尾部追加保索引）
+    catalogVersionRef: 20, // 2026-12-03 模型库跟随：上次见过的 config.version（useRef，尾部追加保索引）
+    presetCandidates: 21, seatRoles: 22, seatRolesDraft: 23 // 2026-12-09 席位定位（hook 序尾部追加）
   };
 }
 
@@ -615,7 +617,7 @@ test('打开面板：surface.setOpen(true) → portal 浮层出现；拉取 effe
   } finally {
     globalThis.fetch = originalFetch;
   }
-  assert.deepEqual(fetchBox.calls.map((c) => c.method), ['pool.get', 'providers.list', 'modelPool.get'], '面板打开拉三法（含全局普通池供继承链镜像）');
+  assert.deepEqual(fetchBox.calls.map((c) => c.method), ['pool.get', 'providers.list', 'modelPool.get', 'seatRole.get', 'presets.list'], '面板打开拉五法（2026-12-09 增席位定位覆盖读取与定位候选）');
   assert.equal(fetchBox.calls[0].init.body, '{"method":"pool.get","params":{"sessionId":"session-abcd1234"}}');
   const loaded = renderDialogOnce(harness, 'session-abcd1234');
   const p1Main = findNode(loaded, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'P One · m1 主对话');
@@ -705,6 +707,181 @@ test('重置为默认：调 pool.clear，成功后编辑态回默认且徽标熄
   const body = findNode(after, (n) => n.p?.['data-dsh-api-master'] === 'body');
   assert.equal(body.p.style, undefined, '重置后回继承态：不再灰显整表，三列勾选为继承结果（设计决定（2026-12-02））');
   assert.equal(surface.badge, false, '徽标熄灭');
+});
+
+/* ---------- ⑥b 席位定位选择器（2026-12-09「按席位手动修改定位」） ---------- */
+
+test('initSeatRoleDraft：seatRole.get 的 seatRoles → 三席草稿；只认三席；trim；非字符串视为空（自动）', () => {
+  assert.deepEqual(api.initSeatRoleDraft({ main: ' ptc ', team: 'expert-team-architect', task: 'x' }), { main: 'ptc', team: 'expert-team-architect', task: 'x' });
+  assert.deepEqual(api.initSeatRoleDraft({ main: '  ', wrong: 'y', team: 7 }), { main: '', team: '', task: '' }, '空白/非字符串/未知席位不进草稿');
+  assert.deepEqual(api.initSeatRoleDraft(null), { main: '', team: '', task: '' });
+  assert.deepEqual(api.initSeatRoleDraft(undefined), { main: '', team: '', task: '' });
+  assert.deepEqual(api.initSeatRoleDraft('nope'), { main: '', team: '', task: '' });
+});
+
+test('席位定位卡片渲染：三席位行各带输入框（占位「自动」）与「自动」标签；卡片含规范术语说明', () => {
+  const harness = createHookHarness();
+  const tree = renderDialogOnce(harness, 'session-abcd1234');
+  const card = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'seat-roles');
+  assert.ok(card, '找不到席位定位卡片');
+  const all = texts(card).join(' ');
+  for (const label of ['主对话', '团队席', '任务席']) assert.match(all, new RegExp(label), `卡片应含席位 ${label}`);
+  for (const seatLabel of ['主对话', '团队席', '任务席']) {
+    const input = findNode(card, (n) => n.p?.['data-dsh-api-master'] === 'seat-role-input' && n.p?.['aria-label'] === `${seatLabel} 定位`);
+    assert.ok(input, `找不到 ${seatLabel} 定位输入框`);
+    assert.equal(input.p.placeholder, '自动', '占位＝自动（清空即恢复自动）');
+    assert.equal(input.p.disabled, false, '定位不随继承灰显（三席位都可手动指定）');
+  }
+  const tags = [findNode(card, (n) => n.p?.['data-dsh-api-master'] === 'seat-role-tag' && n.p?.['data-seat'] === 'main'),
+    findNode(card, (n) => n.p?.['data-dsh-api-master'] === 'seat-role-tag' && n.p?.['data-seat'] === 'team'),
+    findNode(card, (n) => n.p?.['data-dsh-api-master'] === 'seat-role-tag' && n.p?.['data-seat'] === 'task')];
+  assert.equal(tags.filter(Boolean).length, 3, '三个席位各一枚「谁定的」标签');
+  for (const t of tags) assert.equal(texts(t).join(''), '自动', '未填写 → 标签「自动」');
+  assert.match(all, /手动指定|留空＝自动/, '说明文案区分手动/自动');
+  assert.match(all, /不会传给子代理/, '说明覆盖范围＝当前席位');
+});
+
+test('席位定位：打开面板拉 seatRole.get 初始化草稿——已覆盖席位显示值并标「手动」，未覆盖标「自动」；手动/自动标签随输入即时翻转', async () => {
+  const harness = createHookHarness();
+  renderDialogOnce(harness, 'session-abcd1234', { open: false });
+  const surface = api.surfaceFor('session-abcd1234');
+  const effects = activeEffects(harness);
+  const fetchBox = makeFetch({
+    'pool.get': { useSystem: true, configureTeam: false, configureTask: false, apis: [], updatedAt: 1 },
+    'seatRole.get': { sessionId: 'session-abcd1234', seatRoles: { team: 'expert-team-architect' } },
+    'presets.list': { source: 'host', presets: ['standard', 'ptc', 'minimal'] }
+  });
+  const originalFetch = globalThis.fetch;
+  try {
+    effects[1]();
+    surface.setOpen(true);
+    await flush();
+    const effectsAfterOpen = activeEffects(harness);
+    globalThis.fetch = fetchBox.fetchImpl;
+    effectsAfterOpen[2](); // 打开拉取 effect
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const tree = renderDialogOnce(harness, 'session-abcd1234');
+  const card = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'seat-roles');
+  const inputOf = (labelPart) => findNode(card, (n) => n.p?.['data-dsh-api-master'] === 'seat-role-input' && n.p?.['aria-label']?.includes(labelPart));
+  const tagOf = (seat) => findNode(card, (n) => n.p?.['data-dsh-api-master'] === 'seat-role-tag' && n.p?.['data-seat'] === seat);
+  assert.equal(inputOf('团队席').p.value, 'expert-team-architect', '已覆盖席位回显存储值');
+  assert.equal(texts(tagOf('team')).join(''), '手动', '已覆盖 → 标「手动」');
+  assert.equal(texts(tagOf('main')).join(''), '自动', '未覆盖 → 标「自动」');
+  assert.ok(findNode(tree, (n) => n.t === 'datalist' && n.p?.id === 'dsh-api-master-seatrole-preset-candidates'), '候选可用时挂 datalist');
+  const optionNodes = findNode(tree, (n) => n.t === 'datalist');
+  assert.deepEqual(optionNodes.c.map((o) => o.p.value), ['standard', 'ptc', 'minimal'], '候选＝presets.list（复用宿主注册定位）');
+  // 输入即时翻转标签：主对话输入定位 → 该席位标「手动」；清空 → 回「自动」（翻转后重渲染读新树）
+  const mainInput = inputOf('主对话');
+  mainInput.p.onChange({ target: { value: ' expert-team-reviewer ' } });
+  assert.equal(harness.cells[dialogCells(harness).seatRolesDraft].value.main, ' expert-team-reviewer ', '草稿保存原文（trim 在保存端做）');
+  let rerendered = renderDialogOnce(harness, 'session-abcd1234');
+  assert.equal(texts(tagOfIn(rerendered, 'main')).join(''), '手动', '输入非空 → 手动');
+  inputOfIn(rerendered, '主对话').p.onChange({ target: { value: '   ' } });
+  rerendered = renderDialogOnce(harness, 'session-abcd1234');
+  assert.equal(texts(tagOfIn(rerendered, 'main')).join(''), '自动', '清空（纯空白）→ 回自动');
+});
+
+/** 席位定位定位器（重渲染后的新树用）：inputOfIn(树, 席位标签片段)／tagOfIn(树, seat)。 */
+function inputOfIn(tree, labelPart) {
+  const card = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'seat-roles');
+  return findNode(card, (n) => n.p?.['data-dsh-api-master'] === 'seat-role-input' && n.p?.['aria-label']?.includes(labelPart));
+}
+function tagOfIn(tree, seat) {
+  const card = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'seat-roles');
+  return findNode(card, (n) => n.p?.['data-dsh-api-master'] === 'seat-role-tag' && n.p?.['data-seat'] === seat);
+}
+
+test('席位定位保存：差量提交——只发草稿≠存储的席位；清空发 role:""；无变化不发；保存后拉 identity.current 刷新入口标签', async () => {
+  const harness = createHookHarness();
+  const index = dialogCells(harness);
+  harness.cells[index.useSystem] = { value: true };
+  harness.cells[index.rows] = { value: [] };
+  // 存储态：team 已覆盖 old-role；草稿：team 清空（清除）、task 新设 ptc、main 不变（不发）
+  harness.cells[index.seatRoles] = { value: { main: '', team: 'old-role', task: '' } };
+  harness.cells[index.seatRolesDraft] = { value: { main: '', team: '', task: 'ptc' } };
+  const tree = renderDialogOnce(harness);
+  const saveButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存');
+  assert.ok(saveButton, '找不到保存按钮');
+  const surface = api.surfaceFor('session-abcd1234');
+  const fetchBox = makeFetch({
+    'pool.set': { saved: true, sessionId: 'session-abcd1234', updatedAt: 123 },
+    'seatRole.set': { saved: true, sessionId: 'session-abcd1234', seatRoles: {} },
+    'identity.current': { unknown: false, identityKey: 'ptc', taskKind: 'logic', override: true, setting: 'manual', overrideRole: 'ptc', agentPreset: 'ptc' }
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetchBox.fetchImpl;
+  try {
+    saveButton.p.onClick();
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const methods = fetchBox.calls.map((c) => c.method);
+  assert.deepEqual(methods, ['pool.set', 'seatRole.set', 'seatRole.set', 'identity.current'], '保存链：pool.set → 差量 seatRole.set ×2 → identity.current 刷新标签');
+  assert.equal(fetchBox.calls[0].method, 'pool.set');
+  const clearCall = fetchBox.calls.find((c) => c.method === 'seatRole.set' && c.params.seat === 'team');
+  assert.deepEqual(clearCall.params, { sessionId: 'session-abcd1234', seat: 'team', role: '' }, '清空＝role 空串（清除覆盖回自动）');
+  const setCall = fetchBox.calls.find((c) => c.method === 'seatRole.set' && c.params.seat === 'task');
+  assert.deepEqual(setCall.params, { sessionId: 'session-abcd1234', seat: 'task', role: 'ptc' });
+  assert.equal(methods.filter((m) => m === 'seatRole.set').length, 2, 'main 无变化不发（差量）');
+  assert.equal(surface.identityType, 'ptc · 逻辑型 · 手动', '入口标签立即反映新定位（含「手动」）');
+  assert.equal(harness.cells[index.seatRoles].value.task, 'ptc', '存储态同步（下次保存差量正确）');
+  assert.equal(harness.cells[index.seatRoles].value.team, '', '清除后的存储态同步');
+  await new Promise((resolve) => setTimeout(resolve, 6100)); // 等 toast 定时器走完，避免悬挂 timer
+});
+
+test('席位定位保存失败：seatRole.set 报错 → 面板内显示错误、不发 identity.current、存储态不更新', async () => {
+  const harness = createHookHarness();
+  const index = dialogCells(harness);
+  harness.cells[index.useSystem] = { value: true };
+  harness.cells[index.rows] = { value: [] };
+  harness.cells[index.seatRoles] = { value: { main: '', team: '', task: '' } };
+  harness.cells[index.seatRolesDraft] = { value: { main: 'bad-role-exceeds-sixty-four-characters-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', team: '', task: '' } };
+  const tree = renderDialogOnce(harness);
+  const saveButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存');
+  const surface = api.surfaceFor('session-abcd1234');
+  surface.setIdentityType('未判定'); // surface 跨用例共享：先归零，失败后必须仍是未判定（不得被刷新）
+  const fetchBox = makeFetch({
+    'pool.set': { saved: true, sessionId: 'session-abcd1234', updatedAt: 123 },
+    'seatRole.set': { saved: true, sessionId: 'session-abcd1234', seatRoles: {} }
+  });
+  // 让 seatRole.set 返回失败：自定义 fetchImpl
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    fetchBox.calls.push({ url, init, method: body.method, params: body.params });
+    if (body.method === 'seatRole.set') return { json: async () => ({ ok: false, error: 'invalid seat role: role must be a non-empty string (max 64 chars)' }) };
+    const data = fetchBoxBoxData(body.method);
+    return { json: async () => ({ ok: data === undefined ? false : true, data }) };
+  };
+  const fetchBoxBoxData = (method) => ({ 'pool.set': { saved: true, sessionId: 'session-abcd1234', updatedAt: 123 } }[method]);
+  try {
+    saveButton.p.onClick();
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.deepEqual(fetchBox.calls.map((c) => c.method), ['pool.set', 'seatRole.set'], '失败即停（不再试下一席位、不发 identity.current）');
+  const after = renderDialogOnce(harness);
+  const errorNode = findNode(after, (n) => n.p?.role === 'alert');
+  assert.ok(errorNode, '失败显示面板内错误');
+  assert.match(texts(errorNode).join(''), /max 64 chars/);
+  assert.equal(surface.identityType, '未判定', '失败不刷新标签');
+  assert.equal(harness.cells[index.seatRoles].value.main, '', '存储态不更新');
+  await new Promise((resolve) => setTimeout(resolve, 6100)); // 等 toast 定时器走完，避免悬挂 timer
+});
+
+test('identityTypeLabel（2026-12-09 手动定位）：override=true → 「定位 · 归类 · 手动」；override 缺席/false → 不带后缀；unknown 一律未判定', () => {
+  const label = api.identityTypeLabel;
+  assert.equal(label({ unknown: false, identityKey: 'expert-team-architect', taskKind: 'logic', override: true, setting: 'manual' }), 'expert-team-architect · 逻辑型 · 手动');
+  assert.equal(label({ unknown: false, identityKey: 'ptc', taskKind: 'logic', override: true }), 'ptc · 逻辑型 · 手动', 'override=true 即手动（setting 只作服务端冗余）');
+  assert.equal(label({ unknown: false, identityKey: 'ptc', taskKind: 'logic', override: false, setting: 'auto' }), 'ptc · 逻辑型');
+  assert.equal(label({ unknown: false, identityKey: 'expert-team-backend', taskKind: 'normal' }), 'expert-team-backend · 普通', '无 override 字段 → 旧形态不带后缀');
+  assert.equal(label({ unknown: true, identityKey: 'ptc', taskKind: 'logic', override: true }), '未判定', 'unknown 不猜');
+  // 回归捕捉点：删掉「· 手动」后缀逻辑 → 第一条红；把 override 判定改成恒 true → 第二三条红。
 });
 
 /* ---------- ⑨ 模型池设置：纯函数（data 面） ---------- */

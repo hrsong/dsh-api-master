@@ -471,6 +471,10 @@ test('⑥ createHookAdapter 把三个 store 包成 poolReader 注入核心；横
   assert.equal(reader.modelPool().pools.normal[0].provider, 'x', 'reader.modelPool 读 modelPoolStore');
   // 2026-12-01 设计决定「身份标识与全局 API 策略绑定」：store 文件不存在时的初始值由 {} 改为预填 DEFAULT_PRESET_TASK_MAP（旧断言「未配置 → {}」作废）
   assert.deepEqual(reader.presetTaskMap(), { ...DEFAULT_PRESET_TASK_MAP, ...BUILTIN_PRESET_TASK_MAP }, 'presetTaskMap 文件不存在 → reader 读到 BUILTIN∪预填默认映射（2026-12-03 缺省补齐）');
+  // 席位定位覆盖（2026-12-09）：reader.seatRole 直读 poolStore 的 seatRoles；无覆盖 → null
+  await poolStore.setSeatRole('s6', 'task', 'ptc');
+  assert.deepEqual(reader.seatRole('s6'), { task: 'ptc' }, 'reader.seatRole 读 poolStore.getSeatRoles');
+  assert.equal(reader.seatRole('nope'), null, '无覆盖会话 → null（自动判定）');
   // 横幅：有槽无 WARN
   const { ctx } = makeCtx({ sessions: { list: () => [] } });
   const warns = [];

@@ -122,7 +122,7 @@ When you run several DSH instances with different `DSH_HOME` values, each instan
 
 | Document | Contents |
 | --- | --- |
-| [Design principles](./docs/PRINCIPLES_UNENDING_RUN.md) | Basic agreements such as: a restart is a pause, and conversations should resume |
+| [Design principles](https://github.com/hrsong/dsh-api-master/blob/main/docs/PRINCIPLES_UNENDING_RUN.md) | Basic agreements such as: a restart is a pause, and conversations should resume |
 | [Route resolution](./docs/ROUTE_RESOLUTION.md) | The main conversation chooses candidates fresh each time; subagents keep the API that last worked |
 | [Design and full HTTP API table](https://github.com/hrsong/dsh-api-master/blob/main/docs/DESIGN.md) | Module responsibilities, method list, full config-key table |
 | [Deployment procedure](https://github.com/hrsong/dsh-api-master/blob/main/docs/DEPLOYMENT.md) | Acceptance steps and rollback |
