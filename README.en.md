@@ -44,7 +44,7 @@ Click 「模型池设置」 (Model pool settings) at the bottom of the sidebar. 
 | --- | --- |
 | 逻辑型 / 普通 / 多模态 (Logic / Normal / Multimodal) | The candidate list for each task type. Only models currently available in DSH settings are listed (a provider you are not logged into, or with no key, does not appear). Tick to add, drag to reorder. Reasoning goes to Logic, everyday work to Normal, requests with images go to Multimodal automatically |
 | agent 类型映射 (Agent type mapping) | Assign an agent kind (a subagent with a preset role in DSH) to a task type. Unassigned agents are treated as Normal |
-| API 总开关 (API master switches) | Grouped by provider, one row per API. Untick to switch one off entirely; add a 「禁用时段」 (disabled time window) so it is available only at certain hours. Each window has its own disable switch (off means skipped but kept), and a disabled window is drawn as green with diagonal stripes; when you add a new window for the same model its start/end are pre-filled by position from the last values you used | |
+| API 总开关 (API master switches) | Grouped by provider, one row per API. Untick to switch one off entirely; add a 「禁用时段」 (disabled time window) so it is available only at certain hours. Each window has its own disable switch (off means skipped but kept), and a disabled window is drawn as green with diagonal stripes; when you add a new window for the same model its start/end are pre-filled by position from the last values you used |
 | 生效预览 (Effective preview) | Read-only. Pick a conversation and a seat (see below) to see which APIs take part and in what order |
 
 Click save when done. To restrict the APIs of one conversation, use the 「本对话 API 权限」 (API permissions for this conversation) entry to the right of the message input box and tick per seat. A seat is one of the three roles in a DSH conversation: the main conversation (you talking to the assistant), the team seat (subagents dispatched by the main conversation), and the task seat (subagents dispatched by other subagents). The entry button also shows which category this conversation currently falls under (逻辑型 / 普通 / 多模态, i.e. logic / normal / multimodal; it shows 「未判定」 (not determined yet) until this conversation has sent its first request), and that label comes from the same classification the actual routing uses.
@@ -84,7 +84,7 @@ The plugin also exposes one HTTP endpoint, `POST /api/api-master/api`, with a bo
 
 - It does not change DSH's own model picker; the two are independent.
 - No cross-conversation load balancing: each conversation tries its list in order on its own; APIs are not rotated across conversations.
-- It does not alter what you write: it only decides which API a request goes to. It appends a short identity mark (like `[api-master:identity <role>]`) to the end of the first message so that dispatched subagents keep following the same pool rules; this mark does not affect the answer.
+- It does not alter what you write. The only changes it makes to a request are four: ① it decides which API the request goes to; ② it appends a short identity mark (like `[api-master:identity <role>]`) to the end of the first message so that dispatched subagents keep following the same pool rules; ③ it caps `maxTokens` by the limit you set for that API in the panel, and drops `reasoningEffort` when that API does not support the current level (so the upstream does not reject the call); ④ after a DSH restart it adds a resume note to the system prompt of an interrupted conversation. None of these touches your message text or affects the answer.
 - It does not manage logins or keys: it only uses providers you have already configured in DSH.
 - It makes no network calls of its own: no extra requests, no data sent anywhere.
 
@@ -102,6 +102,11 @@ Everything is stored in local files, by default under `$DSH_HOME/data/plugins/ap
 | `api-master-model-pools.json` | The three task candidate lists, the API master switches, disabled time windows |
 | `api-master-preset-task-map.json` | The agent type mapping |
 | `api-master-pools-active-llm/` | Ledger of in-flight requests, used to resume after a restart |
+| `.dsh_rule_hook_state.json` | Which API the main conversation used (decides what to reuse next time) |
+| `.dsh_api_master_registry.json` | Registry of APIs that have been used (per-API availability record) |
+| `.dsh_api_master_limits.json` | Self-learned per-API limits |
+| `api-master.jsonl` | Abandon ledger (which API was tried and why it was given up) |
+| `model-switch-signal.jsonl` | Model-switch signal ledger (when a panel change took effect) |
 
 The disable marker file is `$DSH_HOME/data/plugins/api-master/api-master.disabled` by default, in the same directory as the files above.
 

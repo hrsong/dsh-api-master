@@ -84,7 +84,7 @@ dsh web
 
 - 不改 DSH 自带的模型选择器，两者各自独立。
 - 不做跨对话的负载均衡：每个对话各自按列表顺序尝试，不会在多个对话之间轮流分配 API。
-- 不改你写的内容：它只决定这次请求发往哪个 API。它会在首条消息末尾附加一小段身份标记（形如 `[api-master:identity <角色>]`），用于让被派发的子代理沿用同一套分池规则；这段标记对回答内容没有影响。
+- 不改你写的内容。它对请求做的全部改动只有四样：①决定发往哪个 API；②在首条消息末尾附加一小段身份标记（形如 `[api-master:identity <角色>]`），让被派发的子代理沿用同一套分池规则；③按你在面板里给该 API 设的上限裁小 `maxTokens`，该 API 不支持当前 `reasoningEffort` 档位时去掉这个字段（避免被上游拒绝）；④DSH 重启后给中断的对话在系统提示里附一段续跑说明。这四样都不改动你写的消息文本，也不影响回答内容。
 - 不代管登录和密钥：只使用你已经在 DSH 里配置好的服务商。
 - 不自己联网：不发任何额外请求，不把数据发往别处。
 
@@ -98,10 +98,15 @@ dsh web
 
 | 文件或目录 | 内容 |
 | --- | --- |
-| `api-master-pools.json` | 每个对话勾选的 API |
-| `api-master-model-pools.json` | 三类任务的候选列表、API 总开关、禁用时段 |
+| `api-master-pools.json` | 每个对话勾选的 API、每个席位的定位设定 |
+| `api-master-model-pools.json` | 三类任务的候选列表、API 总开关、禁用时段（含停用态）与各模型的时段记忆 |
 | `api-master-preset-task-map.json` | agent 类型映射 |
 | `api-master-pools-active-llm/` | 进行中请求的登记，用于重启后续跑 |
+| `.dsh_rule_hook_state.json` | 主对话用过的 API 观察（决定下次沿用哪个） |
+| `.dsh_api_master_registry.json` | 用过的 API 登记（每个 API 的可用性记录） |
+| `.dsh_api_master_limits.json` | 自学习的单 API 上限 |
+| `api-master.jsonl` | 请求放弃台账（API 试到第几个、为什么放弃） |
+| `model-switch-signal.jsonl` | 模型切换信号台账（面板改动何时生效） |
 
 停用标志文件缺省也在这个目录里：`$DSH_HOME/data/plugins/api-master/api-master.disabled`。
 

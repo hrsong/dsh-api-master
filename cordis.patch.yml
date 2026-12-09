@@ -1,8 +1,5 @@
-# dsh-api-master 插件层（npm 包被 dsh 安装时加载的 profile 层）
-#
-# 2026-12-08：补 dsh.bundle.patch。此前 npm 包只有 dsh.client 无 dsh.bundle，
-# `dsh plugin add` 会报 "declares no dsh.bundle — installed as a plain dependency, not a profile layer"，
-# 即装上了但宿主不当作插件加载。本文件让插件成为可加载的 profile 层。
+# dsh-api-master 插件层（npm 包被 dsh 安装时加载的 profile 层）。
+# 本文件让插件成为可加载的 profile 层；没有它，dsh plugin add 会把包装成普通依赖而不当作插件加载。
 #
 # config 全部键均为可选，插件内部按 DSH_HOME 解析缺省路径；需要自定义时在本层或用户层覆盖，例如：
 #   config:
