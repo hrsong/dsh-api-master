@@ -130,7 +130,8 @@ test('queuePlanOf：团队席覆盖压过 payload 标记与角色名（用户手
   assert.equal(obs2.autoIdentityKey, 'expert-team-backend', '自动标识被记录（清除覆盖时的还原依据）');
 });
 
-test('queuePlanOf：带图仍 multimodal——覆盖存在也不改（视觉能力保留）', () => {
+test('queuePlanOf：手选席位定位是判定依据——带图也不越过（用户裁决 2026-12-09）', () => {
+  // 手选 backend（映射 normal）＋带图 → 仍 normal：手选就是判定依据，带图只在自动判定时生效
   const reader = makeReader({ seatRoles: { 'sess-img': { task: 'expert-team-backend' } } });
   setPoolReader(reader);
   const plan = queuePlanOf({
@@ -139,8 +140,37 @@ test('queuePlanOf：带图仍 multimodal——覆盖存在也不改（视觉能�
     requestApi: { provider: 'p-mm', model: 'm1' },
     rt: { ctx: { get: () => undefined } },
   });
-  assert.equal(plan.taskKind, 'multimodal', '带图 → multimodal，席位覆盖不夺走视觉请求');
-  assert.equal(getIdentityObservation('sess-img').taskKindSource, 'image');
+  assert.equal(plan.taskKind, 'normal', '手选命中映射表 → 按手选，带图不越过');
+  const obs = getIdentityObservation('sess-img');
+  assert.equal(obs.identityKey, 'expert-team-backend', '身份键＝手选角色（观测与路由同源）');
+  assert.equal(obs.setting, 'manual');
+  assert.equal(obs.taskKind, 'normal', '观测与路由同源');
+});
+
+test('queuePlanOf：手选了映射表里没有的角色 → 带图仍 multimodal（手选查不到时回落自动）', () => {
+  const reader = makeReader({ seatRoles: { 'sess-img2': { task: 'no-such-role' } } });
+  setPoolReader(reader);
+  const plan = queuePlanOf({
+    identity: { kind: 'subagent', name: '', sessionId: 'sess-img2' },
+    payload: imagePayload(),
+    requestApi: { provider: 'p-mm', model: 'm1' },
+    rt: { ctx: { get: () => undefined } },
+  });
+  assert.equal(plan.taskKind, 'multimodal', '手选角色不在映射表 → 回落带图判定');
+  assert.equal(getIdentityObservation('sess-img2').identityKey, 'no-such-role', '身份键仍是手选值（标签能看到设了什么）');
+});
+
+test('queuePlanOf：无手选时带图 → multimodal（自动判定不变）', () => {
+  const reader = makeReader({});
+  setPoolReader(reader);
+  const plan = queuePlanOf({
+    identity: { kind: 'subagent', name: '', sessionId: 'sess-img3' },
+    payload: imagePayload(),
+    requestApi: { provider: 'p-mm', model: 'm1' },
+    rt: { ctx: { get: () => undefined } },
+  });
+  assert.equal(plan.taskKind, 'multimodal');
+  assert.equal(getIdentityObservation('sess-img3').taskKindSource, 'image');
 });
 
 test('queuePlanOf：子代理不受父会话覆盖影响（覆盖只作用当前席位）；子代理用自己的任务席覆盖', () => {
