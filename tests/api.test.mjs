@@ -1045,6 +1045,61 @@ test('modelPool.get：未配置返回空默认（结构恒定）；set 后回读
   assert.equal(Object.prototype.hasOwnProperty.call(disk.modelPool.apiSwitches[0], 'window'), false, '落盘只有 disabledWindows，无旧字段 window');
 });
 
+/* ---------- ④b 全局普通池缺省语义（2026-12-10 修 D1：三处答案必须一致） ----------
+ * 缺陷现场：状态文件 exists=false 时，API 池面板 checked:0、模型池页 10/10、生效预览 10/10。
+ * 判定：路由 planCandidates 在池空时回落允许清单 → 空池语义是「不限」不是「全禁」，
+ * 错在 modelPool.get 把「从未配置」表述成空池。修法：普通池为空时用宿主允许清单补齐 + defaults 标记。
+ * 回归捕捉点：删掉 withDefaultNormalPool 调用 → 第一条用例红。 */
+test('modelPool.get（D1）：普通池为空时按宿主允许清单补齐（空池＝不限，与路由同语义）；标 defaults 但不落盘；显式普通池不被改写', async () => {
+  const dir = tmpDir();
+  const modelPoolStatePath = path.join(dir, 'model-pool.json');
+  const settings = {
+    describe: () => [{
+      ns: SUBAGENT_MODEL_SELECTION_NS,
+      value: { enabled: true, allowedModels: [{ provider: 'p1', model: 'm1' }, { provider: 'p1', model: 'm2' }] },
+      revision: 4,
+    }],
+    writable: false,
+  };
+  const { handler } = makeHandler({ modelPoolStatePath, getService: (n) => (n === 'settings' ? settings : undefined) });
+
+  // ① 从未保存：普通池补齐 = 宿主允许清单；逻辑/多模态保持空；带 defaults 视图标记
+  const before = await call(handler, { method: 'modelPool.get', params: {} });
+  assert.equal(before.status, 200);
+  assert.deepEqual(before.json.data.pools.normal, [{ provider: 'p1', model: 'm1' }, { provider: 'p1', model: 'm2' }], '普通池缺省＝允许清单（与模型池页/生效预览/路由兜底同源）');
+  assert.deepEqual(before.json.data.pools.logic, [], '其它两类池不动（本缺陷只涉及普通池，逻辑/多模态三处本来就一致）');
+  assert.deepEqual(before.json.data.defaults, { normal: 'allowedModels' }, '视图标记：界面可据此说明「池未配置，按宿主允许清单」');
+  assert.equal(nodeFs.existsSync(modelPoolStatePath), false, '只读端点：补齐不落盘（用户未保存前磁盘与钩子读到的仍是原值）');
+
+  // ② 显式保存过普通池：原样返回，不被允许清单改写、不标 defaults（存储是路由真源，界面必须跟存储）
+  const saved = await call(handler, { method: 'modelPool.set', params: modelPoolPayload({ pools: { logic: [], normal: [{ provider: 'p2', model: 'm9' }], multimodal: [] } }) });
+  assert.equal(saved.status, 200);
+  const after = await call(handler, { method: 'modelPool.get', params: {} });
+  assert.deepEqual(after.json.data.pools.normal, [{ provider: 'p2', model: 'm9' }], '显式普通池原样返回（不拿允许清单覆盖用户配置）');
+  assert.equal(after.json.data.defaults, undefined, '有显式普通池时不标 defaults');
+});
+
+test('modelPool.get（D1 边界）：settings 缺席、只配了 profileYmlPath → 用 yml 的 allowedModels 补齐；两者都没有 → 保持空默认（不读真实主目录）', async () => {
+  const dir = tmpDir();
+  const ymlPath = path.join(dir, 'cordis.patch.yml');
+  nodeFs.writeFileSync(ymlPath, [
+    '- id: subagent-model-selection-settings',
+    '  config:',
+    '    allowedModels:',
+    '      - provider: p3',
+    '        model: m5',
+  ].join('\n'), 'utf8');
+  const fromYml = makeHandler({ modelPoolStatePath: path.join(dir, 'mp1.json'), profileYmlPath: ymlPath });
+  const got = await call(fromYml.handler, { method: 'modelPool.get', params: {} });
+  assert.deepEqual(got.json.data.pools.normal, [{ provider: 'p3', model: 'm5' }], 'profile 兜底来源也纳入缺省补齐');
+  assert.deepEqual(got.json.data.defaults, { normal: 'allowedModels' });
+
+  // 没有 settings、也没有显式 profileYmlPath → 不按进程环境自推真实主目录（测试隔离硬约束），保持空默认
+  const bare = makeHandler({ modelPoolStatePath: path.join(dir, 'mp2.json') });
+  const empty = await call(bare.handler, { method: 'modelPool.get', params: {} });
+  assert.deepEqual(empty.json.data, { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } }, '无可信来源 → 结构恒定的空默认');
+});
+
 test('modelPool.set：非法配置 400 不落盘；缺参 400；旧字段 window 归一补零并转成禁用补集段', async () => {
   const dir = tmpDir();
   const modelPoolStatePath = path.join(dir, 'model-pool.json');
@@ -1416,6 +1471,50 @@ test('providers-changed 兜底：两次 providers.list 返回集相同 → versi
   box.llm.setModels('p1', []); // 删光 model
   await call(handler, { method: 'providers.list', params: {} });
   assert.equal(configVersionNow(), v0 + 2, '删 model 同样 bump');
+  resetConfigSignalForTest();
+});
+
+/** 写一份最小可解析的 profile yml（llm-pi-ai 段＋providers.<id>.models）：缩进口径照 readProviderModelsFromYml
+ *  的要求（顶层 `- id:` / `providers:` 缩进 4 / provider 名缩进 6 / `models:` 缩进 8 / 模型条目缩进 10）。 */
+function writeLlmYml(ymlPath, providers) {
+  const lines = ['- id: llm-pi-ai', '  name: "@deepseek-ai/dsh-llm-pi-ai"', '  config:', '    providers:'];
+  for (const [pid, models] of Object.entries(providers)) {
+    lines.push(`      ${pid}:`, '        apiKeyEnv: SOME_KEY', '        models:');
+    for (const m of models) lines.push(`          - id: ${m}`, `            name: ${m}-display`);
+  }
+  nodeFs.writeFileSync(ymlPath, lines.join('\n') + '\n', 'utf8');
+}
+
+test('catalog-changed（2026-12-10 用户实测缺陷后半段「新增模型后所有池都不同步，必须手点刷新」）：改 profile yml 的 models 后**没人调 providers.list**，config.version 自己前进；yml 不动不噪声；删模型同样前进', async () => {
+  // 缺陷现场：改 yml 的 models 不触发宿主 llm/adapters-updated，providers.list 返回集哈希又要求「先有人调」才可能变，
+  // 于是面板 3s 只读版本号永远读到同一个值（实测 25 秒 / 8 个轮询周期三个池一行没多）。
+  // 回归捕捉点：config.version 若不再现算目录指纹（或指纹只哈希数组把对象哈希成常量），v2 仍是 base → 红。
+  resetConfigSignalForTest();
+  const dir = tmpDir();
+  const yml = path.join(dir, 'cordis.patch.yml');
+  writeLlmYml(yml, { p1: ['m1'] });
+  const box = makeMutableLlm([{ id: 'p1', models: ['m1'] }]);
+  const { handler } = makeHandler({ statePath: path.join(dir, 'pools.json'), getService: box.getService, profileYmlPath: yml });
+  const versionOf = async () => (await call(handler, { method: 'config.version', params: {} })).json.data;
+  const base = configVersionNow();
+  const v0 = await versionOf();
+  assert.equal(v0.version, base, '首次调用只记指纹基线，不 bump');
+  const v1 = await versionOf();
+  assert.equal(v1.version, base, 'yml 未变 → 不 bump（不造噪声）');
+  // 用户加模型：只改 yml，全程没有任何 providers.list 调用
+  writeLlmYml(yml, { p1: ['m1', 'm2'] });
+  const v2 = await versionOf();
+  assert.equal(v2.version, base + 1, 'yml 加模型 → config.version 自己前进（不依赖有人调 providers.list）');
+  assert.equal(v2.lastSource, 'catalog-changed', '来源标签可辨（排障用）');
+  const v3 = await versionOf();
+  assert.equal(v3.version, base + 1, '同一份 yml → 不再前进');
+  // 用户删模型
+  writeLlmYml(yml, { p1: ['m1'] });
+  const v4 = await versionOf();
+  assert.equal(v4.version, base + 2, 'yml 删模型同样前进');
+  // 与内容一致（bump 不是空响）：此刻 providers.list 就是新清单
+  const list = await call(handler, { method: 'providers.list', params: {} });
+  assert.deepEqual(list.json.data[0].models.map((m) => m.id), ['m1'], 'providers.list 与 yml 一致');
   resetConfigSignalForTest();
 });
 

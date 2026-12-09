@@ -11,7 +11,11 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
+import nodeFs from 'node:fs';
 import { disabledWindowCacheKey } from '../lib/model-pool.mjs';
+import { createApiHandler, createKillswitch, createModelPoolStore } from '../lib/index.js';
+import { createPoolStore } from '../lib/pool.mjs';
+import { resetConfigSignalForTest } from '../lib/config-signal.mjs';
 
 /* ---------- 定时器隔离（2026-12-03 新增轮询后） ----------
  * 模型池/会话池面板「打开期间每 30 秒重拉 providers.list」的轮询 effect 用 setInterval；node 测试若不替换会
@@ -2328,6 +2332,75 @@ test('时段缓存（2026-12-09）：面板加载「建过即记」补槽；+ �
   assert.deepEqual(harness2.cells[idx2.disabledWindowCache].value['p1::mB'][0], '09:00-10:00', 'mB 槽未被 A 写入');
 });
 
+/* ---------- D1 / D3 回归（2026-12-10，真实浏览器实测缺陷） ---------- */
+
+test('D1 消费端（2026-12-10）：modelPool.get 的缺省补齐（defaults.normal=allowedModels）喂面板 → 主对话列勾选＝普通池条目，与模型池页/生效预览同一答案', async () => {
+  const harness = createHookHarness();
+  renderDialogOnce(harness, 'session-abcd1234', { open: false });
+  const effects = activeEffects(harness);
+  const surface = api.surfaceFor('session-abcd1234');
+  const fetchBox = makeFetch({
+    'pool.get': null, // 从未保存过会话池 → 编辑态走全默认（useSystem=true、行全不勾）
+    'providers.list': [
+      { id: 'p1', name: 'P One', models: [{ id: 'm1' }] },
+      { id: 'p2', name: 'P Two', models: [{ id: 'm2' }] },
+    ],
+    // 服务端 modelPool.get 的 D1 修复契约：普通池为空 → 用宿主允许清单补齐 + defaults 标记（不落盘）
+    'modelPool.get': { apiSwitches: [], pools: { logic: [], normal: [{ provider: 'p1', model: 'm1' }], multimodal: [] }, defaults: { normal: 'allowedModels' } },
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetchBox.fetchImpl;
+  try {
+    effects[1](); // 订阅
+    surface.setOpen(true);
+    await flush();
+    const effectsAfterOpen = activeEffects(harness);
+    effectsAfterOpen[2]();
+    await flush();
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  const tree = renderDialogOnce(harness, 'session-abcd1234');
+  const checks = findAll(tree, (n) => typeName(n.t) === 'Checkbox' && typeof n.p?.title === 'string' && n.p.title !== '');
+  assert.deepEqual(checks.slice(0, 3).map((c) => c.p.checked), [true, true, true], 'p1::m1 在补齐后的全局普通池 → 主对话勾（此前是 checked:0 的缺陷形态）');
+  assert.deepEqual(checks.slice(3, 6).map((c) => c.p.checked), [false, false, false], 'p2::m2 不在普通池 → 不勾');
+  assert.match(checks[0].p.title, /继承全局普通池/, 'title 仍标继承来源（既有回归锚）');
+  assert.match(checks[0].p.title, /池未配置时＝不限/, 'title 写明空池缺省语义（与提示行同口径）');
+  const dialogNode = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'dialog');
+  assert.match(texts(dialogNode).join(' '), /空池的真实语义是「不限」/, '提示行说明三处同一口径（2026-12-10 修 D1）');
+});
+
+test('D3（2026-12-10）：多段只删第一段后点「+ 禁用时段」——同序号缓存槽与现存段重复时不回填，落默认段；不重复的槽照旧回填', () => {
+  // 纯函数面：整段区间重复 → 落默认；不重复 → 回填缓存槽
+  const two = [seg(480, 540), seg(1080, 1140)]; // 08:00-09:00, 18:00-19:00
+  const afterDelete = [seg(1080, 1140)];        // 删第一段后剩余（位置左移到 0）
+  // 「建过即记」在删除后把 0 号槽改写为剩余段，1 号槽仍是旧第二段的残留 —— 缺陷形态
+  const staleCache = { 'p1::_provider_': { 0: '18:00-19:00', 1: '18:00-19:00' } };
+  const added = api.pickAddedSegment(afterDelete, staleCache, 'p1', undefined);
+  assert.deepEqual([added.start, added.end], [0, 240], '缓存槽与现存段重复 → 落默认最空 4 小时窗（00:00-04:00），不是复制 18:00-19:00');
+  assert.deepEqual(api.pickAddedSegment(afterDelete, { 'p1::_provider_': { 1: '22:00-23:00' } }, 'p1', undefined), { start: 1320, end: 1380, enabled: true }, '不重复的缓存槽照旧回填（「删了再建不用重设」不回退）');
+  assert.deepEqual(api.pickAddedSegment([], { 'p1::_provider_': { 0: '08:00-09:00' } }, 'p1', undefined), { start: 480, end: 540, enabled: true }, '空表按 0 号槽回填');
+  // API 级缓存按模型隔离：mA 的重复残留不影响 mB
+  assert.deepEqual(api.pickAddedSegment(afterDelete, staleCache, 'p1', 'mB'), { start: 0, end: 240 }, 'mB 无该槽 → 默认（不借用 provider 级/mA 的槽）');
+
+  // 行为级：两段 → 删第一段 → 点一次「+」→ 两枚芯片时段不同（真实面板链路）
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  const switches = [{ provider: 'p1', enabled: true, disabledWindows: [seg(480, 540), seg(1080, 1140)], apis: {} }];
+  harness.cells[index.activeTab] = { value: 'switches' };
+  harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One' }] };
+  harness.cells[index.apiSwitches] = { value: switches.map((s) => ({ ...s, disabledWindows: [...s.disabledWindows] })) };
+  // 面板打开时的「建过即记」：两段写进 0/1 号槽
+  harness.cells[index.disabledWindowCache] = { value: api.initDisabledWindowCache({}, switches) };
+  let tree = renderModelDialog(harness);
+  findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'remove-segment')[0].p.onClick(); // 删第一段（按钮序＝段序）
+  tree = renderModelDialog(harness);
+  findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'add-segment')[0].p.onClick();   // 只点一次
+  const list = harness.cells[index.apiSwitches].value[0].disabledWindows;
+  assert.equal(list.length, 2, '删一段加一段 → 仍是两段');
+  assert.deepEqual(list.map((s) => `${s.start}-${s.end}`), ['1080-1140', '0-240'], '第二段是默认窗 00:00-04:00，与现存 18:00-19:00 不同（缺陷形态是两枚都是 18:00-19:00）');
+});
+
 test('时段双形态 payload（2026-12-09）：启用段合并排序为字符串在前、停用段对象 {start,end,enabled:false} 在后；纯启用段输出全字符串（旧存储形态零变化）；保存不提交 disabledWindowCache', () => {
   const payload = api.buildModelPoolPayload({
     apiSwitches: [{ provider: 'p1', enabled: true, disabledWindows: [seg(1320, 360), seg(480, 540), { start: 720, end: 780, enabled: false }, { start: 900, end: 960, enabled: false }] }],
@@ -4036,5 +4109,83 @@ test('模型库跟随：config.version 端点失败（旧版服务端无此方�
   } finally {
     globalThis.fetch = originalFetch;
     globalThis.setInterval = originalSetInterval;
+  }
+});
+
+/* ---------- ⑫ 端到端回归：清单变了但「没人调 providers.list」→ 面板自己发现并重拉（2026-12-10） ----------
+ * 缺陷现场（真实浏览器实测）：面板打开着改 profile yml 的 models，25 秒（8 个 3s 轮询周期）三个池一行没多，
+ * 手点「刷新模型清单」2.5 秒内才出现。根因是自我锁死：config.version 的 providers-changed 兜底要求「先有人调
+ * providers.list」，面板只读版本号 → 永远读到同一个值。
+ * 本用例不用替身协议：fetch 直连**真实 createApiHandler**、yml 是真实临时文件，断言面板侧轮询后自己重拉。
+ * 回归捕捉点：把 config.version 的目录指纹（index.js noteCatalogFingerprint）删掉 → 版本不变 → 面板不重拉 → 红。 */
+function writeLlmYmlForClient(ymlPath, models) {
+  const lines = [
+    '- id: llm-pi-ai', '  name: "@deepseek-ai/dsh-llm-pi-ai"', '  config:', '    providers:',
+    '      p1:', '        apiKeyEnv: SOME_KEY', '        models:',
+  ];
+  for (const m of models) lines.push(`          - id: ${m}`, `            name: ${m}-display`);
+  nodeFs.writeFileSync(ymlPath, lines.join('\n') + '\n', 'utf8');
+}
+
+test('端到端（真实 handler＋真实 yml）：改 yml 加模型之后没人调 providers.list，面板下一轮 3s 轮询自己发现并重拉，三池尾部补新模型', async () => {
+  const dir = nodeFs.mkdtempSync(path.join(os.tmpdir(), 'api-master-client-ar-'));
+  const yml = path.join(dir, 'cordis.patch.yml');
+  writeLlmYmlForClient(yml, ['m1']);
+  resetConfigSignalForTest();
+  const store = createPoolStore({ statePath: path.join(dir, 'pools.json') });
+  const modelPoolStore = createModelPoolStore({ statePath: path.join(dir, 'mp.json') });
+  const gate = createKillswitch({ env: {}, markerPath: path.join(dir, 'x.disabled') });
+  const llm = {
+    listProviders: () => [{ id: 'p1', name: 'P1' }],
+    listModels: async () => [],
+    listConfigurableProviders: () => [],
+  };
+  const handler = createApiHandler({
+    store, modelPoolStore, gate,
+    getService: (name) => (name === 'llm' ? llm : undefined),
+    profileYmlPath: yml,
+    env: {},
+  });
+  const methods = [];
+  const originalFetch = globalThis.fetch;
+  const originalSetInterval = globalThis.setInterval;
+  const intervals = [];
+  globalThis.fetch = async (url, init) => {
+    methods.push(JSON.parse(init.body).method);
+    return handler(new Request('http://x' + url, init));
+  };
+  globalThis.setInterval = captureIntervals(intervals);
+  try {
+    const harness = createHookHarness();
+    renderModelDialog(harness, { open: true });
+    const index = modelDialogCells();
+    activeEffects(harness).forEach((fn, i) => { if (i !== 0) { try { fn(); } catch {} } });
+    await flush();
+    assert.equal(methods.filter((m) => m === 'providers.list').length, 1, '打开：providers.list 一次');
+    assert.deepEqual(harness.cells[index.providers].value.map((p) => p.models.map((m) => m.id)), [['m1']], '基线只有 m1');
+
+    // 用户在设置里加模型：只改 yml，全程没有任何 API 调用（这正是缺陷现场）
+    writeLlmYmlForClient(yml, ['m1', 'm2']);
+    const before = methods.length;
+    await intervals[0].fn();
+    await flush(8);
+    assert.equal(methods.length > before, true, '轮询确实发了请求');
+    assert.equal(methods.filter((m) => m === 'providers.list').length, 2, '面板自己重拉了 providers.list（无人点刷新、无写动作）');
+    assert.deepEqual(harness.cells[index.providers].value.map((p) => p.models.map((m) => m.id)), [['m1', 'm2']], 'providers 清单跟随');
+    assert.ok(harness.cells[index.pools].value.logic.some((e) => e.provider === 'p1' && e.model === 'm2'), '逻辑型池尾部补 m2（expandPoolList）');
+    assert.ok(harness.cells[index.pools].value.normal.some((e) => e.provider === 'p1' && e.model === 'm2'), '普通池同样跟随');
+    assert.ok(harness.cells[index.pools].value.multimodal.some((e) => e.provider === 'p1' && e.model === 'm2'), '多模态池同样跟随');
+    assert.equal(harness.cells[index.dirty].value, false, '自动跟随不置脏');
+
+    // 删模型同样自己消失（同一链路，反向）
+    writeLlmYmlForClient(yml, ['m1']);
+    await intervals[0].fn();
+    await flush(8);
+    assert.deepEqual(harness.cells[index.providers].value.map((p) => p.models.map((m) => m.id)), [['m1']], '删模型后清单跟随');
+    assert.equal(harness.cells[index.pools].value.logic.some((e) => e.model === 'm2'), false, '逻辑型池里 m2 已被 expandPoolList 剔除');
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.setInterval = originalSetInterval;
+    resetConfigSignalForTest();
   }
 });
