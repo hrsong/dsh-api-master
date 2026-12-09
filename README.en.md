@@ -43,7 +43,7 @@ Click 「模型池设置」 (Model pool settings) at the bottom of the sidebar. 
 | Tab | What it is and what it does for you |
 | --- | --- |
 | 逻辑型 / 普通 / 多模态 (Logic / Normal / Multimodal) | The candidate list for each task type. Only models currently available in DSH settings are listed (a provider you are not logged into, or with no key, does not appear). Tick to add, drag to reorder. Reasoning goes to Logic, everyday work to Normal, requests with images go to Multimodal automatically |
-| agent 类型映射 (Agent type mapping) | Assign an agent kind (a subagent with a preset role in DSH) to a task type. Unassigned agents are treated as Normal |
+| agent 类型映射 (Agent type mapping) | Assign an agent kind (a subagent with a preset role in DSH) to a task type. Unassigned agents are treated as Normal. You can also change it per conversation: click the type label by the input box, and the panel that opens manages **the current seat only** — use the three "直接指定类型" buttons (same names as the three pool tabs) or type a role; it takes effect on save, and clearing restores automatic determination |
 | API 总开关 (API master switches) | Grouped by provider, one row per API. Untick to switch one off entirely; add a 「禁用时段」 (disabled time window) so it is available only at certain hours. Each window has its own disable switch (off means skipped but kept), and a disabled window is drawn as green with diagonal stripes; when you add a new window for the same model its start/end are pre-filled by position from the last values you used |
 | 生效预览 (Effective preview) | Read-only. Pick a conversation and a seat (see below) to see which APIs take part and in what order |
 
@@ -76,7 +76,7 @@ To place the files by hand, override the config keys (all optional) in your prof
 3. Switch to 「生效预览」, pick a conversation and the main-conversation seat; the order shown should match what you dragged.
 4. Start a new conversation and send a message; the request is tried in candidate-list order.
 5. Click 「停用插件」 in the top-right corner; a red banner 「插件已停用——请求直通原生流」 appears. Click again to re-enable.
-6. Look at the type label next to the "API 池" button to the right of the input box: it shows this conversation's role name and the task type it maps to (Logic / Normal / Multimodal). Before the conversation has sent any request it reads "未判定" (undetermined).
+6. Look at the type label next to the "API 池" button to the right of the input box: it shows this conversation's role name and the task type it maps to (Logic / Normal / Multimodal). A brand-new conversation that has not sent any message yet reads "点此设定" (click to set) — click it to assign a type or role to this conversation directly; after the first message it shows the actual determination.
 
 The plugin also exposes one HTTP endpoint, `POST /api/api-master/api`, with a body such as `{"method": "...", "params": {...}}`; the panel reads and writes its configuration through it. The method list is in the [design document](https://github.com/hrsong/dsh-api-master/blob/main/docs/DESIGN.md).
 
