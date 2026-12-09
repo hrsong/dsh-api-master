@@ -76,7 +76,7 @@ dsh web
 3. 切到「生效预览」，选一个对话和主对话席位，看到的顺序应与刚才拖的一致。
 4. 新开一个对话发一条消息，请求会在候选列表里按顺序尝试。
 5. 点面板右上角「停用插件」，顶部出现红色提示「插件已停用——请求直通原生流」；再点一次恢复。
-6. 看对话输入框右侧「API 池」按钮旁的类型标注：显示这个对话的角色名和它归到哪一类（逻辑型 / 普通 / 多模态）。刚建的对话还没发过消息时显示「点此设定」——点它可以直接给这个对话指定类型或角色定位；发过消息后按实际判定显示。
+6. 看对话输入框右侧「API 池」按钮旁的类型标注：显示这个对话的角色名和它归到哪一类（逻辑型 / 普通 / 多模态）。刚建的对话还没发过消息时显示「点此设定」——点它可以直接给这个对话指定类型或角色定位，不用先发一条消息；设好后标注立刻变成「类型 · 手动」，对这个对话之后发出的第一条请求就生效。不设的话，发过消息后按实际判定显示。（个别拿不到会话信息的情况下面板会写明暂时不能设定，可发一条消息后再点「类型」试试。）
 
 插件还提供一个 HTTP 端点 `POST /api/api-master/api`，请求体形如 `{"method": "...", "params": {...}}`，面板就是通过它读写配置；方法清单见[设计文档](https://github.com/hrsong/dsh-api-master/blob/main/docs/DESIGN.md)。
 
@@ -127,10 +127,8 @@ dsh web
 
 | 文档 | 内容 |
 | --- | --- |
-| [设计原则](https://github.com/hrsong/dsh-api-master/blob/main/docs/PRINCIPLES_UNENDING_RUN.md) | 重启视为暂停、对话应当续跑等基本约定 |
 | [路由解析](./docs/ROUTE_RESOLUTION.md) | 主对话每次独立选择候选；子代理沿用上次成功的 API |
 | [设计与 HTTP API 全表](https://github.com/hrsong/dsh-api-master/blob/main/docs/DESIGN.md) | 模块职责、方法清单、配置键全表 |
-| [部署流程](https://github.com/hrsong/dsh-api-master/blob/main/docs/DEPLOYMENT.md) | 验收步骤与回滚 |
 | [无人值守恢复](https://github.com/hrsong/dsh-api-master/blob/main/docs/UNATTENDED_RECOVERY.md) | 进行中请求的登记、重启续跑、子代理恢复 |
 | [测试结构](https://github.com/hrsong/dsh-api-master/blob/main/docs/TESTING.md) | 测试套件说明 |
 | [变更记录](./CHANGELOG.md) | 各版本变化 |

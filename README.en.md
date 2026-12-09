@@ -47,7 +47,7 @@ Click 「模型池设置」 (Model pool settings) at the bottom of the sidebar. 
 | API 总开关 (API master switches) | Grouped by provider, one row per API. Untick to switch one off entirely; add a 「禁用时段」 (disabled time window) so it is available only at certain hours. Each window has its own disable switch (off means skipped but kept), and a disabled window is drawn as green with diagonal stripes; when you add a new window for the same model its start/end are pre-filled by position from the last values you used |
 | 生效预览 (Effective preview) | Read-only. Pick a conversation and a seat (see below) to see which APIs take part and in what order |
 
-Click save when done. To restrict the APIs of one conversation, use the 「本对话 API 权限」 (API permissions for this conversation) entry to the right of the message input box and tick per seat. A seat is one of the three roles in a DSH conversation: the main conversation (you talking to the assistant), the team seat (subagents dispatched by the main conversation), and the task seat (subagents dispatched by other subagents). The entry button also shows which category this conversation currently falls under (逻辑型 / 普通 / 多模态, i.e. logic / normal / multimodal; it shows 「未判定」 (not determined yet) until this conversation has sent its first request), and that label comes from the same classification the actual routing uses.
+Click save when done. To restrict the APIs of one conversation, use the 「本对话 API 权限」 (API permissions for this conversation) entry to the right of the message input box and tick per seat. A seat is one of the three roles in a DSH conversation: the main conversation (you talking to the assistant), the team seat (subagents dispatched by the main conversation), and the task seat (subagents dispatched by other subagents). The entry button also shows which category this conversation currently falls under (逻辑型 / 普通 / 多模态, i.e. logic / normal / multimodal), and that label comes from the same classification the actual routing uses.
 
 A few things to know:
 
@@ -76,7 +76,7 @@ To place the files by hand, override the config keys (all optional) in your prof
 3. Switch to 「生效预览」, pick a conversation and the main-conversation seat; the order shown should match what you dragged.
 4. Start a new conversation and send a message; the request is tried in candidate-list order.
 5. Click 「停用插件」 in the top-right corner; a red banner 「插件已停用——请求直通原生流」 appears. Click again to re-enable.
-6. Look at the type label next to the "API 池" button to the right of the input box: it shows this conversation's role name and the task type it maps to (Logic / Normal / Multimodal). A brand-new conversation that has not sent any message yet reads "点此设定" (click to set) — click it to assign a type or role to this conversation directly; after the first message it shows the actual determination.
+6. Look at the type label next to the "API 池" button to the right of the input box: it shows this conversation's role name and the task type it maps to (Logic / Normal / Multimodal). A brand-new conversation that has not sent any message yet reads "点此设定" (click to set) — click it to assign a type or role to this conversation directly, with no need to send a message first; once saved, the label immediately reads "<type> · 手动" (manual) and applies to the first request this conversation sends. If you leave it unset, the label shows the actual determination after the first message. (In the rare case where the conversation's seat cannot be determined, the panel says so and setting is unavailable; try sending a message and clicking "类型" again.)
 
 The plugin also exposes one HTTP endpoint, `POST /api/api-master/api`, with a body such as `{"method": "...", "params": {...}}`; the panel reads and writes its configuration through it. The method list is in the [design document](https://github.com/hrsong/dsh-api-master/blob/main/docs/DESIGN.md).
 
@@ -127,10 +127,8 @@ When you run several DSH instances with different `DSH_HOME` values, each instan
 
 | Document | Contents |
 | --- | --- |
-| [Design principles](https://github.com/hrsong/dsh-api-master/blob/main/docs/PRINCIPLES_UNENDING_RUN.md) | Basic agreements such as: a restart is a pause, and conversations should resume |
 | [Route resolution](./docs/ROUTE_RESOLUTION.md) | The main conversation chooses candidates fresh each time; subagents keep the API that last worked |
 | [Design and full HTTP API table](https://github.com/hrsong/dsh-api-master/blob/main/docs/DESIGN.md) | Module responsibilities, method list, full config-key table |
-| [Deployment procedure](https://github.com/hrsong/dsh-api-master/blob/main/docs/DEPLOYMENT.md) | Acceptance steps and rollback |
 | [Unattended recovery](https://github.com/hrsong/dsh-api-master/blob/main/docs/UNATTENDED_RECOVERY.md) | In-flight request ledger, resume after restart, subagent recovery |
 | [Test layout](https://github.com/hrsong/dsh-api-master/blob/main/docs/TESTING.md) | Test suite description |
 | [Changelog](./CHANGELOG.md) | Changes per version |

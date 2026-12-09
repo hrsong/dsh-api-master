@@ -983,10 +983,10 @@ test('seatTypeOf/identityTypeLabel：规范类型词覆盖 → role 保留原值
   assert.equal(api.identityTypeLabel({ ...data, overrideRole: 'ptc', identityKey: 'ptc', taskKind: 'logic' }), 'ptc · 逻辑型 · 手动');
 });
 
-test('类型面板：identityKind 拿不到（会话刚建 unknown:true／身份不在三类）→ 显示「当前席位未知」、输入框与保存/清空禁用；直接调 onClick 也不发 seatRole.set', async () => {
+test('类型面板：席位推不出（服务端没给 seat——旧服务端的会话刚建 unknown:true／已有观测但身份不在三类）→ 显示「当前席位未知」、输入框与保存/清空禁用；直接调 onClick 也不发 seatRole.set', async () => {
   const cases = [
     [{ unknown: true, sessionId: 'session-seat-unk0' }, '点此设定', '尚未判定'],
-    [{ unknown: false, identityKind: 'unknown', identityKey: 'ptc', taskKind: 'logic', source: 'fallback', agentPreset: 'ptc' }, 'ptc · 逻辑型', 'ptc · 逻辑型（自动）']
+    [{ unknown: false, identityKind: 'unknown', identityKey: 'ptc', taskKind: 'logic', source: 'fallback', agentPreset: 'ptc', seat: null, seatSource: 'observation' }, 'ptc · 逻辑型', 'ptc · 逻辑型（自动）']
   ];
   for (const [i, [data, expectedLabel, verdictPart]] of cases.entries()) {
     const harness = createHookHarness();
@@ -1005,6 +1005,107 @@ test('类型面板：identityKind 拿不到（会话刚建 unknown:true／身份
     try { buttonOf(panel, '保存').p.onClick(); buttonOf(panel, '清空（恢复自动）').p.onClick(); await flush(); } finally { globalThis.fetch = originalFetch; }
     assert.deepEqual(calls, [], '禁用态下直接调 onClick 也不发请求（不猜席位）');
     assert.equal(surface.identityType, expectedLabel, `用例 ${i}：入口标签`);
+    assert.equal(surface.seatKnown, false, `用例 ${i}：席位推不出——入口悬停提示据此如实说不能设定`);
+  }
+});
+
+test('类型面板（2026-12-10 修「新会话点『点此设定』点得开、设不了」）：会话还没发消息、服务端按会话推出席位（unknown:true + seat:"main"）→ 当前席位：主对话、三类型与输入框可点；点「逻辑型」→ seatRole.set({seat:"main",role:"logic"}) → 判定行与入口标签立刻显示「逻辑型 · 手动」', async () => {
+  const sessionId = 'session-seat-fresh1';
+  // 服务端新形态：没有请求观测（unknown:true），但席位按会话注册表推出（seat/seatSource）
+  const fresh = { unknown: true, sessionId, seat: 'main', seatSource: 'session' };
+  // 保存后服务端按路由同一判定现算的读值（没有请求观测：at=null）
+  const manualLogic = { unknown: false, sessionId, identityKind: 'lead', identityKey: 'logic', taskKind: 'logic', source: 'seat-override', taskKindSource: 'default', agentPreset: 'standard', poolConfigured: false, override: true, setting: 'manual', overrideRole: 'logic', at: null, seat: 'main', seatSource: 'session' };
+  const presets = { source: 'unavailable', presets: [] };
+  const harness = createHookHarness();
+  const { tree, surface } = await openSeatType(harness, sessionId, { 'identity.current': fresh, 'presets.list': presets });
+  const panel = seatTypePanel(tree);
+  assert.match(seatTypeText(tree), /当前席位：主对话/, '新会话按会话推出席位＝主对话（不再显示「当前席位未知」）');
+  assert.match(seatTypeText(tree), /当前判定：尚未判定（本会话还没有发出过请求）/, '还没发请求：判定行如实说尚未判定');
+  assert.equal(findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-type-seat').p['data-seat'], 'main');
+  const kindButtons = findAll(findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-kind-row'), (n) => n.p?.['data-dsh-api-master'] === 'seat-kind');
+  assert.equal(kindButtons.length, 3, '三类型直选行在');
+  assert.ok(kindButtons.every((b) => b.p.disabled === false), '三类型直选可点（此前席位未知时全禁用）');
+  assert.equal(findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-type-input').p.disabled, false, '角色输入框可输入');
+  assert.equal(buttonOf(panel, '清空（恢复自动）').p.disabled, false, '清空可点');
+  assert.equal(buttonOf(panel, '保存').p.disabled, true, '角色框为空时「保存」仍不可点（空值走三类型直选或清空）');
+  assert.equal(surface.identityType, '点此设定', '入口标签：还没有结论 → 点此设定');
+  assert.equal(surface.seatKnown, true, '入口悬停提示的依据：席位已判定得出');
+  // 点「逻辑型」→ 写给按会话推出的席位 → 拉 identity.current 刷新
+  const fetchBox = makeFetch({ 'seatRole.set': { saved: true }, 'identity.current': manualLogic, 'presets.list': presets });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = fetchBox.fetchImpl;
+  try { kindButtons[0].p.onClick(); await flush(); } finally { globalThis.fetch = originalFetch; }
+  assert.deepEqual(fetchBox.calls.map((c) => c.method), ['seatRole.set', 'identity.current'], '保存链：seatRole.set → identity.current 刷新');
+  assert.deepEqual(fetchBox.calls[0].params, { sessionId, seat: 'main', role: 'logic' }, '写给按会话推出的席位（主对话），存规范类型词');
+  assert.equal(surface.identityType, '逻辑型 · 手动', '保存后入口标签立刻显示手选类型（不再停在「点此设定」）');
+  assert.equal(surface.seatKnown, true);
+  const saved = renderSeatTypeOnce(harness, sessionId);
+  assert.match(seatTypeText(saved), /当前判定：逻辑型（手动）/, '面板判定行同步');
+  assert.equal(findAll(seatTypePanel(saved), (n) => n.p?.['data-dsh-api-master'] === 'seat-kind')[0].p['aria-pressed'], 'true', '逻辑型按钮按压态');
+  assert.match(texts(findNode(seatTypePanel(saved), (n) => n.p?.['data-dsh-api-master'] === 'toast')).join(''), /已保存：逻辑型（手动），对新请求生效/);
+  // 清空（无观测会话）：仍发给同一席位，服务端回「尚未判定＋席位」
+  const fetchBox2 = makeFetch({ 'seatRole.set': { saved: true }, 'identity.current': fresh, 'presets.list': presets });
+  globalThis.fetch = fetchBox2.fetchImpl;
+  try { buttonOf(seatTypePanel(saved), '清空（恢复自动）').p.onClick(); await flush(); } finally { globalThis.fetch = originalFetch; }
+  assert.deepEqual(fetchBox2.calls[0].params, { sessionId, seat: 'main', role: '' }, '清空＝role 空串，席位不变');
+  assert.equal(surface.identityType, '点此设定', '清空后入口标签回「点此设定」');
+  assert.match(seatTypeText(renderSeatTypeOnce(harness, sessionId)), /当前判定：尚未判定（本会话还没有发出过请求）/);
+  await new Promise((resolve) => setTimeout(resolve, 6100)); // 等 toast 定时器走完，避免悬挂 timer
+});
+
+test('入口悬停提示（2026-12-10 与面板行为同步）：席位判定得出（含新会话按会话推出）→ 邀请设定并说明新会话也能先设；席位推不出 → 如实说暂时不能设定；identity.current 调用失败 → 未判定＋不能设定', async () => {
+  const hint = api.identityTypeHint;
+  assert.equal(typeof hint, 'function');
+  assert.match(hint(null), /^点此设定当前席位的类型.*新会话还没发消息也能先设定/, '未拉取：按可设定写（拉取完成即更正）');
+  assert.equal(hint(true), hint(null), '席位判定得出：邀请设定');
+  assert.match(hint(false), /席位还判定不了，暂时不能设定/, '席位推不出：如实说');
+  assert.doesNotMatch(hint(false), /点此设定/, '推不出席位时不发「点此设定」的空邀请（点开也设不了）');
+  const originalFetch = globalThis.fetch;
+  try {
+    const pool = { useSystem: true, configureTeam: false, configureTask: false, apis: [], updatedAt: 1 };
+    const cases = [
+      // [sessionId, identity.current 返回, 期望的悬停提示, 期望标签]
+      ['session-hint-fresh', { unknown: true, seat: 'main', seatSource: 'session' }, /新会话还没发消息也能先设定/, '类型：点此设定'],
+      ['session-hint-known', { unknown: false, identityKind: 'lead', identityKey: 'ptc', taskKind: 'logic', seat: 'main', seatSource: 'observation' }, /新会话还没发消息也能先设定/, '类型：ptc · 逻辑型'],
+      ['session-hint-none', { unknown: true }, /席位还判定不了，暂时不能设定/, '类型：点此设定'],
+      ['session-hint-badkind', { unknown: false, identityKind: 'unknown', identityKey: 'ptc', taskKind: 'logic', seat: null, seatSource: 'observation' }, /席位还判定不了，暂时不能设定/, '类型：ptc · 逻辑型'],
+    ];
+    for (const [sessionId, data, expectedHint, expectedLabel] of cases) {
+      const harness = createHookHarness();
+      current = harness;
+      harness.beginRender();
+      const before = api.ApiPoolButton({ sessionId });
+      assert.match(findNode(before, (n) => n.p?.['data-dsh-api-master'] === 'identity-type-button').p.title, /点此设定当前席位的类型/, `${sessionId}：未拉取时先按可设定写`);
+      const box = makeFetch({ 'pool.get': pool, 'identity.current': data });
+      globalThis.fetch = box.fetchImpl;
+      activeEffects(harness)[1]();
+      activeEffects(harness)[2]();
+      await flush();
+      current = harness;
+      harness.beginRender();
+      const tree = api.ApiPoolButton({ sessionId });
+      const typeButton = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'identity-type-button');
+      assert.match(typeButton.p.title, expectedHint, `${sessionId}：悬停提示跟随席位是否判定得出`);
+      assert.equal(texts(findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'identity-type')).join(''), expectedLabel, `${sessionId}：标签文字不受影响`);
+    }
+    // identity.current 调失败（旧服务端没有该方法／传输异常）→ 标签「未判定」，提示如实说不能设定
+    const harness2 = createHookHarness();
+    current = harness2;
+    harness2.beginRender();
+    api.ApiPoolButton({ sessionId: 'session-hint-fail' });
+    globalThis.fetch = async (url, init) => {
+      const method = JSON.parse(init.body).method;
+      return { json: async () => (method === 'identity.current' ? { ok: false, error: 'unknown method' } : { ok: true, data: pool }) };
+    };
+    activeEffects(harness2)[1]();
+    activeEffects(harness2)[2]();
+    await flush();
+    current = harness2;
+    harness2.beginRender();
+    const tree2 = api.ApiPoolButton({ sessionId: 'session-hint-fail' });
+    assert.match(findNode(tree2, (n) => n.p?.['data-dsh-api-master'] === 'identity-type-button').p.title, /暂时不能设定/, '调用失败 → 提示如实说不能设定');
+  } finally {
+    globalThis.fetch = originalFetch;
   }
 });
 
@@ -1041,7 +1142,15 @@ test('seatTypeOf：identityKind → 席位键（lead→main、teammate→team、
   for (const kind of ['lead', 'teammate', 'subagent']) {
     assert.equal(api.seatTypeOf({ unknown: false, identityKind: kind }).seat, poolColumnOf(kind), `${kind} 的席位映射与服务端一致`);
   }
-  assert.equal(api.seatTypeOf({ unknown: true }).seat, null, 'unknown（会话刚建）→ 席位未知');
+  assert.equal(api.seatTypeOf({ unknown: true }).seat, null, 'unknown 且服务端没给 seat（推不出／旧服务端）→ 席位未知');
+  // 2026-12-10 无观测兜底：会话还没发消息时服务端按会话注册表推出席位，unknown:true 也带 seat——席位以它为准（此时没有 identityKind）
+  assert.equal(api.seatTypeOf({ unknown: true, seat: 'main' }).seat, 'main', '新会话（还没发消息）：席位取服务端 seat');
+  assert.deepEqual(api.seatTypeOf({ unknown: true, seat: 'main' }), { seat: 'main', known: false, manual: false, role: '', roleDisplay: '', kindLabel: '' }, '席位已知，但还没有类型判定结论');
+  assert.equal(api.seatTypeOf({ unknown: true, seat: 'task' }).seat, 'task');
+  assert.equal(api.seatTypeOf({ unknown: true, seat: 'nope' }).seat, null, 'seat 不在三类 → 不认');
+  assert.equal(api.seatTypeOf({ unknown: true, seat: 'constructor' }).seat, null, '原型上的键名不算');
+  assert.equal(api.seatTypeOf({ unknown: false, identityKind: 'lead', seat: null }).seat, 'main', '服务端 seat 为 null → 回落 identityKind 映射');
+  assert.equal(api.seatTypeOf({ unknown: false, identityKind: 'lead' }).seat, 'main', '旧服务端不带 seat → 回落 identityKind 映射');
   assert.equal(api.seatTypeOf({ unknown: false, identityKind: 'unknown' }).seat, null, '未知身份不回落 main（服务端 poolColumnOf 回落 main 是过滤口径；设类型是写动作，不猜）');
   assert.equal(api.seatTypeOf({ unknown: false, identityKind: 'cron' }).seat, null);
   assert.equal(api.seatTypeOf({ unknown: false }).seat, null, '缺 identityKind');

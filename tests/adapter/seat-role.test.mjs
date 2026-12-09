@@ -23,8 +23,8 @@ process.env.API_MASTER_STATE_FILE = path.join(home, 'hook-state.json');
 process.env.API_MASTER_REGISTRY_FILE = path.join(home, 'registry.json');
 process.env.API_MASTER_LIMITS_FILE = path.join(home, 'limits.json');
 
-const { queuePlanOf, refreshIdentityObservation, getIdentityObservation, clearIdentityObservations } = await import('../../lib/adapter/hook-core.mjs');
-const { setPoolReader, seatRoleOverrideOf } = await import('../../lib/adapter/api-pool.mjs');
+const { queuePlanOf, refreshIdentityObservation, getIdentityObservation, clearIdentityObservations, resolveIdentity, identityOfSession, seatOfIdentityKind, unobservedSeatState } = await import('../../lib/adapter/hook-core.mjs');
+const { setPoolReader, seatRoleOverrideOf, poolColumnOf } = await import('../../lib/adapter/api-pool.mjs');
 
 /** 判定观测相关用例共用的映射表（键够用即可：architect→logic、backend→normal；ptc 作覆盖值样本）。 */
 const MAP = { 'expert-team-architect': 'logic', 'expert-team-backend': 'normal', ptc: 'logic' };
@@ -294,6 +294,122 @@ test('refreshIdentityObservation：无观测返回 false（不造数）；空串
   const obs = getIdentityObservation('sess-r2');
   assert.equal(obs.override, false, '空白串 → 清覆盖');
   assert.equal(obs.identityKey, 'expert-team-backend', '回自动（preset）');
+});
+
+/* ---------- ④ 无观测会话的席位兜底（2026-12-10「新会话点『点此设定』：点得开、设不了」） ---------- */
+
+/** 宿主服务替身（与 resolveIdentity 同口径：sessions.list() 找会话、agents.get(sessionId) 取 agent、agentTeams.tryMembership 判团队成员）。 */
+function hostServices(sessions, { teams = {}, teamThrows = false } = {}) {
+  return {
+    sessions: { list: () => sessions.map((s) => ({ ...s })) },
+    agents: { get: (id) => sessions.find((s) => s.id === id)?.agent },
+    agentTeams: {
+      tryMembership: (agent) => {
+        if (teamThrows) throw new Error('team service down');
+        return teams[agent?.id];
+      },
+    },
+  };
+}
+const HDR = (id, extra = {}) => ({ id, createdAt: 1, isSeeded: false, agentPreset: 'standard', ...extra });
+const SESSIONS = [
+  { id: 'fresh-main', header: HDR('fresh-main'), agent: { id: 'fresh-main' } },                                 // 顶层会话（点「新会话」刚建、还没发消息）
+  { id: 'fresh-sub', header: HDR('fresh-sub', { origin: 'subagent', delegationDepth: 1 }) },                   // 子代理会话（会话头 origin＋深度）
+  { id: 'fresh-depth', header: HDR('fresh-depth', { delegationDepth: 2 }), agent: { id: 'fresh-depth' } },      // 只有深度（历史形态）
+  { id: 'fresh-fork', header: HDR('fresh-fork', { isSeeded: true, parentSession: 'fresh-main' }), agent: { id: 'fresh-fork' } }, // 普通分叉：有 parentSession 但不是 subagent → 仍是顶层
+  { id: 'fresh-lead', header: HDR('fresh-lead'), agent: { id: 'fresh-lead' } },                                 // 团队主席
+  { id: 'fresh-mate', header: HDR('fresh-mate'), agent: { id: 'fresh-mate' } },                                 // 团队队友
+  { id: 'fresh-noheader' },                                                                                      // 无会话头
+];
+const TEAMS = { 'fresh-lead': { role: 'lead', name: 'lead' }, 'fresh-mate': { role: 'teammate', name: 'expert-team-backend' } };
+
+test('identityOfSession 与 resolveIdentity 同源：同一份会话注册表判出同一身份（lead/teammate/subagent/普通分叉/团队服务抛错回落会话头）；推不出 → null', () => {
+  const services = hostServices(SESSIONS, { teams: TEAMS });
+  const rt = { ctx: { get: (name) => services[name] } };
+  const expected = {
+    'fresh-main': { kind: 'lead', name: '', depth: 0, agentPreset: 'standard' },
+    'fresh-sub': { kind: 'subagent', name: '', depth: 1, agentPreset: 'standard' },
+    'fresh-depth': { kind: 'subagent', name: '', depth: 2, agentPreset: 'standard' },
+    'fresh-fork': { kind: 'lead', name: '', depth: 0, agentPreset: 'standard' },
+    'fresh-lead': { kind: 'lead', name: 'lead', depth: 0, agentPreset: 'standard' },
+    'fresh-mate': { kind: 'teammate', name: 'expert-team-backend', depth: 0, agentPreset: 'standard' },
+  };
+  for (const [sessionId, want] of Object.entries(expected)) {
+    const inferred = identityOfSession(sessionId, services);
+    assert.deepEqual(inferred, want, `${sessionId}：按会话推出的身份`);
+    const routed = resolveIdentity({ sessionId }, rt);
+    assert.equal(routed.kind, inferred.kind, `${sessionId}：此刻真发一条请求，路由判出的身份类别与推断一致`);
+    assert.equal(routed.name, inferred.name, `${sessionId}：角色名一致`);
+    assert.equal(routed.agentPreset, inferred.agentPreset, `${sessionId}：preset 一致`);
+    assert.equal(poolColumnOf(routed.kind), seatOfIdentityKind(inferred.kind), `${sessionId}：路由读覆盖的席位列＝面板写入的席位`);
+  }
+  // 团队服务抛错 → 回落会话头（顶层会话仍判 lead），不因服务故障丢席位
+  assert.deepEqual(identityOfSession('fresh-main', hostServices(SESSIONS, { teamThrows: true })), expected['fresh-main']);
+  // 推不出：无会话头／会话查无／服务缺席／list 抛错 → null（调用方显示未知，不猜）
+  assert.equal(identityOfSession('fresh-noheader', services), null, '会话条目无会话头');
+  assert.equal(identityOfSession('absent', services), null, '会话不在注册表');
+  assert.equal(identityOfSession('fresh-main', {}), null, '服务缺席');
+  assert.equal(identityOfSession('fresh-main', { sessions: { list: () => { throw new Error('boom'); } } }), null, 'sessions.list 抛错');
+  assert.equal(identityOfSession('', services), null, '空 sessionId');
+});
+
+test('seatOfIdentityKind：严格三类（lead→main、teammate→team、subagent→task），其余 → null（不回落 main——席位是写 seatRoles 的键，区别于 poolColumnOf 的读列过滤口径）', () => {
+  assert.equal(seatOfIdentityKind('lead'), 'main');
+  assert.equal(seatOfIdentityKind('teammate'), 'team');
+  assert.equal(seatOfIdentityKind('subagent'), 'task');
+  for (const kind of ['unknown', 'cron', 'auto-review', 'constructor', '', undefined, null, 1]) {
+    assert.equal(seatOfIdentityKind(kind), null, `${String(kind)} → null`);
+  }
+  assert.equal(poolColumnOf('unknown'), 'main', '对照：读列口径 unknown 回落 main（两套口径各有用途，不混用）');
+});
+
+test('unobservedSeatState：推出席位＋该席位有手动定位 → 按路由同一判定给出类型（不落观测表）；无手动定位 → override:null；只取对应席位列（main 的覆盖不算到 task 上）；推不出席位 → seat:null', () => {
+  clearIdentityObservations();
+  setPoolReader(makeReader({ pools: { logic: [{ provider: 'p-logic', model: 'm1' }], normal: [], multimodal: [] } }));
+  const services = hostServices(SESSIONS, { teams: TEAMS });
+  // ① 顶层会话（main）、已设类型词 logic → logic（类型词直接生效）；poolConfigured 按该类型池现算
+  const main = unobservedSeatState('fresh-main', services, { main: 'logic' }, MAP);
+  assert.equal(main.seat, 'main');
+  assert.equal(main.identity.kind, 'lead');
+  assert.deepEqual(main.override, { identityKey: 'logic', taskKind: 'logic', taskKindSource: 'default', source: 'seat-override', overrideRole: 'logic', poolConfigured: true });
+  // ② 同一会话只设了 task 列的覆盖（不是它的席位）→ 视为无手动定位
+  const wrongSeat = unobservedSeatState('fresh-main', services, { task: 'logic' }, MAP);
+  assert.equal(wrongSeat.seat, 'main');
+  assert.equal(wrongSeat.override, null, '别的席位的覆盖不算到本席位');
+  // ③ 子代理会话（task）、覆盖 ptc → 映射表 logic；taskKindSource=map
+  const sub = unobservedSeatState('fresh-sub', services, { task: 'ptc' }, MAP);
+  assert.equal(sub.seat, 'task');
+  assert.deepEqual(sub.override, { identityKey: 'ptc', taskKind: 'logic', taskKindSource: 'map', source: 'seat-override', overrideRole: 'ptc', poolConfigured: true });
+  // ④ 无覆盖／空白覆盖／无 seatRoles → override:null（席位仍推出）
+  assert.deepEqual(unobservedSeatState('fresh-main', services, null, MAP), { identity: { kind: 'lead', name: '', depth: 0, agentPreset: 'standard' }, seat: 'main', override: null });
+  assert.equal(unobservedSeatState('fresh-main', services, { main: '   ' }, MAP).override, null, '空白覆盖＝无');
+  // ⑤ 推不出席位 → seat:null、override:null
+  assert.deepEqual(unobservedSeatState('absent', services, { main: 'logic' }, MAP), { identity: null, seat: null, override: null });
+  // ⑥ 全程不落观测表（观测行只记真实请求）
+  assert.equal(getIdentityObservation('fresh-main'), null);
+  assert.equal(getIdentityObservation('fresh-sub'), null);
+});
+
+test('新会话预设类型端到端（主对话；本文件状态档已隔离）：按会话推出席位 main → 面板照该席位写覆盖 → 这个会话第一条请求按预设类型路由；对照无预设＝normal', () => {
+  clearIdentityObservations();
+  const services = hostServices(SESSIONS, { teams: TEAMS });
+  const rt = { ctx: { get: (name) => services[name] } };
+  const payload = { provider: 'p-normal', model: 'm1', ...textPayload() };
+  const request = () => queuePlanOf({ identity: resolveIdentity({ sessionId: 'fresh-main' }, rt), payload, rt });
+  // ① 没预设：自动形态（无角色名、无标记，preset=standard 不在映射表）→ normal
+  setPoolReader(makeReader({}));
+  assert.equal(request().taskKind, 'normal', '对照：无预设的新会话自动形态＝normal');
+  // ② 面板照 identity.current 推出的席位写「逻辑型」（写的就是 seatRoles[会话][席位]）→ 第一条请求即 logic
+  const seat = unobservedSeatState('fresh-main', services, null, MAP).seat;
+  assert.equal(seat, 'main');
+  setPoolReader(makeReader({ seatRoles: { 'fresh-main': { [seat]: 'logic' } } }));
+  clearIdentityObservations();
+  assert.equal(request().taskKind, 'logic', '预设对第一条请求即生效');
+  const obs = getIdentityObservation('fresh-main');
+  assert.equal(obs.identityKind, 'lead', '请求之后观测行记的身份＝按会话推出的身份');
+  assert.equal(obs.override, true);
+  assert.equal(obs.overrideRole, 'logic');
+  assert.equal(obs.taskKind, 'logic', '观测与路由同值');
 });
 
 /* ---------- 清理 ---------- */

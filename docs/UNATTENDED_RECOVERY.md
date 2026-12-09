@@ -1,8 +1,8 @@
 # 无人值守永动：活跃通信台账 + 重启恢复 + 断点续传
 
 > 开发文档。功能自 `f58baed`（2026-12-04）起，至 `a456215`（2026-12-07）生产实装。
-> 用户原始要求（2026-12-04 原话）：「增加一个活跃llm通信台账，进入钩子注册，通过合法途径离开钩子则退出，目的是检测因意外强行中断的llm通信，如重启，要存储完备的llm通信信息，重启中断的钩子在重启后应恢复，这个比较难，不得轻易上现役3080，必需充分中测试环境下经历多次重启测试确保稳定，不泄露内存，不出现死台账」。
-> 演进目标（2026-12-06 原话）：「我的目的是能在无人值守的情况下，实现任务的永动」「重启后，所有任务都不应该感受到重启过程的存在，就像做手术打麻药一样，能够自然醒来」。
+> 原始需求（2026-12-04）：增加一个活跃 LLM 通信台账，进入钩子时登记、经合法途径离开钩子时退出登记；目的是检测因意外强行中断（如重启）的 LLM 通信。要存储完备的通信信息，重启后恢复被中断的钩子。上线前须在测试环境经历多次重启测试，确保稳定、不泄漏内存、不出现死台账。
+> 演进目标（2026-12-06）：能在无人值守的情况下实现任务的永动；重启后所有任务都不应该感受到重启过程的存在，能自然醒来。
 
 ## 1. 目标与边界
 
@@ -54,7 +54,7 @@ sessionId 与已恢复的同会话 → merged，不重复注入
 设计决定：「可以知道自己被麻醉过，但是必须能自然醒来恢复全部机能」。原文案「先向用户汇报并等待确认」在无人场景 = 死锁，改为「自行核实 → 直接继续 → 不要停下来等待用户确认 → 不要重复已生效操作」。`RECOVERY_HARD_CONSTRAINT_PHRASES = ['自行核实','不要停下来等待用户确认','不要重复执行']` 为测试锚。工具分支附 `argsSummary`（200 字单行脱敏）。
 
 ### 3.3 子代理 checkpoint（4496083）
-- **为什么不能恢复子代理 Agent 进程**（可研 <内部档案>）：`sessionController.resolveAgent(子代理sid)` 对 `origin=subagent` 返回 `{}`/`session/agent-busy`（`hasApiSessionSubagentOwner`）；`getService('agents').resume(sid)` 返回 `{}`——子代理 Agent 是进程内对象，重启后不可重建。
+- **为什么不能恢复子代理 Agent 进程**（见下两条）：`sessionController.resolveAgent(子代理sid)` 对 `origin=subagent` 返回 `{}`/`session/agent-busy`（`hasApiSessionSubagentOwner`）；`getService('agents').resume(sid)` 返回 `{}`——子代理 Agent 是进程内对象，重启后不可重建。
 - **为什么能续跑**：子代理每次 `llm/stream` 的 `payload.messages` 含完整工具调用时序（3082 实证）= 细粒度 checkpoint。
 - **登记记父**：`makeParentOf(ctx)`（plugin-shell）经 `ctx.get('agents').get(sid).session.header.parentSession` 取父 sid，hook-core 调 `beginComm` 时传 `parentSession`。
 - **解析**：`checkpointSummary(rec)`——tool-call 建条目，`role=tool` 按 `source.callId` 标完成（不论 content 空否，c207045 修）。
@@ -94,7 +94,7 @@ AC21 工具台账登记/退出；AC22 工具残留恢复；AC24 子代理 checkp
 plugin-shell：工具 listener 行为、`makeParentOf`（子代理→父、主会话/未知/缺席/抛错→null）。
 每条核心分支均有反证（禁分支 → 对应 AC 红）。
 
-### 6.2 testkit 3082 E2E（真 kill -9 + 真重启，脚本在 `<internal-doc>/`）
+### 6.2 真 kill -9 + 真重启的端到端测试（脚本不随本仓库分发）
 | 脚本 | 验证 | 结果 |
 |---|---|---|
 | `r2-kill-test.ps1` / `noarch-btest.ps1` | LLM 流中断 → 恢复 → 续跑 | PASS |
@@ -107,10 +107,10 @@ plugin-shell：工具 listener 行为、`makeParentOf`（子代理→父、主�
 | `ledger-watch.mjs` + `ledger-analyze.mjs` | 生产 23 分钟：seq 131→290、在飞峰值 4、tmp=0、archive=false | 无泄漏无死账 |
 
 ### 6.3 生产实证
-主会话恢复 4+ 次真实发生（含 维护者 自己被恢复多次）；`c207045` 部署时生产 5 会话同时恢复；`a456215` 重启 recover-log：`scanned=5 recovered=5`，`goalResume` 五种形态全对（resumed / complete 不动 / already-armed 跳过）。
+主会话恢复 4+ 次真实发生；`c207045` 部署时生产 5 会话同时恢复；`a456215` 重启 recover-log：`scanned=5 recovered=5`，`goalResume` 五种形态全对（resumed / complete 不动 / already-armed 跳过）。
 
 ## 7. 已知边界（如实）
-- 宿主 UI「已停止」瞬时显示消不掉（宿维护者件），恢复在 5s 后自动续。
+- 宿主 UI「已停止」瞬时显示消不掉（属宿主侧），恢复在 5s 后自动续。
 - 子代理续跑由父 LLM 决定「自行接管」或「重派」（E2E 三轮都选接管）；超 120 步中间省略。
 - 父不可达（父会话不可 resume）→ 子代理残留 unrecoverable，reason 含父 sid。
 - 重启前**没有在飞**的会话无恢复对象（正常闲置）。
@@ -118,9 +118,7 @@ plugin-shell：工具 listener 行为、`makeParentOf`（子代理→父、主�
 
 ## 8. 运维
 - 生产台账：`~/.dsh/data/plugins/api-master/api-master-pools-active-llm/`；处置日志 `recover-log.jsonl`。
-- 紧急停用：killswitch 标志文件（`<PLUGIN_ROOT>/state/disable.flag`）→ 钩子直通，台账零写入。
-- 部署形态：frozen-link（`DEPLOYMENT.md` §frozen-link；备份→冻结→package.json 指向→pnpm install→哈希回读→重启→行为冒烟）。
-- 回滚点：`.bak-2026120{6,7}-apimaster-*` 四件 + `installed/api-master-{4f944a3,c207045}`。
+- 紧急停用：创建停用标志文件 `$DSH_HOME/data/plugins/api-master/api-master.disabled`（或环境变量 `API_MASTER_DISABLE=1`）→ 钩子直通，台账零写入。
 
 ## 9. 决策记录索引
 | 日期 | 决定 | 落点 |
