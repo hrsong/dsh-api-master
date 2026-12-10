@@ -724,6 +724,31 @@ test('M4d apiSwitchVerdictOf（设计决定（2026-12-02）「provider 分块两
   assert.deepEqual(api.manualPickAvailability(table, { provider: 'base', model: 'own-window' }, m(20, 30)), { available: false, reason: 'outside-window' }, '独立自己在禁用段 → 手选不 override，不可用');
 });
 
+test('M4f 时段继承（2026-12-10 语义解耦：可用性 ⊥ 时段来源）：inherit=false 且 disabledWindows 字段缺省 → 时段跟 provider（沿用 provider 判定，防偷跑不判全天）；字段存在含空数组 → 自己的时段（provider 总闸时段仍先挡）；可用性独立 enabled 与时段来源互不牵动；存量 [] 条目判定零漂移', () => {
+  const table = api.switchTableOf({ apiSwitches: [
+    { provider: 'win', enabled: true, disabledWindows: ['12:00-13:00'], apis: [
+      { model: 'inherit-win', inherit: false, enabled: true }, // 字段缺省 → 时段继承 provider（2026-12-10 新形态）
+      { model: 'own-empty', inherit: false, enabled: true, disabledWindows: [] }, // 字段存在空数组 → 独立且无自有时段（存量形态）
+      { model: 'own-off', inherit: false, enabled: false }, // 可用性独立关（时段继承）
+    ] },
+    { provider: 'open', enabled: true, disabledWindows: [], apis: [
+      { model: 'inherit-anytime', inherit: false, enabled: true }, // provider 无时段 + 时段继承 → 任意时刻可用
+    ] },
+  ] });
+  const m = (h, mm = 0) => h * 60 + mm;
+  // ① 字段缺省 → 时段继承 provider（防偷跑红线：删掉 apiSwitchVerdictOf 的 windowsInherited 分支改判「全天」本用例即红）
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'win', model: 'inherit-win' }, m(12, 30)), { allowed: false, reason: 'outside-window' }, '字段缺省 12:30：provider 禁用段内 → 不可用（继承 provider 时段，不判全天）');
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'win', model: 'inherit-win' }, m(10)), { allowed: true, reason: 'on' }, '字段缺省 10:00：provider 段外 → 可用');
+  // ② 字段存在（含空数组）→ 自己的时段；provider 总闸时段仍由 pv 先挡（M4d ④ 同口径，存量 [] 条目零漂移）
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'win', model: 'own-empty' }, m(12, 30)), { allowed: false, reason: 'outside-window' }, '空数组 12:30：provider 禁用段内 → 仍不可用');
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'win', model: 'own-empty' }, m(10)), { allowed: true, reason: 'on' }, '空数组 10:00：可用');
+  // ③ 可用性独立与时段来源互不牵动
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'win', model: 'own-off' }, m(10)), { allowed: false, reason: 'disabled' }, '可用性独立关 → disabled（时段继承不影响该判定）');
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'open', model: 'inherit-anytime' }, m(23)), { allowed: true, reason: 'on' }, 'provider 无时段 + 时段继承 → 任意时刻可用');
+  // ④ 手选路径同口径：手选不 override 继承来的 provider 时段
+  assert.deepEqual(api.manualPickAvailability(table, { provider: 'win', model: 'inherit-win' }, m(12, 30)), { available: false, reason: 'outside-window' }, '手选落继承的 provider 禁用段 → 不可用');
+});
+
 test('M4c manualPickAvailability 三态（设计决定（2026-12-02）「手选模型可以 override 手动取消勾选，但不能 override 禁用时段」）: on → 可用；disabled → 可用（manual-override:disabled）；表外 unregistered-auto-on → 自动可用（2026-12-03 设计决定，不再需要 override）；outside-window / invalid-window → 不可用', () => {
   const table = api.switchTableOf({ apiSwitches: [
     { provider: 'always', enabled: true, disabledWindows: [] },

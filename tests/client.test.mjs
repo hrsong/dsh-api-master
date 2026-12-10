@@ -1321,20 +1321,22 @@ test('模型池：toggleApiSwitch/setDisabledWindows/setApiSwitchChecked/addApiS
   assert.equal(api.addApiSwitch(rows, '').length, 2, '空 provider 拒绝');
 });
 
-test('模型池：initSwitchApis——存储态 apis 数组 → 编辑态字典；inherit:false 带 enabled+段对象；inherit:true/缺省剥成继承态', () => {
+test('模型池：initSwitchApis——存储态 apis 数组 → 编辑态字典；inherit:false 带 enabled+windowsInherited+段对象（字段缺省＝时段继承，2026-12-10）；inherit:true/缺省剥成继承态', () => {
   const map = api.initSwitchApis([
     { model: 'm1', inherit: false, enabled: false, disabledWindows: ['02:00-06:00'] },
     { model: 'm2', inherit: true, enabled: true, disabledWindows: ['12:00-14:00'] },
+    { model: 'm3', inherit: false, enabled: true },
     { model: '', inherit: false },
     null,
   ]);
-  assert.deepEqual(map.m1, { model: 'm1', inherit: false, enabled: false, disabledWindows: [{ start: 120, end: 360, enabled: true }] }, 'inherit:false → enabled+段对象（disabledWindows 归一；2026-12-09 段对象带 enabled 标志）');
-  assert.deepEqual(map.m2, { model: 'm2', inherit: true, enabled: true, disabledWindows: [] }, 'inherit:true → inherit:true 剥 enabled/disabledWindows');
+  assert.deepEqual(map.m1, { model: 'm1', inherit: false, enabled: false, windowsInherited: false, disabledWindows: [{ start: 120, end: 360, enabled: true }] }, 'inherit:false 带字段 → windowsInherited:false + 段对象（disabledWindows 归一；2026-12-09 段对象带 enabled 标志）');
+  assert.deepEqual(map.m2, { model: 'm2', inherit: true, enabled: true, windowsInherited: true, disabledWindows: [] }, 'inherit:true → inherit:true 剥 enabled/disabledWindows');
+  assert.deepEqual(map.m3, { model: 'm3', inherit: false, enabled: true, windowsInherited: true, disabledWindows: [] }, 'inherit:false 字段缺省 → windowsInherited:true（时段继承 provider，2026-12-10 语义解耦）');
   assert.equal(map[''], undefined, '空 model 项跳过');
   assert.deepEqual(api.initSwitchApis(null), {}, 'null/非法输入 → {}');
 });
 
-test('模型池：apiOverridesOf——编辑态字典 → 存储态数组；inherit:true 只存 model+inherit，inherit:false 带 enabled+格式化时段；码点序；跳过 stale', () => {
+test('模型池：apiOverridesOf——编辑态字典 → 存储态数组；inherit:true 只存 model+inherit，inherit:false 带 enabled+格式化时段；时段继承（windowsInherited:true 或未加过时段）不写 disabledWindows 字段，独立空数组保真写 []；码点序；跳过 stale', () => {
   const out = api.apiOverridesOf({
     m1: { model: 'm1', inherit: false, enabled: false, disabledWindows: [{ start: 120, end: 360 }, { start: 360, end: 720 }] },
     m2: { model: 'm2', inherit: true, enabled: true, disabledWindows: [] },
@@ -1347,6 +1349,16 @@ test('模型池：apiOverridesOf——编辑态字典 → 存储态数组；inhe
     { model: 'm3', inherit: false, enabled: true, disabledWindows: ['22:00-01:00'] },
   ], '码点序 m1<m2<m3；相邻段合并成一段；继承只存 model+inherit；跨零点格式化成 22:00-01:00；stale 项跳过');
   assert.deepEqual(api.apiOverridesOf({}), [], '空字典 → []');
+  const decoupled = api.apiOverridesOf({
+    a: { model: 'a', inherit: false, enabled: true, windowsInherited: true, disabledWindows: [] },
+    b: { model: 'b', inherit: false, enabled: false, windowsInherited: false, disabledWindows: null },
+    c: { model: 'c', inherit: false, enabled: true, windowsInherited: false, disabledWindows: [] },
+  });
+  assert.deepEqual(decoupled, [
+    { model: 'a', inherit: false, enabled: true },
+    { model: 'b', inherit: false, enabled: false },
+    { model: 'c', inherit: false, enabled: true, disabledWindows: [] },
+  ], '时段继承（windowsInherited:true）/切独立未加时段（windowsInherited:false+null）→ 不写 disabledWindows 字段（2026-12-10）；独立空数组 → 保真写 []（存在空数组≠缺字段）');
 });
 
 test('模型池：buildModelPoolPayload——apis 字典一并写入 payload（继承只存 model+inherit，独立存 enabled+时段）；无覆盖的 provider 不带 apis 字段', () => {
@@ -1363,21 +1375,45 @@ test('模型池：buildModelPoolPayload——apis 字典一并写入 payload（�
   ], 'apis 数组按码点序、独立带 enabled+格式化时段、继承只存 model+inherit；无覆盖 provider 不带 apis');
 });
 
-test('模型池：setApiOverrideInherit/Enabled/Windows——继承↔独立切换、独立态勾选与时段写入', () => {
+test('模型池：setApiOverrideEnabled/WindowsSource/Windows——可用性 ⊥ 时段来源两开关解耦（2026-12-10）：可用性可独立创建覆盖；切时段独立不写时段字段也不动可用性；时段写入不牵动可用性；切回时段继承保留可用性覆盖', () => {
   let rows = [{ provider: 'p1', enabled: true, disabledWindows: [], apis: {} }];
-  rows = api.setApiOverrideInherit(rows, 'p1', 'm1', false);
-  assert.deepEqual(rows[0].apis.m1, { model: 'm1', inherit: false, enabled: true, disabledWindows: [] }, '切独立新建默认启用、无时段');
+  // ① 可用性独立（无条目 → 创建覆盖；时段继承 provider，不写时段字段）
   rows = api.setApiOverrideEnabled(rows, 'p1', 'm1', false);
-  assert.equal(rows[0].apis.m1.enabled, false, '独立态勾选翻转');
+  assert.deepEqual(rows[0].apis.m1, { model: 'm1', inherit: false, enabled: false, windowsInherited: true, disabledWindows: null }, '可用性勾选创建覆盖：enabled:false + 时段继承（windowsInherited:true，disabledWindows:null＝从未有过自有时段）');
+  assert.deepEqual(api.apiOverridesOf(rows[0].apis), [{ model: 'm1', inherit: false, enabled: false }], '保存 payload：时段继承 → 不写 disabledWindows 字段');
+  // ② 切时段独立 → 可用性不动（工单新用例「切时段独立不改变可用性」）
+  rows = api.setApiOverrideWindowsSource(rows, 'p1', 'm1', true);
+  assert.equal(rows[0].apis.m1.windowsInherited, false, '时段切独立');
+  assert.equal(rows[0].apis.m1.enabled, false, '可用性保持 false（两开关互不牵动）');
+  assert.deepEqual(api.apiOverridesOf(rows[0].apis), [{ model: 'm1', inherit: false, enabled: false }], '切独立未加时段 → 保存仍不写时段字段（不得「继承变全天」，2026-12-10 防偷跑）');
+  // ③ 独立时段写入（enabled 不牵动）
   rows = api.setApiOverrideWindows(rows, 'p1', 'm1', [{ start: 120, end: 360 }]);
   assert.deepEqual(rows[0].apis.m1.disabledWindows, [{ start: 120, end: 360 }], '独立态时段写入');
-  rows = api.setApiOverrideInherit(rows, 'p1', 'm1', true);
-  assert.equal(rows[0].apis.m1.inherit, true, '切回继承 → inherit:true');
+  assert.equal(rows[0].apis.m1.enabled, false, '时段写入不牵动可用性（工单新用例「改可用性不牵动时段区」的反向对称面）');
+  assert.deepEqual(api.apiOverridesOf(rows[0].apis), [{ model: 'm1', inherit: false, enabled: false, disabledWindows: ['02:00-06:00'] }], '有自有时段 → 写字段');
+  // ④ 切回时段继承 → 保留可用性覆盖（脱钩），不写时段字段
+  rows = api.setApiOverrideWindowsSource(rows, 'p1', 'm1', false);
+  assert.equal(rows[0].apis.m1.windowsInherited, true, '时段切回继承');
+  assert.equal(rows[0].apis.m1.enabled, false, '可用性覆盖保留（两开关独立）');
+  assert.deepEqual(api.apiOverridesOf(rows[0].apis), [{ model: 'm1', inherit: false, enabled: false }], '切回继承 → 不写时段字段');
+  // ⑤ 幂等：时段已继承再切继承 → 原引用；时段已独立再切独立 → 原引用
+  const snapshot = JSON.stringify(rows);
+  assert.equal(JSON.stringify(api.setApiOverrideWindowsSource(rows, 'p1', 'm1', false)), snapshot, '时段已继承 → 原引用');
+  const independent = api.setApiOverrideWindowsSource(rows, 'p1', 'm1', true);
+  assert.equal(JSON.stringify(api.setApiOverrideWindowsSource(independent, 'p1', 'm1', true)), JSON.stringify(independent), '时段已独立 → 原引用');
+  // ⑥ 可用性翻转只动 enabled，时段来源与时段数据不动
   const before = JSON.stringify(rows);
-  rows = api.setApiOverrideEnabled(rows, 'p1', 'm1', false);
-  rows = api.setApiOverrideWindows(rows, 'p1', 'm1', [{ start: 0, end: 1440 }]);
-  assert.equal(JSON.stringify(rows), before, '继承态条目 enabled/时段不可改');
-  assert.equal(api.setApiOverrideInherit(rows, 'pX', 'm9', false), rows, '非目标 provider → 原引用');
+  rows = api.setApiOverrideEnabled(rows, 'p1', 'm1', true);
+  assert.equal(rows[0].apis.m1.enabled, true, '可用性勾选翻转');
+  assert.equal(rows[0].apis.m1.windowsInherited, true, '可用性翻转不动时段来源');
+  assert.notEqual(JSON.stringify(rows), before, 'enabled 确有变化');
+  // ⑦ 时段写入可对无条目行创建独立覆盖；非目标 provider → 原引用
+  let rows2 = [{ provider: 'p2', enabled: true, disabledWindows: [], apis: {} }];
+  rows2 = api.setApiOverrideWindows(rows2, 'p2', 'mx', [{ start: 0, end: 240 }]);
+  assert.deepEqual(rows2[0].apis.mx, { model: 'mx', inherit: false, enabled: true, windowsInherited: false, disabledWindows: [{ start: 0, end: 240 }] }, '时段写入创建独立覆盖条目');
+  assert.equal(api.setApiOverrideWindowsSource(rows, 'pX', 'm9', true), rows, '非目标 provider → 原引用');
+  assert.equal(api.setApiOverrideEnabled(rows, 'pX', 'm9', true), rows, '非目标 provider → 原引用');
+  assert.equal(api.setApiOverrideWindows(rows, 'pX', 'm9', []), rows, '非目标 provider → 原引用');
 });
 
 test('模型池：isProviderExpanded——覆盖优先；未覆盖按勾选状态取默认（勾选展开、未勾折叠）；不在表按未勾折叠', () => {
@@ -2581,12 +2617,12 @@ test('时段双形态 payload（2026-12-09）：启用段合并排序为字符�
   assert.deepEqual(apis[0].disabledWindows, ['02:00-06:00', { start: '12:00', end: '13:00', enabled: false }], 'API 级覆盖同口径');
 });
 
-test('总开关页两层（设计决定（2026-12-02））：provider 块头＋API 行（继承/独立、勾选、时间条）；勾选→默认展开、未勾→默认折叠；继承态只读镜像；provider 未勾时 API 行灰；折叠覆盖记住用户选择', () => {
+test('总开关页两层·两开关解耦（2026-12-10）：可用性勾选只管可用（无覆盖镜像 provider、可点按创建覆盖）；时段来源开关在时段区标题旁只管时段；provider 块头＋API 行；勾选→默认展开、未勾→默认折叠；provider 总闸关只灰可用性、时段区仍可操作；停用段灰显；折叠覆盖记住用户选择', () => {
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.activeTab] = { value: 'switches' };
   harness.cells[index.apiSwitches] = { value: [
-    { provider: 'p1', enabled: true, disabledWindows: [], apis: { m1b: { model: 'm1b', inherit: false, enabled: false, disabledWindows: [] } } },
+    { provider: 'p1', enabled: true, disabledWindows: [], apis: { m1b: { model: 'm1b', inherit: false, enabled: false, windowsInherited: false, disabledWindows: [{ start: 120, end: 360, enabled: false }] } } },
     { provider: 'p2', enabled: false, disabledWindows: [], apis: {} },
   ] };
   harness.cells[index.providers] = { value: [
@@ -2601,41 +2637,72 @@ test('总开关页两层（设计决定（2026-12-02））：provider 块头＋A
   assert.equal(rows[0].p['data-expanded'], 'true', 'p1 勾选 → 默认展开');
   assert.equal(rows[1].p['data-expanded'], 'false', 'p2 未勾 → 默认折叠');
   const counts = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-api-count');
-  assert.deepEqual(counts.map((c) => c.p.children), ['2 个 API，1 个独立', '1 个 API，0 个独立'], 'p1 有 2 个 API（m1 继承 + m1b 独立）、p2 有 1 个 API 全继承');
+  assert.deepEqual(counts.map((c) => c.p.children), ['2 个 API，1 个独立', '1 个 API，0 个独立'], 'p1 有 2 个 API（m1 无覆盖 + m1b 独立覆盖）、p2 有 1 个 API 全无覆盖');
   assert.ok(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-list' && n.p['data-provider'] === 'p1'), 'p1 展开 → 有 api-list');
   const apiRows = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-row');
   assert.deepEqual(apiRows.map((r) => r.p['data-model']), ['m1', 'm1b'], 'p1 的 API 行 m1/m1b（p2 折叠不渲染）');
   assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-list' && n.p['data-provider'] === 'p2').length, 0, 'p2 折叠 → 无 api-list');
-  const m1Inherit = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-inherit-checkbox' && n.p['data-model'] === 'm1');
-  assert.equal(m1Inherit.p.checked, true, 'm1 无覆盖 → 继承（inherit-checkbox 勾选）');
+  // —— m1：无覆盖 → 可用性镜像 provider（可点按）；时段继承（checkbox 勾选、位于时段区） ——
   const m1Check = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-checkbox' && n.p['data-model'] === 'm1');
-  assert.equal(m1Check.p.checked, true, '继承态勾选镜像 provider enabled=true');
-  assert.equal(m1Check.p.disabled, true, '继承态勾选只读（disabled）');
-  assert.equal(m1Check.p.title, '继承自 provider（总开关）');
-  const m1bInherit = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-inherit-checkbox' && n.p['data-model'] === 'm1b');
-  assert.equal(m1bInherit.p.checked, false, 'm1b 有独立覆盖 → 独立（inherit-checkbox 未勾）');
+  assert.equal(m1Check.p.checked, true, 'm1 可用性镜像 provider enabled=true（无覆盖态）');
+  assert.equal(m1Check.p.disabled, false, 'm1 可用性勾选可点按（无覆盖也可创建独立覆盖——与时段来源脱钩，2026-12-10）');
+  const m1Inherit = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-inherit-checkbox' && n.p['data-model'] === 'm1');
+  assert.equal(m1Inherit.p.checked, true, 'm1 时段继承 provider（时段来源开关勾选）');
+  assert.equal(m1Inherit.p.disabled, false, '时段来源开关可用（可用性状态不影响它）');
+  assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-row' && n.p['data-model'] === 'm1').p['data-windows-inherit'], 'true', 'm1 行 data-windows-inherit=true');
+  // —— 工单新用例①：切时段独立 → 可用性勾选不变 ——
+  m1Inherit.p.onChange({ target: { checked: false } });
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].apis.m1, { model: 'm1', inherit: false, enabled: true, windowsInherited: false, disabledWindows: null }, 'm1 切时段独立 → 新建覆盖 {inherit:false, enabled:true(镜像), windowsInherited:false, disabledWindows:null}（不写时段字段，2026-12-10）');
+  assert.equal(harness.cells[index.apiSwitches].value[0].apis.m1.enabled, true, '切时段独立不改可用性');
+  tree = renderModelDialog(harness);
+  const m1After = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-checkbox' && n.p['data-model'] === 'm1');
+  assert.equal(m1After.p.checked, true, '重渲染后 m1 可用性勾选仍 true（切时段独立→可用性不变）');
+  assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-row' && n.p['data-model'] === 'm1').p['data-windows-inherit'], 'false', 'm1 行 data-windows-inherit=false');
+  assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-add-segment' && n.p['data-model'] === 'm1').length, 1, '时段独立态出现「+ 禁用时段」按钮');
+  // —— 工单新用例②：改可用性不牵动时段区 ——
   const m1bCheck = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-checkbox' && n.p['data-model'] === 'm1b');
-  assert.equal(m1bCheck.p.checked, false, '独立态勾选取自身 enabled=false');
-  assert.equal(m1bCheck.p.disabled, false, '独立态勾选可编辑');
-  assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-add-segment' && n.p['data-model'] === 'm1b').length, 1, '独立态 API 行有时间条「+ 禁用时段」');
+  assert.equal(m1bCheck.p.checked, false, 'm1b 独立态勾选取自身 enabled=false');
+  assert.equal(m1bCheck.p.disabled, false, 'm1b 可用性可编辑');
+  const m1bInherit = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-inherit-checkbox' && n.p['data-model'] === 'm1b');
+  assert.equal(m1bInherit.p.checked, false, 'm1b 时段独立（时段来源开关未勾）');
   m1bCheck.p.onChange({ target: { checked: true } });
   assert.equal(harness.cells[index.apiSwitches].value[0].apis.m1b.enabled, true, '独立态勾选 → 写回自身 enabled');
+  assert.equal(harness.cells[index.apiSwitches].value[0].apis.m1b.windowsInherited, false, '改可用性不动时段来源');
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0].apis.m1b.disabledWindows, [{ start: 120, end: 360, enabled: false }], '改可用性不动时段数据（工单新用例②）');
   assert.equal(harness.cells[index.dirty].value, true, '改动置脏');
-  m1Inherit.p.onChange({ target: { checked: false } });
-  assert.deepEqual(harness.cells[index.apiSwitches].value[0].apis.m1, { model: 'm1', inherit: false, enabled: true, disabledWindows: [] }, 'm1 切独立 → 新建默认 {inherit:false, enabled:true, disabledWindows:[]}');
+  // —— 停用段灰显（工单新用例④：绿底斜杠停用态＋「已停用」标记＝不生效语义） ——
+  tree = renderModelDialog(harness);
+  const stoppedTag = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-disabled-tag');
+  assert.ok(stoppedTag, 'm1b 停用段渲染「已停用」标记（本树内仅此一处停用段）');
+  assert.ok(stoppedTag.p.title.includes('不参与判定'), '停用标记 title 说明「不参与判定（不生效）」');
+  const m1bChipToggle = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-toggle' && n.p['data-model'] === 'm1b');
+  assert.equal(m1bChipToggle.p.checked, false, '停用段复选框未勾（停用态）');
+  // —— 工单新用例③：provider 关总闸 → 只灰可用性展示，时段区仍可操作 ——
+  harness.cells[index.expandedOverrides] = { value: { p2: true } };
+  tree = renderModelDialog(harness);
+  const p2api = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-row' && n.p['data-provider'] === 'p2');
+  assert.equal(p2api.length, 1, '用户展开 p2 → 渲染 m2 API 行');
+  assert.equal(p2api[0].p.style.opacity, undefined, 'provider 未勾 → 行整体不再压暗（只灰可用性展示，2026-12-10）');
+  const m2Check = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-checkbox' && n.p['data-model'] === 'm2');
+  assert.equal(m2Check.p.checked, false, 'provider 关 → m2 可用性展示为不可用');
+  assert.equal(m2Check.p.disabled, true, 'provider 关 → m2 可用性勾选禁用（总闸语义）');
+  assert.equal(m2Check.p.style.opacity, 0.45, 'provider 关 → m2 可用性勾选灰显');
+  const m2Inherit = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-inherit-checkbox' && n.p['data-model'] === 'm2');
+  assert.equal(m2Inherit.p.checked, true, 'provider 关 → m2 时段仍显示继承');
+  assert.equal(m2Inherit.p.disabled, false, 'provider 关 → m2 时段来源开关仍可操作（配置与生效分离）');
+  m2Inherit.p.onChange({ target: { checked: false } });
+  assert.equal(harness.cells[index.apiSwitches].value[1].apis.m2.windowsInherited, false, 'provider 关 → 时段区仍可切独立（工单新用例③）');
+  // —— m1 切回时段继承 → 覆盖保留、可用性不受影响 ——
   tree = renderModelDialog(harness);
   findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-inherit-checkbox' && n.p['data-model'] === 'm1').p.onChange({ target: { checked: true } });
-  assert.equal(harness.cells[index.apiSwitches].value[0].apis.m1.inherit, true, 'm1 切回继承 → inherit:true');
+  assert.equal(harness.cells[index.apiSwitches].value[0].apis.m1.windowsInherited, true, 'm1 切回时段继承 → windowsInherited:true');
+  assert.equal(harness.cells[index.apiSwitches].value[0].apis.m1.inherit, false, '切回时段继承保留可用性覆盖（不整行回继承，2026-12-10 脱钩）');
+  // —— 折叠覆盖记住用户选择（原结构断言保留） ——
   tree = renderModelDialog(harness);
   findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-collapse' && n.p['data-provider'] === 'p1').p.onClick();
   assert.equal(harness.cells[index.expandedOverrides].value.p1, false, '手动折叠 p1 → 记录覆盖 false');
   tree = renderModelDialog(harness);
   assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-list' && n.p['data-provider'] === 'p1'), undefined, '折叠后 p1 API 行隐藏');
-  harness.cells[index.expandedOverrides] = { value: { p2: true } };
-  tree = renderModelDialog(harness);
-  const p2api = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-row' && n.p['data-provider'] === 'p2');
-  assert.equal(p2api.length, 1, '用户展开 p2 → 渲染 m2 API 行');
-  assert.equal(p2api[0].p.style.opacity, '0.45', 'provider 未勾 → API 行灰（总闸关，独立/继承都灰）');
 });
 
 test('总开关页：payload 含 apis（继承只存 model+inherit、独立存 enabled+时段）——保存模型池时一并写入', () => {

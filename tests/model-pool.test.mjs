@@ -18,6 +18,7 @@ import {
   createModelPoolStore,
   createPresetTaskMapStore,
   validateModelPool,
+  normalizeApiOverrides,
   validatePresetTaskMap,
   normalizePresetTaskMap,
   validateTimeWindow,
@@ -684,6 +685,36 @@ test('validateModelPool / normalizeModelPool：apis（API 级覆盖，设计决�
   ] }], 'inherit:true 剥 enabled/disabledWindows；inherit:false 段相邻合并格式化；apis 保序（m1<m2）');
   const none = normalizeModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true }] }));
   assert.equal(Object.prototype.hasOwnProperty.call(none.data.apiSwitches[0], 'apis'), false, '无 apis 字段 → 不输出 apis');
+});
+
+test('normalizeApiOverrides 时段字段保真（2026-12-10 语义解耦）：inherit=false 缺 disabledWindows 字段 → 输出不带该键（＝时段继承 provider，旧实现会发明空数组，本用例对旧代码红）；空数组 → 保留空数组（存在空数组≠缺字段）；validate 两种形态都放行', () => {
+  const out = normalizeApiOverrides([
+    { model: 'm1', inherit: false, enabled: true }, // 字段缺省 → 时段继承 provider
+    { model: 'm2', inherit: false, enabled: false, disabledWindows: [] }, // 字段存在空数组 → 独立且无自有时段
+    { model: 'm3', inherit: false, enabled: true, disabledWindows: ['02:00-06:00'] },
+  ]).apis;
+  assert.deepEqual(out, [
+    { model: 'm1', inherit: false, enabled: true },
+    { model: 'm2', inherit: false, enabled: false, disabledWindows: [] },
+    { model: 'm3', inherit: false, enabled: true, disabledWindows: ['02:00-06:00'] },
+  ], '缺字段 → 不发明键；空数组 → 保真写回；有时段 → 归一');
+  assert.equal(Object.hasOwn(out[0], 'disabledWindows'), false, 'm1 输出无 disabledWindows 键（保真缺省＝继承）');
+  assert.equal(Object.hasOwn(out[1], 'disabledWindows'), true, 'm2 输出保留 disabledWindows 键（保真空数组）');
+  assert.equal(validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, apis: [{ model: 'm1', inherit: false, enabled: true }] }] })).ok, true, 'validate：字段缺省合法（时段继承 provider）');
+});
+
+test('存储往返（2026-12-10 语义解耦）：inherit=false 无 disabledWindows 字段的条目经 store.set → 盘上 JSON 仍无该键（旧行为发明空数组即红）；已有空数组不漂移', async () => {
+  const dir = tmpDir();
+  const statePath = path.join(dir, 'mp-absent-win.json');
+  const store = createModelPoolStore({ statePath });
+  const r = await store.set({ apiSwitches: [{ provider: 'p1', enabled: true, disabledWindows: [], apis: [{ model: 'mA', inherit: false, enabled: false }] }], pools: { logic: [], normal: [], multimodal: [] } });
+  assert.equal(r.ok, true, JSON.stringify(r.errors ?? []));
+  const onDisk = JSON.parse(nodeFs.readFileSync(statePath, 'utf8')).modelPool.apiSwitches[0].apis[0];
+  assert.deepEqual(Object.keys(onDisk).sort(), ['enabled', 'inherit', 'model'], '盘上条目只有 model/inherit/enabled 三键——字段缺省保真（不发明 disabledWindows 空数组）');
+  const r2 = await store.set({ apiSwitches: [{ provider: 'p1', enabled: true, disabledWindows: [], apis: [{ model: 'mA', inherit: false, enabled: true, disabledWindows: [] }] }], pools: { logic: [], normal: [], multimodal: [] } });
+  assert.equal(r2.ok, true, JSON.stringify(r2.errors ?? []));
+  const onDisk2 = JSON.parse(nodeFs.readFileSync(statePath, 'utf8')).modelPool.apiSwitches[0].apis[0];
+  assert.deepEqual(onDisk2.disabledWindows, [], '已有空数组 → 保留空数组（存量配置不漂移、不删除）');
 });
 
 test('computeCandidates（disabledWindows 口径）：落在禁用段的 provider 剔除记 outside-window；旧 window 数据同口径', () => {
