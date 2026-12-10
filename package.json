@@ -37,7 +37,7 @@
     }
   },
   "scripts": {
-    "test": "node tests/state-path.test.mjs && node tests/pool.test.mjs && node tests/model-pool.test.mjs && node tests/api.test.mjs && node tests/config-signal.test.mjs && node tests/client.test.mjs && node tests/client-activation.test.mjs && node tests/adapter/api-pool.test.mjs && node tests/adapter/plugin-shell.test.mjs && node tests/adapter/no-retry-append.test.mjs && node tests/adapter/memory-guard.test.mjs && node tests/adapter/active-comm.test.mjs && node tests/adapter/seat-role.test.mjs",
+    "test": "node tests/state-path.test.mjs && node tests/pool.test.mjs && node tests/model-pool.test.mjs && node tests/api.test.mjs && node tests/config-signal.test.mjs && node tests/client.test.mjs && node tests/client-activation.test.mjs && node tests/adapter/api-pool.test.mjs && node tests/adapter/plugin-shell.test.mjs && node tests/adapter/no-retry-append.test.mjs && node tests/adapter/memory-guard.test.mjs && node tests/adapter/active-comm.test.mjs && node tests/adapter/kick-schedule.test.mjs && node tests/adapter/parent-chain.attach.test.mjs && node tests/adapter/seat-role.test.mjs",
     "test:core": "node tests/adapter/hook-core.test.mjs",
     "test:isolated": "pwsh -NoProfile -File scripts/test-isolated.ps1"
   },
