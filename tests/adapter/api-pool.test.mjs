@@ -1857,6 +1857,57 @@ test('T24-3 planCandidates（queuePlanOf 消费面）：左档 provider 的池�
   assert.ok(plan2.excludedBySwitch.some((e) => e.provider === 'blk' && e.reason === 'hard-disabled'), '兜底层同样记 hard-disabled');
 });
 
+test('T24-4 B11③ 判定序缺口（复验席 b-verdict-harness 2026-12-10）：中档 enabled:false 短路不得吞掉时段判定——中档+now 落禁用段内 → outside-window（手选不可救，既定裁决 2026-12-02「手选不能 override 禁用时段」）；段外 → disabled（手选可救 manual-override 不回归）；provider 级与 API 独立层各判一（时段来源沿用 task-23 语义表）；左档先于时段短路不回归；右档正常时段判定不回归', () => {
+  const m = (h, mm = 0) => h * 60 + mm;
+  // ① B11③ 本体（修复前红）：provider 中档 + 禁用段 00:00-23:59（600 必在内）→ outside-window；手选不可救
+  const midAllDay = api.switchTableOf({ apiSwitches: [{ provider: 'mid', enabled: false, disabledWindows: ['00:00-23:59'] }] });
+  assert.deepEqual(api.switchVerdictOf(midAllDay, 'mid', 600), { allowed: false, reason: 'outside-window' }, 'provider 中档+段内 → outside-window（修复前 disabled=手选可救，即缺口）');
+  assert.deepEqual(api.manualPickAvailability(midAllDay, { provider: 'mid', model: 'm1' }, 600), { available: false, reason: 'outside-window' }, '中档段内手选 available:false（手选不能 override 禁用时段）');
+  // ② 中档+段外 → disabled（手选可救，不回归）
+  const midLunch = api.switchTableOf({ apiSwitches: [{ provider: 'mid', enabled: false, disabledWindows: ['12:00-13:00'] }] });
+  assert.deepEqual(api.switchVerdictOf(midLunch, 'mid', 600), { allowed: false, reason: 'disabled' }, '中档 10:00 段外 → disabled（维持手选可救）');
+  assert.deepEqual(api.manualPickAvailability(midLunch, { provider: 'mid', model: 'm1' }, 600), { available: true, reason: 'manual-override:disabled' }, '中档段外手选 override 可用（2026-12-02 口径不回归）');
+  // ③ provider 级中档+provider 时段段内 → 同样 outside-window（API 无覆盖/继承跟 provider 判定）
+  const midApis = api.switchTableOf({ apiSwitches: [{ provider: 'mid', enabled: false, disabledWindows: ['00:00-23:59'], apis: [{ model: 'own-true', inherit: false, enabled: true, disabledWindows: [] }] }] });
+  assert.deepEqual(api.apiSwitchVerdictOf(midApis, { provider: 'mid', model: 'm1' }, 600), { allowed: false, reason: 'outside-window' }, '中档 provider（无覆盖行）+段内 → outside-window');
+  assert.deepEqual(api.manualPickAvailability(midApis, { provider: 'mid', model: 'm1' }, 600), { available: false, reason: 'outside-window' }, '同上手选不可救');
+  assert.deepEqual(api.apiSwitchVerdictOf(midApis, { provider: 'mid', model: 'own-true' }, 600), { allowed: false, reason: 'outside-window' }, '中档总闸时段对独立 true 行先挡（总闸口径不变，reason 升为 outside-window）');
+  // ④ API 独立中档+自己禁用段内（provider 右档无时段）→ outside-window；手选不可救（修复前红：disabled 手选可救）
+  const apiMidWin = api.switchTableOf({ apiSwitches: [{ provider: 'p', enabled: true, disabledWindows: [], apis: [
+    { model: 'own-off-win', inherit: false, enabled: false, disabledWindows: ['00:00-23:59'] },
+    { model: 'own-off-out', inherit: false, enabled: false, disabledWindows: ['12:00-13:00'] },
+    { model: 'own-off-inherit', inherit: false, enabled: false }, // 字段缺省＝时段继承 provider（task-23 语义表）
+  ] }] });
+  assert.deepEqual(api.apiSwitchVerdictOf(apiMidWin, { provider: 'p', model: 'own-off-win' }, 600), { allowed: false, reason: 'outside-window' }, 'API 独立中档+自己段内 → outside-window');
+  assert.deepEqual(api.manualPickAvailability(apiMidWin, { provider: 'p', model: 'own-off-win' }, 600), { available: false, reason: 'outside-window' }, '同上手选不可救');
+  assert.deepEqual(api.apiSwitchVerdictOf(apiMidWin, { provider: 'p', model: 'own-off-out' }, 600), { allowed: false, reason: 'disabled' }, 'API 独立中档+自己段外 → disabled（手选可救不回归）');
+  assert.deepEqual(api.manualPickAvailability(apiMidWin, { provider: 'p', model: 'own-off-out' }, 600), { available: true, reason: 'manual-override:disabled' }, '段外手选 override 不回归');
+  // ⑤ API 独立中档+时段继承 provider：provider 时段由总闸先挡（段内→outside-window），段外→disabled（手选可救）
+  assert.deepEqual(api.apiSwitchVerdictOf(apiMidWin, { provider: 'p', model: 'own-off-inherit' }, 600), { allowed: false, reason: 'disabled' }, '独立中档+时段继承：provider 此刻无段 → disabled（手选可救）');
+  const apiMidWinP = api.switchTableOf({ apiSwitches: [{ provider: 'p', enabled: true, disabledWindows: ['12:00-13:00'], apis: [
+    { model: 'own-off-inherit', inherit: false, enabled: false },
+  ] }] });
+  assert.deepEqual(api.apiSwitchVerdictOf(apiMidWinP, { provider: 'p', model: 'own-off-inherit' }, m(12, 30)), { allowed: false, reason: 'outside-window' }, '独立中档+时段继承：provider 段内 → 总闸先挡 outside-window（手选不可救）');
+  assert.deepEqual(api.apiSwitchVerdictOf(apiMidWinP, { provider: 'p', model: 'own-off-inherit' }, 600), { allowed: false, reason: 'disabled' }, '独立中档+时段继承：provider 段外 → disabled（手选可救）');
+  // ⑥ 中档+非法时段 → invalid-window（与右档同映射：时段非法不放行，手选不可救）
+  const midBroken = api.switchTableOf({ apiSwitches: [{ provider: 'mid', enabled: false, disabledWindows: ['02:00-02:00'] }] });
+  assert.deepEqual(api.switchVerdictOf(midBroken, 'mid', 600), { allowed: false, reason: 'invalid-window' }, '中档+非法段 → invalid-window（与右档 M4b 同口径）');
+  assert.deepEqual(api.manualPickAvailability(midBroken, { provider: 'mid', model: 'm1' }, 600), { available: false, reason: 'invalid-window' }, '非法段手选不可救');
+  // ⑦ 左档+时段 → 仍 hard-disabled（左档先于时段短路，不回归）
+  const blkWin = api.switchTableOf({ apiSwitches: [{ provider: 'blk', enabled: 'blocked', disabledWindows: ['00:00-23:59'] }] });
+  assert.deepEqual(api.switchVerdictOf(blkWin, 'blk', 600), { allowed: false, reason: 'hard-disabled' }, '左档+段内 → hard-disabled（不报 outside-window）');
+  assert.deepEqual(api.manualPickAvailability(blkWin, { provider: 'blk', model: 'm1' }, 600), { available: false, reason: 'hard-disabled' }, '左档手选不可救（不回归）');
+  // ⑧ 右档+时段段内 → outside-window（既有行为不回归）；段外 → on
+  const onLunch = api.switchTableOf({ apiSwitches: [{ provider: 'on', enabled: true, disabledWindows: ['12:00-13:00'] }] });
+  assert.deepEqual(api.switchVerdictOf(onLunch, 'on', m(12, 30)), { allowed: false, reason: 'outside-window' }, '右档段内 → outside-window（既有）');
+  assert.deepEqual(api.switchVerdictOf(onLunch, 'on', 600), { allowed: true, reason: 'on' }, '右档段外 → on（既有）');
+  // ⑨ 消费面：planCandidates 对中档 provider 的池行——段内排除 reason=outside-window，段外排除 reason=disabled（自动候选剔除不变，仅 reason 可观测值随判定精化）
+  const planIn = api.planCandidates({ taskKind: 'normal', modelPool: { pools: { normal: [{ provider: 'mid', model: 'm1' }], logic: [], multimodal: [] } }, switchTable: midAllDay, nowMinute: 600 });
+  assert.ok(planIn.excludedBySwitch.some((e) => e.provider === 'mid' && e.reason === 'outside-window'), '池行中档段内：excluded reason=outside-window');
+  const planOut = api.planCandidates({ taskKind: 'normal', modelPool: { pools: { normal: [{ provider: 'mid', model: 'm1' }], logic: [], multimodal: [] } }, switchTable: midLunch, nowMinute: 600 });
+  assert.ok(planOut.excludedBySwitch.some((e) => e.provider === 'mid' && e.reason === 'disabled'), '池行中档段外：excluded reason=disabled');
+});
+
 test('清理: 删除临时目录', () => {
   fs.rmSync(TMP_BASE, { recursive: true, force: true });
   fs.rmSync(PROFILE_DIR, { recursive: true, force: true });

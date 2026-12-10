@@ -3559,6 +3559,55 @@ test('生效预览：空开关表→全部可用（与服务端 computeCandidate
   assert.match(countText, /可用 0 \/ 共 1/, '计数文案照旧（可用 0 / 共 1；差值原因由排除行表达）');
 });
 
+test('生效预览（缺陷3 修复，2026-12-10 复验 b8-confirm.json 回归）：API 级左档进 excludedRows 带「彻底禁用」；API 级中档/右档口径', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.activeTab] = { value: 'preview' };
+  harness.cells[index.pools] = { value: {
+    logic: [
+      { provider: 'test-x', model: 'm' },
+      { provider: 'test-y', model: 'm' },
+      { provider: 'test-z', model: 'm' },
+    ],
+    normal: [],
+    multimodal: [],
+  } };
+  // b8 实证形态：provider 级 test-x 中档关、test-y 右档但其 API m 独立左档（API 级覆盖）、test-z provider 左档——
+  // 修复前预览只按 provider 级过滤，test-y·m 误列可用（「可用 1 / 共 3」）。
+  harness.cells[index.apiSwitches] = { value: [
+    { provider: 'test-x', enabled: false, disabledWindows: [] },
+    { provider: 'test-y', enabled: true, disabledWindows: [], apis: [{ model: 'm', inherit: false, enabled: 'blocked' }] },
+    { provider: 'test-z', enabled: 'blocked', disabledWindows: [] },
+  ] };
+  let tree = renderModelDialog(harness);
+  let cards = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preview-card');
+  assert.equal(findAll(cards[0], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row').length, 0, '可用清单为空：API 级左档的 test-y·m 不再误列可用（b8 实证「可用 1」反转为 0）');
+  const excluded = findAll(cards[0], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row-excluded');
+  assert.deepEqual(excluded.map((r) => r.p['data-provider']), ['test-x', 'test-y', 'test-z'], '三行全进排除区（保池序）');
+  const yRow = excluded.find((r) => r.p['data-provider'] === 'test-y');
+  assert.match(texts(yRow).join(' '), /彻底禁用/, 'API 级左档徽标「彻底禁用」（修复前按 provider 级误判可用）');
+  assert.equal(yRow.p.style.opacity, 0.5, '排除行灰显');
+  const countText = texts(findNode(cards[0], (n) => n.p?.['data-dsh-model-pool'] === 'preview-count')).join('');
+  assert.match(countText, /可用 0 \/ 共 3/, '计数「可用 0 / 共 3」');
+  // 第二形态：API 级中档带独立全天生效时段 → 徽标「非时段」（与服务端 outside-window 手选不可救同口径）；
+  // API 级右档（inherit:false, true）→ 可用；字段缺省＝时段继承 provider（总闸已过＝无段可挡）。
+  harness.cells[index.pools] = { value: { logic: [{ provider: 'test-y', model: 'm' }, { provider: 'test-y', model: 'm2' }], normal: [], multimodal: [] } };
+  harness.cells[index.apiSwitches] = { value: [
+    { provider: 'test-y', enabled: true, disabledWindows: [], apis: [
+      { model: 'm', inherit: false, enabled: false, disabledWindows: ['00:00-24:00'] },
+      { model: 'm2', inherit: false, enabled: true },
+    ] },
+  ] };
+  tree = renderModelDialog(harness);
+  cards = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preview-card');
+  const usable2 = findAll(cards[0], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row');
+  assert.equal(usable2.length, 1, 'API 级右档 m2 可用');
+  assert.match(texts(usable2[0]).join(' '), /test-y · m2/, '可用的那条是 m2');
+  const excluded2 = findAll(cards[0], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row-excluded');
+  assert.equal(excluded2.length, 1, 'API 级中档 m 进排除区');
+  assert.match(texts(excluded2[0]).join(' '), /非时段/, 'API 级中档带独立生效时段 → 徽标「非时段」');
+});
+
 test('易用性：改动后底部出现未保存提示；有脏改动时取消需确认；保存成功后 dirty 复位', async () => {
   const harness = createHookHarness();
   const index = modelDialogCells();

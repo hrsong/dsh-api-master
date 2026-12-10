@@ -2225,6 +2225,153 @@ test('UDG-5b 回归（2026-12-07 队外根因）：last-winner 记忆在手选 c
   }
 });
 
+/* ---------- 缺陷1（高）左档 hard-disabled 手选直通修复回归（2026-12-10；复验席 result-behavior2 B9/B11/B12 实证） ----------
+ * 用户裁决「×＝彻底不可用（包括手选也不可用）」：manualRowHit 例外表与 maintainQueue reasons 映射此前只认
+ * outside-window/invalid-window，hard-disabled（enabled:'blocked'，api-pool.mjs switchVerdictOf 判）落进
+ * 「手选可 override」分支 → intercept 直通被禁模型（mock 观测 /x/ 命中）。本组锁死三层：
+ *   HB-1 叶子判定（plan 行自带 reason）；HB-2 队列维护（maintainQueue reasons Map 映射）；
+ *   HB-3 路由级既定效果——断言「实际打到哪个 provider」而非判定函数返回值（Q29 教训）；
+ *   HB-4 中档（enabled:false 段外）手选可 override 不回归（复验 B10）；HB-5 outside-window 手选不 override 路由级不回归。
+ * 测前/测后把 api-pool 全局 reader 还原（其余用例假设无池配置 fail-open）。 */
+test('HB-1 手选行 reason=hard-disabled（左档）→ manualRowHit 拦截（×＝彻底不可用，含手选）', () => {
+  const queue = [{ api: { provider: 'glm-team', model: 'glm-5.4' }, source: 'request-payload', available: false, reason: 'hard-disabled' }];
+  assert.equal(h.manualRowHit(queue, { provider: 'glm-team', model: 'glm-5.4' }), false, '左档与禁用时段同级：手选不可 override');
+});
+test('HB-2 队列级（缺陷1 根因②）：provider 左档手选 → maintainQueue reasons 映射含 hard-disabled、manualRowHit=false、可用项顺位', async () => {
+  const apiMod = await import('../../lib/adapter/api-pool.mjs');
+  const prev = apiMod.getPoolReader();
+  const rtLead = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [{ id: 'hb2-lead', header: { id: 'hb2-lead', isSeeded: false } }] } : undefined) } };
+  const ctx = () => ({ identity: { kind: 'lead', sessionId: 'hb2-lead' }, isMainDialogue: true, requestApi: { provider: 'test-x', model: 'm' }, rt: rtLead });
+  try {
+    h.writeState({ mainApis: {} });
+    h.saveRegistry([]);
+    apiMod.setPoolReader({
+      sessionAllowSet: () => null,
+      modelPool: () => ({ apiSwitches: [
+        { provider: 'test-x', enabled: 'blocked', disabledWindows: [] },
+        { provider: 'test-y', enabled: true, disabledWindows: [] },
+      ], pools: { logic: [], normal: [{ provider: 'test-x', model: 'm' }, { provider: 'test-y', model: 'm' }], multimodal: [] } }),
+      presetTaskMap: () => ({}),
+      nowMinute: () => 12 * 60,
+    });
+    const q = h.maintainQueue(ctx());
+    const row = q.find((e) => h.keyOf(e) === 'test-x::m');
+    assert.ok(row, '左档手选仍在队列里（占位稳定）');
+    assert.equal(row.available, false, '左档行 available=false');
+    assert.equal(h.queueSourcesOf(q)['test-x::m'], undefined, '左档行不进来源表（尝试顺序不含它）');
+    assert.equal(q.reasons instanceof Map ? q.reasons.get('test-x::m') : undefined, 'hard-disabled', 'reasons 映射把左档判定传给入口（维护②层）');
+    assert.equal(h.manualRowHit(q, { provider: 'test-x', model: 'm' }), false, '手选左档 → 队内但不直通（修复前此处=true＝直通被禁模型）');
+    assert.deepEqual(q.filter((e) => e.available).map((e) => h.keyOf(e)), ['test-y::m'], '可用项顺位到下一个候选');
+  } finally {
+    apiMod.setPoolReader(prev);
+    h.writeState({ mainApis: {} });
+    h.saveRegistry([]);
+  }
+});
+test('HB-3 路由级既定效果（缺陷1）：手选左档 test-x → 请求不得打到 test-x，顺位打到 test-y（断言实际 provider）', async () => {
+  const apiMod = await import('../../lib/adapter/api-pool.mjs');
+  const prevReader = apiMod.getPoolReader();
+  fs.rmSync(LEDGER_TMP, { force: true });
+  try {
+    h.saveRegistry([]);
+    h.writeState({ mainApis: {} });
+    apiMod.setPoolReader({
+      sessionAllowSet: () => null,
+      modelPool: () => ({ apiSwitches: [
+        { provider: 'test-x', enabled: 'blocked', disabledWindows: [] },
+        { provider: 'test-y', enabled: true, disabledWindows: [] },
+      ], pools: { logic: [], normal: [{ provider: 'test-x', model: 'm' }, { provider: 'test-y', model: 'm' }], multimodal: [] } }),
+      presetTaskMap: () => ({}),
+      nowMinute: () => 12 * 60,
+    });
+    const rt = { ctx: { get: (n) => {
+      if (n === 'sessions') return { list: () => [{ id: 'hb3-lead', header: { id: 'hb3-lead' } }] };
+      if (n === 'agents') return { get: () => ({ model: { current: () => ({ provider: 'test-x', model: 'm' }) } }) };
+      return undefined;
+    } } };
+    const sent = [];
+    const next = async (p) => { sent.push(`${p.provider}::${p.model}`); return iterOf([okChunk, stopChunk]); };
+    const res = await h.intercept({ provider: 'test-x', model: 'm', sessionId: 'hb3-lead' }, next, rt, null, { sleepMs: 5, firstChunkTimeoutMs: 200, ledgerFile: LEDGER_TMP, preLoopDelayMs: 0 });
+    const out = [];
+    for await (const c of res) out.push(c);
+    assert.deepEqual(out, [okChunk, stopChunk], '顺位后请求正常完成');
+    assert.ok(sent.length >= 1, '请求已真实发出');
+    assert.equal(sent[0], 'test-y::m', `既定效果：首发必须顺位到 test-y（实际 ${sent[0]}）——左档手选不得直通被禁模型`);
+    assert.equal(sent.filter((s) => s.startsWith('test-x')).length, 0, '任何一次发送都不打到被禁的 test-x');
+  } finally {
+    apiMod.setPoolReader(prevReader);
+    h.writeState({});
+    h.saveRegistry([]);
+  }
+});
+test('HB-4 路由级不回归（复验 B10）：中档（enabled:false 段外）手选可 override，请求真实打到 test-x', async () => {
+  const apiMod = await import('../../lib/adapter/api-pool.mjs');
+  const prevReader = apiMod.getPoolReader();
+  fs.rmSync(LEDGER_TMP, { force: true });
+  try {
+    h.saveRegistry([]);
+    h.writeState({ mainApis: {} });
+    apiMod.setPoolReader({
+      sessionAllowSet: () => null,
+      modelPool: () => ({ apiSwitches: [
+        { provider: 'test-x', enabled: false, disabledWindows: [] },
+        { provider: 'test-y', enabled: true, disabledWindows: [] },
+      ], pools: { logic: [], normal: [{ provider: 'test-x', model: 'm' }, { provider: 'test-y', model: 'm' }], multimodal: [] } }),
+      presetTaskMap: () => ({}),
+      nowMinute: () => 12 * 60,
+    });
+    const rt = { ctx: { get: (n) => {
+      if (n === 'sessions') return { list: () => [{ id: 'hb4-lead', header: { id: 'hb4-lead' } }] };
+      if (n === 'agents') return { get: () => ({ model: { current: () => ({ provider: 'test-x', model: 'm' }) } }) };
+      return undefined;
+    } } };
+    const sent = [];
+    const next = async (p) => { sent.push(`${p.provider}::${p.model}`); return iterOf([okChunk, stopChunk]); };
+    const res = await h.intercept({ provider: 'test-x', model: 'm', sessionId: 'hb4-lead' }, next, rt, null, { sleepMs: 5, firstChunkTimeoutMs: 200, ledgerFile: LEDGER_TMP, preLoopDelayMs: 0 });
+    for await (const _ of res) {}
+    assert.ok(sent.length >= 1, '请求已真实发出');
+    assert.equal(sent[0], 'test-x::m', `中档手选必须可 override 直通（实际 ${sent[0]}）——修左档不得误伤中档`);
+  } finally {
+    apiMod.setPoolReader(prevReader);
+    h.writeState({});
+    h.saveRegistry([]);
+  }
+});
+test('HB-5 路由级不回归：outside-window 手选不 override，请求顺位到 test-y（UDG-3 的路由级既定效果）', async () => {
+  const apiMod = await import('../../lib/adapter/api-pool.mjs');
+  const prevReader = apiMod.getPoolReader();
+  fs.rmSync(LEDGER_TMP, { force: true });
+  try {
+    h.saveRegistry([]);
+    h.writeState({ mainApis: {} });
+    apiMod.setPoolReader({
+      sessionAllowSet: () => null,
+      modelPool: () => ({ apiSwitches: [
+        { provider: 'test-x', enabled: true, disabledWindows: ['17:00-09:00'] },
+        { provider: 'test-y', enabled: true, disabledWindows: [] },
+      ], pools: { logic: [], normal: [{ provider: 'test-x', model: 'm' }, { provider: 'test-y', model: 'm' }], multimodal: [] } }),
+      presetTaskMap: () => ({}),
+      nowMinute: () => 18 * 60,
+    });
+    const rt = { ctx: { get: (n) => {
+      if (n === 'sessions') return { list: () => [{ id: 'hb5-lead', header: { id: 'hb5-lead' } }] };
+      if (n === 'agents') return { get: () => ({ model: { current: () => ({ provider: 'test-x', model: 'm' }) } }) };
+      return undefined;
+    } } };
+    const sent = [];
+    const next = async (p) => { sent.push(`${p.provider}::${p.model}`); return iterOf([okChunk, stopChunk]); };
+    const res = await h.intercept({ provider: 'test-x', model: 'm', sessionId: 'hb5-lead' }, next, rt, null, { sleepMs: 5, firstChunkTimeoutMs: 200, ledgerFile: LEDGER_TMP, preLoopDelayMs: 0 });
+    for await (const _ of res) {}
+    assert.ok(sent.length >= 1, '请求已真实发出');
+    assert.equal(sent[0], 'test-y::m', `时段拦截须顺位（实际 ${sent[0]}）——outside-window 既有行为不得因本次修复回归`);
+    assert.equal(sent.filter((s) => s.startsWith('test-x')).length, 0, '时段拦截下零直通 test-x');
+  } finally {
+    apiMod.setPoolReader(prevReader);
+    h.writeState({});
+    h.saveRegistry([]);
+  }
+});
+
 test('清理: 还原持久件与假 profile', () => {
   for (const [p, b] of backups) {
     if (b === null) fs.rmSync(p, { force: true });
