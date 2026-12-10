@@ -994,6 +994,124 @@ test('⑨ stateFilePath：API_MASTER_STATE_FILE 优先；旧名 LLM_PRE_SEND_STA
   }
 });
 
+// ———— 父链断裂修复（2026-12-10）：兜底链②③的实现件与注入件 ————
+// 【层级标注·Q29 教训】以下三条是**纯函数面**：桩 ctx 直注，钉的是分支逻辑，**不作行为级证据**——上一轮正是
+// 这些全绿而真宿主七轮全败（mock-passes-real-fails，复验档 VERIFY_FINAL2_20261210）。经真实 cordis 上下文装配
+// + 真 SessionStore + 真 waterfall 分发的行为级覆盖在 tests/adapter/parent-chain.attach.test.mjs（PA1/PA2/PA3）。
+
+test('父链修复·【纯函数面】工具执行台账记父链：tool/call 事件自带 session.header.parentSession → 直记落盘；事件缺 → 兜底解析器；解析器抛错 → null 照常登记（不抛不阻塞）', async () => {
+  const ac = await import('../../lib/adapter/active-comm.mjs');
+  const { adapter } = makeAdapter('s-toolparent');
+  const { root, listeners } = sigRoot();
+  const { ctx } = sigCtx(root);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'am-tool-parent-'));
+  ac.setActiveLedgerPath(dir);
+  const att = attachSig(adapter, ctx, {}); // attach 先注入真实兜底（ctx 无 services → null）；桩随后覆盖
+  ac.setParentChainResolver((sid) => (sid === 'sess-tool-2' ? 'session-parent-D' : null));
+  try {
+    const toolListeners = listeners.filter((x) => x.ev === 'session/event').map((x) => x.fn);
+    assert.ok(toolListeners.length >= 2, '信号 + 工具台账两 listener 都挂 root');
+    const active = () => ac.activeDir();
+    // ① 事件自带父链（事件源已有完整 session 对象）
+    const sess1 = { id: 'sess-tool-1', header: { parentSession: 'session-parent-C' } };
+    for (const fn of toolListeners) fn(sess1, { type: 'tool/call', data: { callId: 'call_P1', name: 'Write', arguments: {} } });
+    let files = fs.readdirSync(active()).filter((n) => n.endsWith('.json'));
+    assert.equal(files.length, 1, 'tool/call → 1 残留');
+    let rec = JSON.parse(fs.readFileSync(path.join(active(), files[0]), 'utf8'));
+    assert.equal(rec.kind, 'tool');
+    assert.equal(rec.parentSession, 'session-parent-C', '事件源 header.parentSession 直记落盘（修复前恒 null）');
+    for (const fn of toolListeners) fn(sess1, { type: 'tool/result', data: { message: { source: { callId: 'call_P1' }, isError: false } } });
+    // ② 事件缺父链 → 兜底解析器
+    const sess2 = { id: 'sess-tool-2', header: {} };
+    for (const fn of toolListeners) fn(sess2, { type: 'tool/call', data: { callId: 'call_P2', name: 'Read', arguments: {} } });
+    files = fs.readdirSync(active()).filter((n) => n.endsWith('.json'));
+    rec = JSON.parse(fs.readFileSync(path.join(active(), files[0]), 'utf8'));
+    assert.equal(rec.parentSession, 'session-parent-D', '事件缺父 → 兜底解析器补');
+    for (const fn of toolListeners) fn(sess2, { type: 'tool/result', data: { message: { source: { callId: 'call_P2' }, isError: false } } });
+    // ③ 解析器抛错 → null 照常登记（主路径不受影响）
+    ac.setParentChainResolver(() => { throw new Error('兜底炸了'); });
+    const sess3 = { id: 'sess-tool-3', header: {} };
+    for (const fn of toolListeners) fn(sess3, { type: 'tool/call', data: { callId: 'call_P3', name: 'List', arguments: {} } });
+    files = fs.readdirSync(active()).filter((n) => n.endsWith('.json'));
+    assert.equal(files.length, 1, '解析器抛错也照常登记（工具主路径不受影响）');
+    rec = JSON.parse(fs.readFileSync(path.join(active(), files[0]), 'utf8'));
+    assert.equal(rec.parentSession, null, '兜底抛错 → parentSession=null');
+    for (const fn of toolListeners) fn(sess3, { type: 'tool/result', data: { message: { source: { callId: 'call_P3' }, isError: false } } });
+    assert.equal(fs.readdirSync(active()).filter((n) => n.endsWith('.json')).length, 0, '收尾干净');
+  } finally {
+    att.dispose();
+    ac.setParentChainResolver(null);
+    ac.resetParentChainCache();
+    ac.setActiveLedgerPath('');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('父链修复·【纯函数面】makeParentChainFallback 兜底链：②sessions.get/list 查 header.parentSession（x.id 与 x.header.id 双形态）→ ③agentTeams.tryMembership（root.session.id / root.id）；各级抛错回落、父=自身/空拒收、ctx 空不抛；lazyServiceGetter 每次现取', async () => {
+  const { makeParentChainFallback } = await import('../../lib/adapter/plugin-shell.mjs');
+  const sessEntry = (id, parent) => ({ id, header: { id, ...(parent ? { parentSession: parent } : {}) } });
+  // ② sessions.get 命中
+  const ctxGet = { get: (n) => n === 'sessions' ? { get: (sid) => (sid === 'c1' ? sessEntry('c1', 'session-parent-1') : null) } : undefined };
+  assert.equal(makeParentChainFallback(ctxGet)('c1'), 'session-parent-1', 'sessions.get → header.parentSession');
+  // ② sessions.list 命中（x.header.id 形态——resolveIdentity 同款查找）
+  const ctxList = { get: (n) => n === 'sessions' ? { list: () => [sessEntry('other', null), { header: { id: 'c2', parentSession: 'session-parent-2' } }] } : undefined };
+  assert.equal(makeParentChainFallback(ctxList)('c2'), 'session-parent-2', 'sessions.list 按 x.header.id 命中');
+  // ③ tryMembership（sessions 查不到 → 团队成员关系 root.session.id）
+  const ctxTeam = {
+    get: (n) => {
+      if (n === 'sessions') return { list: () => [] };
+      if (n === 'agents') return { get: (sid) => (sid === 'c3' ? { id: 'c3' } : null) };
+      if (n === 'agentTeams') return { tryMembership: () => ({ root: { session: { id: 'session-team-root' } }, id: 'c3', role: 'teammate', name: 'arch' }) };
+      return undefined;
+    },
+  };
+  assert.equal(makeParentChainFallback(ctxTeam)('c3'), 'session-team-root', '③ tryMembership root.session.id');
+  // ③b root.id 形态
+  const ctxTeamRootId = {
+    get: (n) => {
+      if (n === 'sessions') return { list: () => [] };
+      if (n === 'agents') return { get: () => ({ id: 'c4' }) };
+      if (n === 'agentTeams') return { tryMembership: () => ({ root: { id: 'session-team-root-2' } }) };
+      return undefined;
+    },
+  };
+  assert.equal(makeParentChainFallback(ctxTeamRootId)('c4'), 'session-team-root-2', '③b tryMembership root.id 兼容形态');
+  // 各级抛错回落
+  const ctxBoom = {
+    get: (n) => {
+      if (n === 'sessions') return { list: () => { throw new Error('sessions 炸了'); } };
+      if (n === 'agents') return { get: () => { throw new Error('agents 炸了'); } };
+      if (n === 'agentTeams') return { tryMembership: () => { throw new Error('teams 炸了'); } };
+      return undefined;
+    },
+  };
+  assert.equal(makeParentChainFallback(ctxBoom)('c5'), null, '②③全抛错 → null 不抛');
+  // 父=自身 / 空 / 缺 → null
+  const ctxSelf = { get: (n) => n === 'sessions' ? { list: () => [sessEntry('c6', 'c6')] } : undefined };
+  assert.equal(makeParentChainFallback(ctxSelf)('c6'), null, '父=自身 sid → 拒收（防自环）');
+  const ctxEmpty = { get: (n) => n === 'sessions' ? { list: () => [sessEntry('c7', null)] } : undefined };
+  assert.equal(makeParentChainFallback(ctxEmpty)('c7'), null, 'header 无 parentSession → null');
+  // ctx 形态防御
+  assert.equal(makeParentChainFallback({ get: () => undefined })('c8'), null, '服务全缺席 → null');
+  assert.equal(makeParentChainFallback(null)('c9'), null, 'ctx=null → null 不抛');
+  assert.equal(makeParentChainFallback(undefined)('c10'), null, 'ctx=undefined → null 不抛');
+  assert.equal(makeParentChainFallback(ctxGet)(''), null, '空 sid → null');
+});
+
+test('父链修复·【纯函数面】attach 注入兜底解析器、dispose 出清（模块级注册表与 kick 恢复端共享；桩 ctx 面）', async () => {
+  const ac = await import('../../lib/adapter/active-comm.mjs');
+  const { adapter } = makeAdapter('s-resolver');
+  const { root } = sigRoot();
+  const { ctx } = sigCtx(root);
+  ac.setParentChainResolver(null); // 先清（防他例残留）
+  assert.equal(ac.getParentChainResolver(), null, '未 attach → 无解析器');
+  const att = attachSig(adapter, ctx, {});
+  try {
+    assert.equal(typeof ac.getParentChainResolver(), 'function', 'attach 即注入（恢复端 kickRecoveredSessions 同进程共享）');
+  } finally { att.dispose(); }
+  assert.equal(ac.getParentChainResolver(), null, 'dispose 出清（ctx 已死不留死引用）');
+});
+
 test('⑩ 完成标志：套件收尾', () => {
   assert.ok(true);
 });

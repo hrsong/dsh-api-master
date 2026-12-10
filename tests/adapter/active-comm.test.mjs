@@ -956,32 +956,46 @@ t('AC29 发布审计缺口（2026-12-08）：超 24h 陈旧残留被清扫（C2/
   await ac.kickRecoveredSessions(deps);
   assert.equal(followups, 2, '二次中断后再点火（kickedSids 已出清）');
 });
-t('AC30 子代理冷恢复不依赖根父活（2026-12-08 生产事故：session-7e792667 空闲时两个在跑子代理重启后没恢复）：父空闲（resolveAgent 返回 null）+ 两个子代理残留 → promptSubagent 各冷恢复自身（不查根父链），主会话残留 unresolved 进重试台账', async () => {
+t('AC30 子代理冷恢复前置＝树根为活 Agent（宿主条件 dsh-subagent lib/index.js:1774-1776；纠正 48cd078「不需要父活」）：①树根可装配 → 只装配不点火（resolveAgent 只问树根、树根 followup 零调用）→ 两个子代理各冷恢复自身；②树根装配不出 → 仍照试 prompt（宿主是终判），不拦不弃', async () => {
   resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
   const now = Date.now(), dead = 999_996;
   const w = (n, o) => fs.writeFileSync(path.join(ACTIVE_DIR, n), JSON.stringify(o));
-  w('i-1.json', { id: 'i-1', pid: dead, at: new Date(now).toISOString(), sessionId: 'idle-parent', api: null, payload: {} });
+  // ① 父会话空闲（重启后是冷会话）+ 两个在跑子代理：只有子代理有残留
   w('i-2.json', { id: 'i-2', pid: dead, at: new Date(now).toISOString(), sessionId: 'child-a-idle', parentSession: 'idle-parent', api: null, payload: { messages: [] } });
   w('i-3.json', { id: 'i-3', pid: dead, at: new Date(now).toISOString(), sessionId: 'child-b-idle', parentSession: 'idle-parent', api: null, payload: { messages: [] } });
+  // 真宿主语义（session-controller lib/index.js:186-211）：空闲的冷会话经 resolveAgent 装配成活 Agent，**不起轮**；
+  // 子代理会话则被拒（session/agent-busy：owned by subagent routing）。旧桩「对谁都返回 null」建模的是装配失败，不是空闲。
+  const rootFollows = [];
+  const rootAgent = { status: 'idle', followup: () => rootFollows.push('followup'), steer: () => rootFollows.push('steer') };
+  const resolveSids = [];
   const prompted = [];
-  let resolveCalls = 0;
+  const resolveRoot = async (sid) => { resolveSids.push(sid); return sid === 'idle-parent' ? { agent: rootAgent } : { error: { code: 'session/agent-busy', message: `session "${sid}" is owned by subagent routing` } }; };
   const r = await ac.kickRecoveredSessions({
-    resolveAgent: async () => { resolveCalls++; return null; }, // 父空闲：宿主暂未装配其 Agent → 暂败
-    promptSubagent: async (childId, msg) => { prompted.push(childId); return { messageId: 'm-' + childId, text: msg.content[0].text }; },
+    resolveAgent: resolveRoot,
+    promptSubagent: async (childId) => { prompted.push(childId); return { messageId: 'm-' + childId }; },
     resolveTimeoutMs: 300,
   });
-  assert.deepEqual(prompted.sort(), ['child-a-idle', 'child-b-idle'], '两个子代理都被尝试冷恢复（宿主 subagents.prompt 只需子代理自身 sid）');
+  assert.deepEqual(prompted.sort(), ['child-a-idle', 'child-b-idle'], '两个子代理都对自身冷恢复（同 id 同历史；不是重派）');
   assert.equal(r.resumed.length, 2, 'resumed=2');
-  for (const x of r.resumed) assert.equal(x.rootSid, 'idle-parent', 'rootSid 取残留记录的 parentSession');
-  assert.equal(r.unresolved.length, 1, '只有主会话残留 unresolved');
-  assert.equal(r.unresolved[0].sessionId, 'idle-parent');
-  assert.equal(r.unresolved[0].isSubagent, false, 'unresolved 是主会话不是子代理');
-  assert.equal(r.unresolved[0].reason, 'no-live-root-after-chain');
-  assert.equal(r.unresolved[0].attempts, 1, 'unresolved 带重试计数（不是静默放弃）');
-  assert.equal(resolveCalls, 1, '子代理分支不再调 resolveAgent（只为主会话残留调 1 次，省 resolve 等待）');
-  assert.equal(fs.existsSync(path.join(ACTIVE_DIR, 'i-1.json')), true, '主会话残留保留（恢复成功前不得删除）');
-  assert.deepEqual(ac.unresolvedResiduals().map((u) => u.sessionId), ['idle-parent'], '重试台账只挂主会话（子代理成功即出清）');
+  for (const x of r.resumed) assert.equal(x.rootSid, 'idle-parent', 'rootSid＝父链顶端（树根）');
+  assert.ok(resolveSids.length >= 1 && resolveSids.every((sid) => sid === 'idle-parent'), `resolveAgent 只问树根、不白问子代理自身（实问 ${JSON.stringify(resolveSids)}）`);
+  assert.deepEqual(rootFollows, [], '树根只装配：子代理恢复绝不 followup/steer 树根（不发消息、不点火、不重派）');
+  assert.equal(r.unresolved.length, 0, '子代理都恢复 → 无 unresolved');
+  assert.deepEqual(ac.unresolvedResiduals(), [], '重试台账空');
+  // ② 树根装配不出（writer 被持/服务未就绪）：不拦——仍照试 prompt（宿主是终判：子代理若在本进程驻留，宿主不查树根）
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  w('i-4.json', { id: 'i-4', pid: dead, at: new Date(now).toISOString(), sessionId: 'child-c', parentSession: 'busy-root', api: null, payload: { messages: [] } });
+  const prompted2 = [];
+  const r2 = await ac.kickRecoveredSessions({
+    resolveAgent: async () => ({ error: { code: 'session/writer-held', message: 'session "busy-root" is held by another writer' } }),
+    promptSubagent: async (childId) => { prompted2.push(childId); return { messageId: 'm-' + childId }; },
+    resolveTimeoutMs: 300,
+  });
+  assert.deepEqual(prompted2, ['child-c'], '树根装配不出也照试冷恢复（不在插件侧自设前提拦掉）');
+  assert.equal(r2.resumed.length, 1);
+  assert.equal(r2.resumed[0].rootSid, 'busy-root');
 });
 t('AC31 主会话残留自动恢复（2026-12-08 无人类介入恢复标准「没有用户介入也要恢复工作状态」）：resolveAgent 暂败 → 残留保留进重试台账（带计数，端点数据源可查），不静默放弃；Agent 装配成功即点火并出清台账', async () => {
   resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
@@ -1009,31 +1023,323 @@ t('AC31 主会话残留自动恢复（2026-12-08 无人类介入恢复标准「�
   assert.equal(r3.unresolved.length, 0);
   assert.deepEqual(ac.unresolvedResiduals(), [], '恢复成功后重试台账出清');
 });
-t('AC32 边界（无人类介入恢复标准）：子代理 promptSubagent 抛错（宿主恢复不了）→ 走 catch 记 unresolved 并进重试台账持续重试；不误调 resolveAgent；失败未记幂等，下轮重试成功并出清', async () => {
+t('AC32 边界（无人类介入恢复标准）：子代理 promptSubagent 被宿主拒（错误带 cause 链——真因在 cause.code）→ 记 unresolved（reason 含因果链＋前置未成、attempts 累计）持续重试；resolveAgent 只问树根不问子代理自身；失败未记幂等，下轮重试成功并出清', async () => {
   resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
   fs.mkdirSync(ACTIVE_DIR, { recursive: true });
   fs.writeFileSync(path.join(ACTIVE_DIR, 'e-1.json'), JSON.stringify({ id: 'e-1', pid: 999_994, at: new Date().toISOString(), sessionId: 'child-err', parentSession: 'parent-x', api: null, payload: { messages: [] } }));
-  let attempts = 0;
-  let resolveCalls = 0;
-  const r = await ac.kickRecoveredSessions({
-    resolveAgent: async () => { resolveCalls++; throw new Error('resolver 不应被子代理分支调用'); },
-    promptSubagent: async () => { attempts++; throw new Error('subagents 服务不可得'); },
-    resolveTimeoutMs: 300,
+  // 真宿主被拒形态（dsh-subagent lib/index.js:95-99 rejectPrompt）：外层 RemoteError 只说 temporarily unavailable，
+  // 真因在 cause（SubagentError code=CONTINUATION_UNAVAILABLE＝subagent tree root is not live）。RemoteError 的 cause 仅进程内存活
+  // （dsh-typert-protocol lib/types/remote-error.js:18）——插件是进程内调 svc.prompt，拿得到。
+  const hostReject = Object.assign(new Error('subagent follow-up is temporarily unavailable'), {
+    name: 'RemoteError', code: 'subagent/delivery-unavailable',
+    cause: Object.assign(new Error('subagent tree root is not live'), { name: 'SubagentError', code: 'CONTINUATION_UNAVAILABLE' }),
   });
-  assert.equal(attempts, 1, '尝试了冷恢复');
-  assert.equal(resolveCalls, 0, '子代理分支不调 resolver');
+  let attempts = 0;
+  const resolveSids = [];
+  let rootLive = false;
+  const deps = {
+    resolveAgent: async (sid) => {
+      resolveSids.push(sid);
+      return rootLive ? { agent: { status: 'idle', followup() {} } } : { error: { code: 'session/writer-held', message: 'session "parent-x" is held by another writer' } };
+    },
+    promptSubagent: async () => { attempts++; throw hostReject; },
+    resolveTimeoutMs: 300,
+  };
+  const r = await ac.kickRecoveredSessions(deps);
+  assert.equal(attempts, 1, '树根装配不出也照试冷恢复（宿主是终判）');
+  assert.deepEqual(resolveSids, ['parent-x'], 'resolveAgent 只问树根（不白问子代理自身）');
   assert.equal(r.resumed.length, 0);
   assert.equal(r.unresolved.length, 1);
   assert.equal(r.unresolved[0].sessionId, 'child-err');
   assert.equal(r.unresolved[0].isSubagent, true);
-  assert.match(r.unresolved[0].reason, /subagents 服务不可得/, 'catch 捕获宿主报错记入 reason');
+  assert.match(r.unresolved[0].reason, /subagent follow-up is temporarily unavailable/, '外层报错记入 reason');
+  assert.match(r.unresolved[0].reason, /CONTINUATION_UNAVAILABLE/, '真因（cause.code）一并记入——上一轮只记外层，复验席据此判不出卡在哪');
+  assert.match(r.unresolved[0].reason, /前置未成.*writer-held/, '树根装配未成的宿主裁定一并记入');
   assert.equal(r.unresolved[0].attempts, 1);
   assert.equal(fs.existsSync(path.join(ACTIVE_DIR, 'e-1.json')), true, '失败残留保留');
   assert.deepEqual(ac.unresolvedResiduals().map((u) => u.sessionId), ['child-err'], '失败进重试台账（不静默放弃）');
-  const r2 = await ac.kickRecoveredSessions({ resolveAgent: async () => null, promptSubagent: async () => ({ messageId: 'ok' }), resolveTimeoutMs: 300 });
+  const r2 = await ac.kickRecoveredSessions({ ...deps, promptSubagent: async () => ({ messageId: 'ok' }) });
   assert.equal(r2.resumed.length, 1, '失败未进幂等表：下一轮仍重试并成功');
   assert.deepEqual(ac.unresolvedResiduals(), [], '恢复成功后重试台账出清');
 });
+// ———— 父链断裂修复（2026-12-10，生产台账实证：登记时查不到父链 → 残留 parentSession 空 → 恢复端走主会话路径 →
+// no-live-root-after-chain 空转 24h 清扫＝永远无法恢复）；同日回炉第二轮（独立复验 VERIFY_FINAL2 FAIL 后重做）————
+// 【层级标注·Q29 教训】AC33-AC37、AC39-AC40 是**纯函数面**：桩解析器/桩服务直接注入，钉的是分支逻辑，
+// **不作行为级证据**（上一轮正是这些全绿而真宿主七轮全败）。经真实 cordis 上下文装配的用例在
+// tests/adapter/parent-chain.attach.test.mjs；起真宿主（隔离实例、真子代理、杀进程、重启）的行为级用例在
+// tests/e2e/parent-chain.realhost.mjs（需显式开闸）。
+// 数据源事实（宿主源码核）：agents/sessions 两张表都是内存活表，重启即空——桩解析器只代表「本进程活子代理」这一形态。
+
+t('AC33 【纯函数面】登记端兜底：rt.parentOf 不可得（宿主 agents 注册表缺席形态）→ 兜底解析器查得父 → 残留 parentSession 落盘非空', async () => {
+  resetComm();
+  ac.setParentChainResolver(() => 'session-parent-A');
+  try {
+    const rt = { ctx: { get: () => undefined } }; // 无 parentOf 键＝①级不可得（makeParentOf 在 agents 缺席时同样返 null）
+    const res = await h.intercept({ provider: 'ghost', model: 'g', sessionId: 's-child-A' }, okNext, rt, null, { ledgerFile: LEDGER });
+    const files = jsonFiles(ACTIVE_DIR);
+    assert.equal(files.length, 1, '流未消费 → 残留在案');
+    const rec = JSON.parse(fs.readFileSync(path.join(ACTIVE_DIR, files[0]), 'utf8'));
+    assert.equal(rec.parentSession, 'session-parent-A', '兜底查得父并落盘（修复前为 null → 恢复端误判主会话）');
+    await drain(res);
+    assert.equal(jsonFiles(ACTIVE_DIR).length, 0, '流消费完删行（既有出口语义不变）');
+  } finally { ac.setParentChainResolver(null); ac.resetParentChainCache(); }
+});
+
+t('AC33b 【纯函数面】登记端第三级（请求态同源路径）：模块级解析器缺席 → parentSessionViaRequestState(sid, rt) 经 rt.ctx 现查 sessions → 兜底写入；前两级任一查得则不再往下查', async () => {
+  resetComm();
+  ac.setParentChainResolver(null); ac.resetParentChainCache();
+  try {
+    // ①rt.parentOf 缺席、②模块解析器缺席 → ③请求态：rt.ctx.get('sessions') 当场查
+    const rt = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [{ id: 's-child-B', header: { parentSession: 'session-parent-B', origin: 'subagent', delegationDepth: 1 } }] } : undefined) } };
+    const res = await h.intercept({ provider: 'ghost', model: 'g', sessionId: 's-child-B' }, okNext, rt, null, { ledgerFile: LEDGER });
+    const files = jsonFiles(ACTIVE_DIR);
+    assert.equal(files.length, 1, '流未消费 → 残留在案');
+    let rec = JSON.parse(fs.readFileSync(path.join(ACTIVE_DIR, files[0]), 'utf8'));
+    assert.equal(rec.parentSession, 'session-parent-B', '①②都查不到 → ③请求态路径补上父链（独立复验 P1-D4 判据的纯函数面）');
+    await drain(res);
+    assert.equal(jsonFiles(ACTIVE_DIR).length, 0);
+    // ①查得 → 不再往下查（③的 rt 给个会炸的服务也不该被碰）
+    const rt2 = { parentOf: () => 'session-parent-1st', ctx: { get: () => { throw new Error('前两级已查得，不应再取服务'); } } };
+    const res2 = await h.intercept({ provider: 'ghost', model: 'g', sessionId: 's-child-C' }, okNext, rt2, null, { ledgerFile: LEDGER });
+    const files2 = jsonFiles(ACTIVE_DIR);
+    rec = JSON.parse(fs.readFileSync(path.join(ACTIVE_DIR, files2[0]), 'utf8'));
+    assert.equal(rec.parentSession, 'session-parent-1st', '①rt.parentOf 查得即用');
+    await drain(res2);
+    // 直接调用：查不到/抛错 → null 永不抛
+    assert.equal(h.parentSessionViaRequestState('nope', { ctx: { get: () => undefined } }), null, '服务缺席 → null');
+    assert.equal(h.parentSessionViaRequestState('nope', null), null, 'rt 缺席 → null');
+    assert.equal(h.parentSessionViaRequestState('', { ctx: { get: () => ({}) } }), null, '空 sid → null');
+    const rtThrow = { ctx: { get: () => ({ get: () => { throw new Error('sessions 炸'); }, list: () => { throw new Error('sessions 炸'); } }) } };
+    assert.equal(h.parentSessionViaRequestState('x1', rtThrow), null, '服务抛错 → null（永不抛）');
+    // 团队关系兜底：sessions 查不到 → agentTeams.tryMembership root.session.id
+    const rtTeam = { ctx: { get: (n) => (n === 'sessions' ? { list: () => [] } : n === 'agents' ? { get: () => ({ id: 'mate' }) } : n === 'agentTeams' ? { tryMembership: () => ({ root: { session: { id: 'session-team-root' } }, role: 'teammate' }) } : undefined) } };
+    assert.equal(h.parentSessionViaRequestState('mate', rtTeam), 'session-team-root', '团队成员 → root.session.id（与 leader 解析同源）');
+  } finally { ac.setParentChainResolver(null); ac.resetParentChainCache(); }
+});
+
+t('AC34 【纯函数面】恢复端活表层自愈：残留 parentSession 空（生产 5cd10dc5 形态，kind=tool）→ 解析器查得父（本进程活子代理形态）→ 装配树根 → promptSubagent 冷恢复成功；resolveAgent 只问树根', async () => {
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, 'hb-1.json'), JSON.stringify({ id: 'hb-1', pid: 999_993, at: new Date().toISOString(), sessionId: 'child-orphan', parentSession: '', kind: 'tool', tool: { callId: 'call_X', name: 'Write' }, payload: {} }));
+  ac.setParentChainResolver((sid) => (sid === 'child-orphan' ? 'session-root-orphan' : null));
+  const prompted = [];
+  const resolveSids = [];
+  try {
+    const r = await ac.kickRecoveredSessions({
+      resolveAgent: async (sid) => { resolveSids.push(sid); return sid === 'session-root-orphan' ? { agent: { status: 'idle', followup: () => { throw new Error('树根只装配不点火'); } } } : { error: { code: 'session/agent-busy', message: 'busy' } }; },
+      promptSubagent: async (childId) => { prompted.push(childId); return { messageId: 'm-hb' }; },
+      resolveTimeoutMs: 300,
+    });
+    assert.deepEqual(prompted, ['child-orphan'], '兜底查得父 → 按子代理冷恢复（修复前误判主会话 → no-live-root-after-chain 空转）');
+    assert.equal(r.resumed.length, 1, 'resumed=1');
+    assert.equal(r.resumed[0].childId, 'child-orphan');
+    assert.equal(r.resumed[0].rootSid, 'session-root-orphan', 'rootSid＝父链顶端');
+    assert.deepEqual(resolveSids, ['session-root-orphan'], 'resolveAgent 只问树根（不白问子代理自身）');
+    assert.equal(r.unresolved.length, 0, '不进 unresolved');
+    assert.deepEqual(ac.unresolvedResiduals(), [], '成功即出清重试台账');
+  } finally { ac.setParentChainResolver(null); ac.resetParentChainCache(); }
+});
+
+t('AC35 【纯函数面】各层都查不到（活表层返 null、持久层也读不到）：残留 parentSession 空 → 仍走主会话路径 → unresolved 重试台账（现有行为不回归）；detail 带宿主裁定', async () => {
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, 'hu-1.json'), JSON.stringify({ id: 'hu-1', pid: 999_992, at: new Date().toISOString(), sessionId: 'child-nowhere', parentSession: '', payload: {} }));
+  ac.setParentChainResolver(() => null);
+  let prompted = 0;
+  let reads = 0;
+  try {
+    const r = await ac.kickRecoveredSessions({
+      resolveAgent: async () => ({ error: { code: 'session/not-found', message: 'session "child-nowhere" not found' } }),
+      promptSubagent: async () => { prompted++; return {}; },
+      readSessionHeader: async () => { reads++; throw Object.assign(new Error('session "child-nowhere" not found'), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' }); },
+      resolveTimeoutMs: 300,
+    });
+    assert.equal(reads, 1, '持久层确实读过一次（查不到不是没查）');
+    assert.equal(prompted, 0, '查不到父不走子代理冷恢复');
+    assert.equal(r.unresolved.length, 1, '仍进 unresolved（不是静默消失）');
+    assert.equal(r.unresolved[0].sessionId, 'child-nowhere');
+    assert.equal(r.unresolved[0].isSubagent, false);
+    assert.equal(r.unresolved[0].reason, 'no-live-root-after-chain', 'reason 字面不变');
+    assert.match(r.unresolved[0].detail ?? '', /session\/not-found/, 'detail 带宿主对 resolveAgent 的真实裁定');
+    assert.equal(r.unresolved[0].attempts, 1, '重试台账带计数');
+    assert.equal(fs.existsSync(path.join(ACTIVE_DIR, 'hu-1.json')), true, '残留保留待重试（现有重试机制保留）');
+  } finally { ac.setParentChainResolver(null); ac.resetParentChainCache(); }
+});
+
+t('AC36 【纯函数面】解析器/读头抛错：登记主路径不受影响（残留照常写入 parentSession=null 不抛）；恢复端照走主会话路径不崩', async () => {
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  ac.setParentChainResolver(() => { throw new Error('兜底服务炸了'); });
+  try {
+    const comm = ac.beginComm({ sessionId: 's-boom', payload: {} });
+    assert.ok(comm, '登记照常成功');
+    const rec = JSON.parse(fs.readFileSync(comm.file, 'utf8'));
+    assert.equal(rec.parentSession, null, '兜底抛错 → parentSession=null（不抛不阻塞热路径）');
+    ac.endComm(comm, {});
+    assert.equal(ac.parentSessionViaFallback('s-boom'), null, '兜底查询抛错 → null（永不抛）');
+    fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+    fs.writeFileSync(path.join(ACTIVE_DIR, 'be-1.json'), JSON.stringify({ id: 'be-1', pid: 999_991, at: new Date().toISOString(), sessionId: 'child-boom', parentSession: null, payload: {} }));
+    let prompted = 0;
+    const r = await ac.kickRecoveredSessions({
+      resolveAgent: async () => null,
+      promptSubagent: async () => { prompted++; return {}; },
+      readSessionHeader: async () => { throw new Error('sessionQuery 炸了'); },
+      resolveTimeoutMs: 300,
+    });
+    assert.equal(prompted, 0, '恢复端兜底抛错也不走子代理通道');
+    assert.equal(r.unresolved.length, 1, '恢复端不崩，照走主会话 unresolved');
+    assert.equal(r.unresolved[0].sessionId, 'child-boom');
+  } finally { ac.setParentChainResolver(null); ac.resetParentChainCache(); }
+});
+
+t('AC37 【纯函数面】活表层缓存（会话级，键含 sessionId）：正结果缓存同 sid 只查一次；负结果不缓存（恢复端重试轮次重新查询）；resetParentChainCache 生效；自引用父拒收', () => {
+  ac.setParentChainResolver(null); ac.resetParentChainCache();
+  const calls = [];
+  ac.setParentChainResolver((sid) => { calls.push(sid); return sid === 'k1' ? 'p1' : (sid === 'kself' ? 'kself' : null); });
+  try {
+    assert.equal(ac.parentSessionViaFallback('k1'), 'p1');
+    assert.equal(ac.parentSessionViaFallback('k1'), 'p1', '正结果命中缓存');
+    assert.deepEqual(calls, ['k1'], '解析器只被调一次');
+    assert.equal(ac.parentSessionViaFallback('k2'), null, '查不到 → null');
+    assert.equal(ac.parentSessionViaFallback('k2'), null, '负结果不缓存：下轮重查（恢复端 500ms 重试链靠它翻盘）');
+    assert.deepEqual(calls, ['k1', 'k2', 'k2']);
+    assert.equal(ac.parentSessionViaFallback('kself'), null, '兜底父＝自身 sid → 拒收（防自环）');
+    ac.resetParentChainCache();
+    assert.equal(ac.parentSessionViaFallback('k1'), 'p1');
+    assert.deepEqual(calls, ['k1', 'k2', 'k2', 'kself', 'k1'], '清缓存后重查（kself 为拒收型负结果：不缓存重查）');
+    assert.equal(ac.parentSessionViaFallback(''), null, '空 sid → null 不查');
+    assert.equal(ac.parentSessionViaFallback(null), null, '非字符串 → null 不查');
+  } finally { ac.setParentChainResolver(null); ac.resetParentChainCache(); }
+});
+
+t('AC38 【纯函数面】冷子代理空父链自愈（持久层——重启后的生产 5cd10dc5 形态）：活表全空 → 读到持久化会话头 → 查得父（来源 persisted）→ 装配树根 → 冷恢复；嵌套链上溯到顶端；树根只装配不点火', async () => {
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals(); ac.setParentChainResolver(null); ac.resetParentChainCache();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  const now = new Date().toISOString();
+  // mid 的记录父链为空（生产形态）；leaf 的记录父链在案（指向 mid——mid 自己也是子代理）
+  fs.writeFileSync(path.join(ACTIVE_DIR, 'hd-mid.json'), JSON.stringify({ id: 'hd-mid', pid: 999_990, at: now, sessionId: 'cold-mid', parentSession: '', payload: {} }));
+  fs.writeFileSync(path.join(ACTIVE_DIR, 'hd-leaf.json'), JSON.stringify({ id: 'hd-leaf', pid: 999_989, at: now, sessionId: 'cold-leaf', parentSession: 'cold-mid', payload: {} }));
+  // 持久化会话头（宿主 sessionQuery 的读面）：mid→top（顶层普通会话），top 无父
+  const persisted = {
+    'cold-leaf': { id: 'cold-leaf', parentSession: 'cold-mid', origin: 'subagent', delegationDepth: 2 },
+    'cold-mid': { id: 'cold-mid', parentSession: 'session-top', origin: 'subagent', delegationDepth: 1 },
+    'session-top': { id: 'session-top', parentSession: undefined, origin: undefined, delegationDepth: 0 },
+  };
+  const reads = [];
+  const resolveSids = [];
+  const rootFollows = [];
+  const prompted = [];
+  const origInfo = console.info;
+  console.info = (...a) => logs.push(a.join(' '));
+  try {
+    const r = await ac.kickRecoveredSessions({
+      resolveAgent: async (sid) => { resolveSids.push(sid); return sid === 'session-top' ? { agent: { status: 'idle', followup: () => rootFollows.push(sid), steer: () => rootFollows.push(sid) } } : { error: { code: 'session/agent-busy', message: `session "${sid}" is owned by subagent routing` } }; },
+      promptSubagent: async (childId) => { prompted.push(childId); return { messageId: 'm-' + childId }; },
+      readSessionHeader: async (sid) => { reads.push(sid); if (!(sid in persisted)) throw Object.assign(new Error(`session "${sid}" not found`), { code: 'SESSION_QUERY_SESSION_NOT_FOUND' }); return persisted[sid]; },
+      resolveTimeoutMs: 300,
+    });
+    assert.deepEqual(prompted.sort(), ['cold-leaf', 'cold-mid'], '两个冷子代理都冷恢复（leaf 记录父链在案；mid 靠持久化会话头自愈）');
+    assert.equal(r.resumed.length, 2);
+    for (const x of r.resumed) assert.equal(x.rootSid, 'session-top', '树根＝父链顶端（不是直接父 cold-mid）');
+    assert.ok(logs.some((line) => line.includes('兜底查得父 session-top（来源 persisted）→ cold-mid 按子代理冷恢复')), `日志「兜底查得父（来源 persisted）」在；实得：${logs.filter((l) => l.includes('兜底查得父')).join(' | ')}`);
+    assert.ok(resolveSids.length >= 1 && resolveSids.every((sid) => sid === 'session-top'), `resolveAgent 只问树根（实问 ${JSON.stringify(resolveSids)}）`);
+    assert.deepEqual(rootFollows, [], '树根只装配：零 followup/steer（不发消息、不点火、不重派）');
+    assert.equal(ac.parentSessionViaFallback('cold-mid'), 'session-top', '持久层查得的父回填活表层缓存（之后同步查询/登记端直接命中）');
+    assert.equal(r.unresolved.length, 0);
+  } finally { console.info = origInfo; ac.setParentChainResolver(null); ac.resetParentChainCache(); }
+});
+
+t('AC39 【纯函数面】resolveParentChain：第一跳来源优先级 live > record > persisted > residual；逐跳读头；读头超时/抛错退其它来源；环与深度上限不失控；都查不到不猜；rootIsSubagent 三态', async () => {
+  ac.setParentChainResolver(null); ac.resetParentChainCache();
+  const noRead = async () => null;
+  // ① live 优先于 record
+  let c = await ac.resolveParentChain('s1', { parentHint: 'p-record', liveParentOf: () => 'p-live', readSessionHeader: noRead });
+  assert.equal(c.parent, 'p-live'); assert.equal(c.source, 'live'); assert.equal(c.root, 'p-live');
+  // ② record
+  c = await ac.resolveParentChain('s2', { parentHint: 'p-record', liveParentOf: () => null, readSessionHeader: noRead });
+  assert.equal(c.parent, 'p-record'); assert.equal(c.source, 'record');
+  // ③ persisted（并回填缓存）
+  const heads = { s3: { id: 's3', parentSession: 'p-persisted', origin: 'subagent' }, 'p-persisted': { id: 'p-persisted', origin: undefined } };
+  c = await ac.resolveParentChain('s3', { liveParentOf: () => null, readSessionHeader: async (sid) => heads[sid] ?? null });
+  assert.equal(c.parent, 'p-persisted'); assert.equal(c.source, 'persisted');
+  assert.deepEqual(c.chain.map((x) => [x.id, x.parentSession]), [['p-persisted', null]], '逐跳读到顶端');
+  assert.equal(c.root, 'p-persisted'); assert.equal(c.rootIsSubagent, false, '顶端 origin 已知且不是 subagent → false');
+  assert.equal(ac.parentSessionViaFallback('s3'), 'p-persisted', '持久层结果回填活表层缓存');
+  // ④ residual（本轮其它残留记录在案的父）
+  const known = new Map([['s4', 'p-residual']]);
+  c = await ac.resolveParentChain('s4', { knownParents: known, liveParentOf: () => null, readSessionHeader: noRead });
+  assert.equal(c.parent, 'p-residual'); assert.equal(c.source, 'residual');
+  // ⑤ 都查不到 → 不猜
+  c = await ac.resolveParentChain('s5', { liveParentOf: () => null, readSessionHeader: async () => { throw new Error('not found'); } });
+  assert.deepEqual(c, { parent: null, root: null, rootIsSubagent: null, chain: [], source: null }, '全空且 source=null（不猜）');
+  // ⑥ 读头永不返回 → 按超时兜底退活表层，不挂死
+  const t0 = Date.now();
+  c = await ac.resolveParentChain('s6', { parentHint: 'p6', liveParentOf: (sid) => (sid === 'p6' ? 'p6-live' : null), readSessionHeader: () => new Promise(() => {}), headerTimeoutMs: 50 });
+  assert.ok(Date.now() - t0 < 1500, `读头挂死被超时兜住（耗时 ${Date.now() - t0}ms）`);
+  assert.equal(c.parent, 'p6'); assert.equal(c.root, 'p6-live', '读头超时后退活表层');
+  // ⑦ 环：A→B→A 不失控
+  const cyc = { A: { id: 'A', parentSession: 'B' }, B: { id: 'B', parentSession: 'A' } };
+  c = await ac.resolveParentChain('s7', { parentHint: 'A', liveParentOf: () => null, readSessionHeader: async (sid) => cyc[sid] ?? null });
+  assert.ok(c.chain.length <= 2 && ['A', 'B'].includes(c.root), `环不失控（chain=${JSON.stringify(c.chain.map((x) => x.id))}）`);
+  // ⑧ 深度上限：长链最多 12 跳
+  const long = {}; for (let i = 0; i < 40; i++) long[`n${i}`] = { id: `n${i}`, parentSession: i === 39 ? undefined : `n${i + 1}` };
+  c = await ac.resolveParentChain('s8', { parentHint: 'n0', liveParentOf: () => null, readSessionHeader: async (sid) => long[sid] ?? null });
+  assert.ok(c.chain.length <= ac.PARENT_CHAIN_MAX_DEPTH, `链长受上限约束（${c.chain.length} ≤ ${ac.PARENT_CHAIN_MAX_DEPTH}）`);
+  // ⑨ rootIsSubagent 三态：顶端是 subagent → true；头读不到 → null
+  c = await ac.resolveParentChain('s9', { parentHint: 'orphan-sub', liveParentOf: () => null, readSessionHeader: async (sid) => (sid === 'orphan-sub' ? { id: 'orphan-sub', origin: 'subagent' } : null) });
+  assert.equal(c.root, 'orphan-sub'); assert.equal(c.rootIsSubagent, true, '顶端是 subagent → true（宿主 resolveAgent 会拒，不白装配）');
+  c = await ac.resolveParentChain('s10', { parentHint: 'unknown-top', liveParentOf: () => null, readSessionHeader: noRead });
+  assert.equal(c.root, 'unknown-top'); assert.equal(c.rootIsSubagent, null, '头读不到 → 未知（null，不等于不是）');
+  // 空 sid / 非法父（自引用/空串）
+  assert.deepEqual(await ac.resolveParentChain(''), { parent: null, root: null, rootIsSubagent: null, chain: [], source: null });
+  c = await ac.resolveParentChain('self', { parentHint: 'self', liveParentOf: () => 'self', readSessionHeader: async () => ({ id: 'self', parentSession: 'self' }), headerTimeoutMs: 50 });
+  assert.equal(c.parent, null, '父＝自身 → 拒收（防自环）');
+});
+
+t('AC40 【纯函数面】describeError：因果链「外层 ← cause[code]」最多 5 层；字符串原样；非 Error 对象给键名；取 cause 抛错不崩', () => {
+  assert.equal(ac.describeError('plain'), 'plain', '字符串原样');
+  assert.equal(ac.describeError(new Error('boom')), 'boom', '普通 Error 只要 message');
+  const e = Object.assign(new Error('outer'), { name: 'RemoteError', code: 'subagent/delivery-unavailable', cause: Object.assign(new Error('inner'), { name: 'SubagentError', code: 'CONTINUATION_UNAVAILABLE' }) });
+  assert.equal(ac.describeError(e), '[subagent/delivery-unavailable] outer ← [CONTINUATION_UNAVAILABLE] inner', '外层 ← cause[code]');
+  let deep = new Error('l0'); for (let i = 1; i < 8; i++) deep = Object.assign(new Error(`l${i}`), { cause: deep });
+  assert.equal(ac.describeError(deep).split(' ← ').length, 5, '最多 5 层');
+  assert.equal(ac.describeError({ agent: 1 }), '{agent}', '非 Error 对象给出键名');
+  assert.equal(ac.describeError(null), '', '空值 → 空串');
+  assert.equal(ac.describeError(undefined), '');
+  const evil = Object.defineProperty(new Error('x'), 'cause', { get() { throw new Error('nope'); } });
+  assert.equal(ac.describeError(evil), 'x', '取 cause 抛错不崩');
+  const custom = Object.assign(new Error('m'), { name: 'SessionQueryError', code: 'SESSION_QUERY_SESSION_NOT_FOUND' });
+  assert.equal(ac.describeError(custom), '[SESSION_QUERY_SESSION_NOT_FOUND] m', '带 code 的自定义错误');
+  assert.ok(ac.describeError(new Error('y'.repeat(500))).length <= 240, '长度上限 240');
+});
+
+t('AC41 【纯函数面】不放弃：子代理连续 25 轮被宿主拒 → 每轮都重试、attempts 累计到 25、lastAt 持续刷新、残留保留（对应 Q49 验收「超 20 持续涨」的恢复端半边）', async () => {
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals(); ac.setParentChainResolver(null); ac.resetParentChainCache();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  const file = path.join(ACTIVE_DIR, 'st-1.json');
+  fs.writeFileSync(file, JSON.stringify({ id: 'st-1', pid: 999_988, at: new Date().toISOString(), sessionId: 'child-stuck', parentSession: 'root-stuck', payload: {} }));
+  const deps = {
+    resolveAgent: async () => ({ error: { code: 'session/writer-held', message: 'held' } }),
+    promptSubagent: async () => { throw Object.assign(new Error('subagent follow-up is temporarily unavailable'), { code: 'subagent/delivery-unavailable', cause: Object.assign(new Error('subagent tree root is not live'), { code: 'CONTINUATION_UNAVAILABLE' }) }); },
+    resolveTimeoutMs: 300,
+  };
+  const lastAts = new Set();
+  for (let round = 1; round <= 25; round += 1) {
+    const r = await ac.kickRecoveredSessions(deps);
+    assert.equal(r.unresolved.length, 1, `第 ${round} 轮仍挂 1 条`);
+    assert.equal(r.unresolved[0].attempts, round, `attempts 累计（第 ${round} 轮）`);
+    lastAts.add(r.unresolved[0].lastAt);
+    await new Promise((resolve) => setTimeout(resolve, 2)); // 25 轮太快会同毫秒——lastAt 毫秒分辨率下须错开
+  }
+  const row = ac.unresolvedResiduals()[0];
+  assert.equal(row.attempts, 25, '25 轮后 attempts=25（没有任何「到上限就停」的分支）');
+  assert.equal(lastAts.size, 25, `lastAt 逐轮刷新（${lastAts.size}/25 个不同时刻）`);
+  assert.equal(fs.existsSync(file), true, '残留保留待重试');
+  // 宿主恢复可用的那一轮 → 立即恢复并出清
+  const r = await ac.kickRecoveredSessions({ ...deps, resolveAgent: async () => ({ agent: { status: 'idle', followup() {} } }), promptSubagent: async () => ({ messageId: 'ok' }) });
+  assert.equal(r.resumed.length, 1, '第 26 轮宿主放行 → 冷恢复成功');
+  assert.deepEqual(ac.unresolvedResiduals(), [], '台账出清');
+});
+
 t('清理: 删临时目录', () => {
   ac.setActiveLedgerPath('');
   fs.rmSync(TMP, { recursive: true, force: true });
