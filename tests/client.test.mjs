@@ -1916,8 +1916,8 @@ test('模型池面板渲染：portal 独立浮层（mask＋dialog）；六选项
   assert.equal(findAll(switchTree, (n) => n.p?.['data-segment'] !== undefined).length, 0, '无禁用段 → 无灰段');
   assert.equal(findAll(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'slider-handle').length, 0, '无禁用段 → 无滑块');
   assert.equal(findAll(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'add-segment').length, 2, '每行一个「+ 禁用时段」');
-  const checks = findAll(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-checkbox');
-  assert.deepEqual(checks.map((c) => [c.p['aria-label'], c.p.checked]), [['p1 可用性', true], ['p2 可用性', false]], '勾选框 aria 直落 input，状态取 apiSwitches');
+  const sliders = findAll(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'availability-slider' && n.p['data-model'] === undefined);
+  assert.deepEqual(sliders.map((s) => [s.p['aria-label'], s.p['data-value']]), [['p1 可用性（三档滑块）', 'on'], ['p2 可用性（三档滑块）', 'off']], '三档滑块 aria 落容器、档位取 apiSwitches（task-24 三档滑块取代布尔勾选框）');
   assert.equal(switchRows[1].p.style.opacity, '0.45', '不勾＝整行灰');
 });
 
@@ -2038,7 +2038,7 @@ function boundAlertOf(tree, provider, index, side) {
   return findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-bound-alert' && n.p['data-provider'] === provider && n.p['data-index'] === index && n.p['data-side'] === side)[0];
 }
 
-test('总开关页：所有 provider 一视同仁渲染勾选行（设计决定 2026-12-03）——无「未登记」徽标；存储缺失的 provider 由 initModelPoolState 自动登记后与其他行同形', () => {
+test('总开关页：所有 provider 一视同仁渲染可用性滑块行（设计决定 2026-12-03；task-24 三档滑块）——无「未登记」徽标；存储缺失的 provider 由 initModelPoolState 自动登记后与其他行同形', () => {
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.activeTab] = { value: 'switches' };
@@ -2051,13 +2051,13 @@ test('总开关页：所有 provider 一视同仁渲染勾选行（设计决定 
   assert.deepEqual(rows.map((r) => r.p['data-provider']), ['p1', 'p2'], '逐 provider 一行完整展示');
   assert.equal(findAll(tree, (n) => n.p?.['data-unregistered'] === 'true').length, 0, '无「未登记」态——所有行同形');
   assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-unregistered-badge').length, 0, '无「未登记」徽标');
-  const checks = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-checkbox');
-  assert.deepEqual(checks.map((c) => c.p['aria-label']), ['p1 可用性', 'p2 可用性'], 'p2 与 p1 同样有勾选框（可管理）');
+  const sliders = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'availability-slider' && n.p['data-model'] === undefined);
+  assert.deepEqual(sliders.map((s) => s.p['data-value']), ['on', 'on'], 'p2 与 p1 同样有可用性滑块（自动登记＝可用档，可管理）');
   assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar').length, 2, 'p2 与 p1 同样有时间条（可设禁用时段）');
   assert.equal(harness.cells[index.dirty].value, false, '渲染不改 apiSwitches、不置脏');
 });
 
-test('总开关页时间条：p2 与 p1 同有勾选框（2026-12-03 无「未登记」差别待遇）、p1 取消→翻转「+ 禁用时段」加 02:00-06:00 段（两滑块 role=slider 含时刻 aria、灰段、aria 文案）；拖滑块改边界；键盘可调；× 删段', () => {
+test('总开关页时间条：p2 与 p1 同有可用性滑块（2026-12-03 无「未登记」差别待遇；task-24 三档滑块）、p1 点中档→不可用翻转「+ 禁用时段」加 02:00-06:00 段（两滑块 role=slider 含时刻 aria、灰段、aria 文案）；拖滑块改边界；键盘可调；× 删段', () => {
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.activeTab] = { value: 'switches' };
@@ -2065,16 +2065,16 @@ test('总开关页时间条：p2 与 p1 同有勾选框（2026-12-03 无「未�
   harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One' }, { id: 'p2', name: 'P Two' }] };
   harness.cells[index.dirty] = { value: false };
   let tree = renderModelDialog(harness);
-  // 所有 provider 同形：p2 与 p1 都有勾选框（「未登记」概念已废除）
-  const checks = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-checkbox');
-  assert.deepEqual(checks.map((c) => c.p['aria-label']), ['p1 可用性', 'p2 可用性'], 'p2 与 p1 同样有勾选框');
+  // 所有 provider 同形：p2 与 p1 都有可用性滑块（「未登记」概念已废除）
+  const sliders = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'availability-slider' && n.p['data-model'] === undefined);
+  assert.deepEqual(sliders.map((s) => s.p['data-value']), ['on', 'on'], 'p2 与 p1 同样有滑块');
   assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-unregistered-badge').length, 0, '无「未登记」徽标');
   assert.equal(harness.cells[index.dirty].value, false, '打开不动不改 apiSwitches、不置脏');
-  // 取消在表的 p1 → enabled:false（禁用段不动）
-  checks[0].p.onChange({ target: { checked: false } });
-  assert.deepEqual(harness.cells[index.apiSwitches].value[0], { provider: 'p1', enabled: false, disabledWindows: [] }, '在表取消 → 翻转');
+  // p1 点中档 → enabled:false（禁用段不动；三档滑块点哪去哪）
+  availTick(availSliderOf(tree, 'p1'), 'off').p.onClick({ stopPropagation() {} });
+  assert.deepEqual(harness.cells[index.apiSwitches].value[0], { provider: 'p1', enabled: false, disabledWindows: [] }, '在表点中档 → 翻转为不可用');
   assert.equal(harness.cells[index.dirty].value, true);
-  findAll(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'switch-checkbox')[0].p.onChange({ target: { checked: true } });
+  availTick(availSliderOf(renderModelDialog(harness), 'p1'), 'on').p.onClick({ stopPropagation() {} });
   // + 禁用时段 → 默认 02:00-06:00
   tree = renderModelDialog(harness);
   findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'add-segment')[0].p.onClick();
@@ -2617,7 +2617,7 @@ test('时段双形态 payload（2026-12-09）：启用段合并排序为字符�
   assert.deepEqual(apis[0].disabledWindows, ['02:00-06:00', { start: '12:00', end: '13:00', enabled: false }], 'API 级覆盖同口径');
 });
 
-test('总开关页两层·两开关解耦（2026-12-10）：可用性勾选只管可用（无覆盖镜像 provider、可点按创建覆盖）；时段来源开关在时段区标题旁只管时段；provider 块头＋API 行；勾选→默认展开、未勾→默认折叠；provider 总闸关只灰可用性、时段区仍可操作；停用段灰显；折叠覆盖记住用户选择', () => {
+test('总开关页两层·两开关解耦（2026-12-10）：可用性三档滑块只管可用（继承态镜像只读；独立覆盖态可编辑，task-24 工单口径）；时段来源开关在时段区标题旁只管时段；provider 块头＋API 行；勾选→默认展开、未勾→默认折叠；provider 总闸关只灰可用性、时段区仍可操作；停用段灰显；折叠覆盖记住用户选择', () => {
   const harness = createHookHarness();
   const index = modelDialogCells();
   harness.cells[index.activeTab] = { value: 'switches' };
@@ -2642,10 +2642,10 @@ test('总开关页两层·两开关解耦（2026-12-10）：可用性勾选只�
   const apiRows = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-row');
   assert.deepEqual(apiRows.map((r) => r.p['data-model']), ['m1', 'm1b'], 'p1 的 API 行 m1/m1b（p2 折叠不渲染）');
   assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-list' && n.p['data-provider'] === 'p2').length, 0, 'p2 折叠 → 无 api-list');
-  // —— m1：无覆盖 → 可用性镜像 provider（可点按）；时段继承（checkbox 勾选、位于时段区） ——
-  const m1Check = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-checkbox' && n.p['data-model'] === 'm1');
-  assert.equal(m1Check.p.checked, true, 'm1 可用性镜像 provider enabled=true（无覆盖态）');
-  assert.equal(m1Check.p.disabled, false, 'm1 可用性勾选可点按（无覆盖也可创建独立覆盖——与时段来源脱钩，2026-12-10）');
+  // —— m1：无覆盖 → 可用性镜像 provider 档位（只读：继承态不可拖不可点，task-24 工单口径）；时段继承（checkbox 勾选、位于时段区） ——
+  const m1Slider = availSliderOf(tree, 'p1', 'm1');
+  assert.equal(m1Slider.p['data-value'], 'on', 'm1 可用性镜像 provider enabled=true（无覆盖态）');
+  assert.equal(m1Slider.p['data-readonly'], 'true', 'm1 镜像只读（继承态不可拖不可点——覆盖经时段来源开关创建后变可编辑）');
   const m1Inherit = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-inherit-checkbox' && n.p['data-model'] === 'm1');
   assert.equal(m1Inherit.p.checked, true, 'm1 时段继承 provider（时段来源开关勾选）');
   assert.equal(m1Inherit.p.disabled, false, '时段来源开关可用（可用性状态不影响它）');
@@ -2655,18 +2655,19 @@ test('总开关页两层·两开关解耦（2026-12-10）：可用性勾选只�
   assert.deepEqual(harness.cells[index.apiSwitches].value[0].apis.m1, { model: 'm1', inherit: false, enabled: true, windowsInherited: false, disabledWindows: null }, 'm1 切时段独立 → 新建覆盖 {inherit:false, enabled:true(镜像), windowsInherited:false, disabledWindows:null}（不写时段字段，2026-12-10）');
   assert.equal(harness.cells[index.apiSwitches].value[0].apis.m1.enabled, true, '切时段独立不改可用性');
   tree = renderModelDialog(harness);
-  const m1After = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-checkbox' && n.p['data-model'] === 'm1');
-  assert.equal(m1After.p.checked, true, '重渲染后 m1 可用性勾选仍 true（切时段独立→可用性不变）');
+  const m1After = availSliderOf(tree, 'p1', 'm1');
+  assert.equal(m1After.p['data-value'], 'on', '重渲染后 m1 可用性仍可用档（切时段独立→可用性不变；覆盖 enabled=true 与镜像同值）');
+  assert.equal(m1After.p['data-readonly'], undefined, '覆盖条目已存在 → 独立态滑块可编辑（独立态可拖可点）');
   assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-row' && n.p['data-model'] === 'm1').p['data-windows-inherit'], 'false', 'm1 行 data-windows-inherit=false');
   assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-add-segment' && n.p['data-model'] === 'm1').length, 1, '时段独立态出现「+ 禁用时段」按钮');
   // —— 工单新用例②：改可用性不牵动时段区 ——
-  const m1bCheck = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-checkbox' && n.p['data-model'] === 'm1b');
-  assert.equal(m1bCheck.p.checked, false, 'm1b 独立态勾选取自身 enabled=false');
-  assert.equal(m1bCheck.p.disabled, false, 'm1b 可用性可编辑');
+  const m1bSlider = availSliderOf(tree, 'p1', 'm1b');
+  assert.equal(m1bSlider.p['data-value'], 'off', 'm1b 独立态滑块取自身 enabled=false');
+  assert.equal(m1bSlider.p['data-readonly'], undefined, 'm1b 独立态可编辑');
   const m1bInherit = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-inherit-checkbox' && n.p['data-model'] === 'm1b');
   assert.equal(m1bInherit.p.checked, false, 'm1b 时段独立（时段来源开关未勾）');
-  m1bCheck.p.onChange({ target: { checked: true } });
-  assert.equal(harness.cells[index.apiSwitches].value[0].apis.m1b.enabled, true, '独立态勾选 → 写回自身 enabled');
+  availTick(m1bSlider, 'on').p.onClick({ stopPropagation() {} });
+  assert.equal(harness.cells[index.apiSwitches].value[0].apis.m1b.enabled, true, '独立态点右档 → 写回自身 enabled');
   assert.equal(harness.cells[index.apiSwitches].value[0].apis.m1b.windowsInherited, false, '改可用性不动时段来源');
   assert.deepEqual(harness.cells[index.apiSwitches].value[0].apis.m1b.disabledWindows, [{ start: 120, end: 360, enabled: false }], '改可用性不动时段数据（工单新用例②）');
   assert.equal(harness.cells[index.dirty].value, true, '改动置脏');
@@ -2683,10 +2684,9 @@ test('总开关页两层·两开关解耦（2026-12-10）：可用性勾选只�
   const p2api = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-row' && n.p['data-provider'] === 'p2');
   assert.equal(p2api.length, 1, '用户展开 p2 → 渲染 m2 API 行');
   assert.equal(p2api[0].p.style.opacity, undefined, 'provider 未勾 → 行整体不再压暗（只灰可用性展示，2026-12-10）');
-  const m2Check = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-checkbox' && n.p['data-model'] === 'm2');
-  assert.equal(m2Check.p.checked, false, 'provider 关 → m2 可用性展示为不可用');
-  assert.equal(m2Check.p.disabled, true, 'provider 关 → m2 可用性勾选禁用（总闸语义）');
-  assert.equal(m2Check.p.style.opacity, 0.45, 'provider 关 → m2 可用性勾选灰显');
+  const m2Slider = availSliderOf(tree, 'p2', 'm2');
+  assert.equal(m2Slider.p['data-value'], 'off', 'provider 关 → m2 镜像不可用档');
+  assert.equal(m2Slider.p['data-readonly'], 'true', 'provider 关 → m2 镜像只读（总闸语义；task-24）');
   const m2Inherit = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-inherit-checkbox' && n.p['data-model'] === 'm2');
   assert.equal(m2Inherit.p.checked, true, 'provider 关 → m2 时段仍显示继承');
   assert.equal(m2Inherit.p.disabled, false, 'provider 关 → m2 时段来源开关仍可操作（配置与生效分离）');
@@ -3541,6 +3541,22 @@ test('生效预览：空开关表→全部可用（与服务端 computeCandidate
   assert.equal(findAll(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row').length, 1, '表外未登记的 p3 自动可用（不再被剔除）');
   assert.match(texts(findAll(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row')[0]).join(' '), /p3/, '多模态保留 p3');
   assert.equal(findNode(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-empty'), undefined, 'p3 可用 → 多模态无空告警');
+  // 丙态（task-24 2026-12-10「左档模型在生效预览页显示不可用」）：p3 左档 → 可用清单不变（p3 不进 preview-row），
+  // 但出现灰显排除行 preview-row-excluded 带「彻底禁用」徽标——让「可用 X / 共 N」的差值可见原因
+  harness.cells[index.apiSwitches] = { value: [
+    { provider: 'p1', enabled: true, disabledWindows: [] },
+    { provider: 'p3', enabled: 'blocked', disabledWindows: [] },
+  ] };
+  tree = renderModelDialog(harness);
+  cards = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preview-card');
+  assert.equal(findAll(cards[0], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row').length, 2, '左档不改变可用清单语义（逻辑池 preview-row 仍是 p1+p2，p2 表外自动可用）');
+  const excluded = findAll(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row-excluded');
+  assert.equal(excluded.length, 1, '多模态出现一条排除行（p3 左档）');
+  assert.equal(excluded[0].p['data-provider'], 'p3', '排除行是 p3');
+  assert.match(texts(excluded[0]).join(' '), /彻底禁用/, '排除行徽标「彻底禁用」（左档在预览页可见不可用）');
+  assert.equal(excluded[0].p.style.opacity, 0.5, '排除行灰显');
+  const countText = texts(findNode(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-count')).join('');
+  assert.match(countText, /可用 0 \/ 共 1/, '计数文案照旧（可用 0 / 共 1；差值原因由排除行表达）');
 });
 
 test('易用性：改动后底部出现未保存提示；有脏改动时取消需确认；保存成功后 dirty 复位', async () => {
@@ -4416,5 +4432,254 @@ test('端到端（真实 handler＋真实 yml）：改 yml 加模型之后没人
     globalThis.fetch = originalFetch;
     globalThis.setInterval = originalSetInterval;
     resetConfigSignalForTest();
+  }
+});
+
+/* ---------- 三档可用性滑块（task-24，2026-12-10）：左 'blocked' ✗ 彻底禁用｜中 false 不可用｜右 true ✓ 可用 ---------- */
+
+/** 取总开关页（或 API 行）的三档滑块节点：provider 必填；model 缺省＝provider 行滑块。 */
+function availSliderOf(tree, provider, model) {
+  return findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'availability-slider'
+    && n.p['data-provider'] === provider
+    && (model === undefined ? n.p['data-model'] === undefined : n.p['data-model'] === model))[0];
+}
+function availTick(slider, position) {
+  return findAll(slider, (n) => n.p?.['data-dsh-model-pool'] === 'availability-tick' && n.p['data-position'] === position)[0];
+}
+function availThumb(slider) {
+  return findNode(slider, (n) => n.p?.['data-dsh-model-pool'] === 'availability-thumb');
+}
+/** 三栏开关页 fixture：p1 可用 / p2 关闭 / p3 左档；各带一个 model 供 API 行断言。 */
+function triSwitchFixture(harness, index, over = {}) {
+  harness.cells[index.activeTab] = { value: 'switches' };
+  harness.cells[index.apiSwitches] = { value: [
+    { provider: 'p1', enabled: true, disabledWindows: [], apis: {} },
+    { provider: 'p2', enabled: false, disabledWindows: [], apis: {} },
+    { provider: 'p3', enabled: 'blocked', disabledWindows: [], apis: {} },
+    ...(over.apiSwitches ?? []),
+  ] };
+  harness.cells[index.providers] = { value: [
+    { id: 'p1', name: 'P One', models: [{ id: 'm1' }] },
+    { id: 'p2', name: 'P Two', models: [{ id: 'm2' }] },
+    { id: 'p3', name: 'P Three', models: [{ id: 'm3' }] },
+    ...(over.providers ?? []),
+  ] };
+  harness.cells[index.dirty] = { value: false };
+}
+
+test('T24-C1 三档滑块渲染（task-24）：三档刻度全可见（×／空／✓）、当前档高亮、aria slider 三值、左档行灰显最深（0.32＜0.45）、徽标「彻底禁用」与 pool 页联动', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  triSwitchFixture(harness, index);
+  const tree = renderModelDialog(harness);
+  const s1 = availSliderOf(tree, 'p1');
+  const s2 = availSliderOf(tree, 'p2');
+  const s3 = availSliderOf(tree, 'p3');
+  assert.ok(s1 && s2 && s3, '每个 provider 行都有三档滑块（不再有布尔 checkbox）');
+  assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-checkbox').length, 0, '布尔勾选框已被三档滑块取代');
+  // 三档刻度全可见；当前档 data-current；档位图形 ×/空/✓
+  for (const [s, value, now, vtext] of [[s1, 'on', 2, '可用'], [s2, 'off', 1, '不可用'], [s3, 'blocked', 0, '彻底禁用']]) {
+    assert.equal(s.p['data-value'], value, `滑块 data-value=${value}`);
+    assert.equal(s.p.role, 'slider', 'role=slider（键盘可达）');
+    assert.equal(s.p['aria-valuemin'], 0);
+    assert.equal(s.p['aria-valuemax'], 2);
+    assert.equal(s.p['aria-valuenow'], now, `aria-valuenow=${now}`);
+    assert.equal(s.p['aria-valuetext'], vtext, `aria-valuetext=${vtext}`);
+    const ticks = findAll(s, (n) => n.p?.['data-dsh-model-pool'] === 'availability-tick');
+    assert.deepEqual(ticks.map((t) => t.p['data-position']), ['blocked', 'off', 'on'], '三刻度从左到右：彻底禁用/不可用/可用');
+    assert.deepEqual(ticks.map((t) => t.p['data-current'] === 'true'), [value === 'blocked', value === 'off', value === 'on'], '当前档 data-current 高亮');
+    assert.match(String(texts(ticks[0]).join('')), /×/, '左档带 × 图形标识');
+    assert.match(String(texts(ticks[2]).join('')), /✓/, '右档带 ✓ 图形标识');
+    assert.equal(String(texts(ticks[1]).join('')).trim(), '', '中档空（无图形）');
+  }
+  assert.equal(availThumb(s3) !== undefined, true, '可拖把手存在');
+  // 行灰显三档：左档最深 0.32 ＜ 中档 0.45 ＜ 右档不灰
+  const rows = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-row');
+  assert.equal(rows[0].p.style.opacity, undefined, '右档行不灰');
+  assert.equal(rows[1].p.style.opacity, '0.45', '中档行灰 0.45（原口径）');
+  assert.equal(rows[2].p.style.opacity, '0.32', '左档行灰最深 0.32');
+  // 池页徽标联动：blocked provider 在池页显示「彻底禁用」
+  harness.cells[index.activeTab] = { value: 'logic' };
+  harness.cells[index.pools] = { value: { logic: [{ provider: 'p3', model: 'm3' }], normal: [], multimodal: [] } };
+  const poolTree = renderModelDialog(harness);
+  const badgeRow = poolRowSummaries(poolTree)[0];
+  assert.equal(api.apiSwitchState(harness.cells[index.apiSwitches].value, 'p3'), 'blocked', 'apiSwitchState 返回 blocked');
+  assert.match(badgeRow.badge, /彻底禁用/, '池页徽标显示「彻底禁用」');
+  assert.equal(badgeRow.checked, true, '池页勾选不受影响（正交面）');
+});
+
+test('T24-C2 点击即切换（点哪去哪）：右档点左刻度一步到左（不经中）、左档点右刻度一步到右、点当前档无动作；中档照常', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  triSwitchFixture(harness, index);
+  let tree = renderModelDialog(harness);
+  // ① p1（on）点左刻度 → 一步 'blocked'（不是先到 off）
+  availTick(availSliderOf(tree, 'p1'), 'blocked').p.onClick({ stopPropagation() {} });
+  assert.equal(harness.cells[index.apiSwitches].value[0].enabled, 'blocked', '右→左一步直达 blocked');
+  assert.equal(harness.cells[index.dirty].value, true, '切换置脏');
+  // ② p3（blocked）点右刻度 → 一步 true
+  tree = renderModelDialog(harness);
+  availTick(availSliderOf(tree, 'p3'), 'on').p.onClick({ stopPropagation() {} });
+  assert.equal(harness.cells[index.apiSwitches].value[2].enabled, true, '左→右一步直达 true');
+  // ③ 点当前档无动作：p2（off）点中刻度 → enabled 不变、不置脏
+  tree = renderModelDialog(harness);
+  const before = JSON.stringify(harness.cells[index.apiSwitches].value);
+  const dirtyBefore = harness.cells[index.dirty].value;
+  availTick(availSliderOf(tree, 'p2'), 'off').p.onClick({ stopPropagation() {} });
+  assert.equal(JSON.stringify(harness.cells[index.apiSwitches].value), before, '点当前档：状态零变化');
+  assert.equal(harness.cells[index.dirty].value, dirtyBefore, '点当前档：不置脏');
+  // ④ 中档照常：p1（true）点中刻度 → false
+  tree = renderModelDialog(harness);
+  availTick(availSliderOf(tree, 'p1'), 'off').p.onClick({ stopPropagation() {} });
+  assert.equal(harness.cells[index.apiSwitches].value[0].enabled, false, '点中刻度 → false（原「取消勾选」语义）');
+});
+
+test('T24-C3 拖动：把手拖到任一档释放与点击到达同一状态（右→左拖=blocked；左→中拖=off）；指针落点三分区映射', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  triSwitchFixture(harness, index);
+  let tree = renderModelDialog(harness);
+  const thumb = availThumb(availSliderOf(tree, 'p1'));
+  const rect = { left: 0, width: 54 };
+  const ev = (x) => ({ clientX: x, pointerId: 1, buttons: 1, preventDefault() {}, currentTarget: { setPointerCapture() {}, parentElement: { getBoundingClientRect: () => rect } } });
+  assert.equal(availSliderOf(tree, 'p1').p['data-value'], 'on');
+  thumb.p.onPointerDown(ev(45)); // 起点在右档
+  thumb.p.onPointerMove(ev(9));  // 拖到左档分区（9/54*2=0.33 → 档 0）
+  thumb.p.onPointerUp(ev(9));
+  assert.equal(harness.cells[index.apiSwitches].value[0].enabled, 'blocked', '拖到左档 → blocked（与点击同状态）');
+  // 左→中拖
+  tree = renderModelDialog(harness);
+  const thumb2 = availThumb(availSliderOf(tree, 'p1'));
+  thumb2.p.onPointerDown(ev(9));
+  thumb2.p.onPointerMove(ev(27)); // 中档分区（27/54*2=1.0 → 档 1）
+  thumb2.p.onPointerUp(ev(27));
+  assert.equal(harness.cells[index.apiSwitches].value[0].enabled, false, '拖到中档 → false（与点击同状态）');
+  // 悬停（未按键 buttons=0）不误触
+  tree = renderModelDialog(harness);
+  const thumb3 = availThumb(availSliderOf(tree, 'p1'));
+  const snap = JSON.stringify(harness.cells[index.apiSwitches].value);
+  thumb3.p.onPointerMove({ clientX: 9, pointerId: 1, buttons: 0, preventDefault() {}, currentTarget: { parentElement: { getBoundingClientRect: () => rect } } });
+  assert.equal(JSON.stringify(harness.cells[index.apiSwitches].value), snap, '未按键的 pointermove（悬停）不改档');
+});
+
+test('T24-C4 键盘：←/→ 逐档换、Home/End 直达两端、space 无动作；只读态（继承镜像）不可点不可拖不可聚焦', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  triSwitchFixture(harness, index);
+  let tree = renderModelDialog(harness);
+  const s1 = availSliderOf(tree, 'p1');
+  const pd = () => { let v = false; return { get: () => v, wrap: (e) => ({ ...e, preventDefault: () => { v = true; } }) }; };
+  // ← on→off→blocked
+  let d = pd(); s1.p.onKeyDown(d.wrap({ key: 'ArrowLeft' }));
+  assert.equal(harness.cells[index.apiSwitches].value[0].enabled, false, 'ArrowLeft on→off');
+  tree = renderModelDialog(harness);
+  d = pd(); availSliderOf(tree, 'p1').p.onKeyDown(d.wrap({ key: 'ArrowLeft' }));
+  assert.equal(harness.cells[index.apiSwitches].value[0].enabled, 'blocked', 'ArrowLeft off→blocked');
+  assert.equal(d.get(), true, '换档 preventDefault');
+  // Home 已在左档 → 无动作；End → on（直达右端，不经中）
+  tree = renderModelDialog(harness);
+  d = pd(); availSliderOf(tree, 'p1').p.onKeyDown(d.wrap({ key: 'End' }));
+  assert.equal(harness.cells[index.apiSwitches].value[0].enabled, true, 'End 直达右档');
+  // space 无动作
+  tree = renderModelDialog(harness);
+  const snap = JSON.stringify(harness.cells[index.apiSwitches].value);
+  d = pd(); availSliderOf(tree, 'p1').p.onKeyDown(d.wrap({ key: ' ' }));
+  assert.equal(JSON.stringify(harness.cells[index.apiSwitches].value), snap, 'space 无动作');
+  assert.equal(d.get(), false, 'space 不 preventDefault（未消费）');
+  // ArrowUp 同 →（逐档）、Home 在中途 → 直达左端
+  tree = renderModelDialog(harness);
+  d = pd(); availSliderOf(tree, 'p1').p.onKeyDown(d.wrap({ key: 'ArrowLeft' })); // on→off
+  tree = renderModelDialog(harness);
+  d = pd(); availSliderOf(tree, 'p1').p.onKeyDown(d.wrap({ key: 'Home' })); // off→blocked
+  assert.equal(harness.cells[index.apiSwitches].value[0].enabled, 'blocked', 'Home 直达左档');
+  // 继承镜像只读：API 行滑块 readOnly 交互面在 T24-C5 验；此处补 provider 滑块 disabled 态（busy）不可换档
+  const harness2 = createHookHarness();
+  const idx2 = modelDialogCells();
+  triSwitchFixture(harness2, idx2);
+  harness2.cells[idx2.busy] = { value: true };
+  const tree2 = renderModelDialog(harness2);
+  const s1b = availSliderOf(tree2, 'p1');
+  assert.equal(s1b.p['data-readonly'], 'true', 'busy → 只读');
+  const snap2 = JSON.stringify(harness2.cells[idx2.apiSwitches].value);
+  d = pd(); s1b.p.onKeyDown(d.wrap({ key: 'ArrowLeft' }));
+  assert.equal(JSON.stringify(harness2.cells[idx2.apiSwitches].value), snap2, '只读态键盘无动作');
+  availTick(s1b, 'blocked').p.onClick({ stopPropagation() {} });
+  assert.equal(JSON.stringify(harness2.cells[idx2.apiSwitches].value), snap2, '只读态点击无动作');
+});
+
+test('T24-C5 API 行三档滑块（task-24 工单口径：继承态镜像只读；独立覆盖态可编辑）：镜像只读不可点不可聚焦；provider 中/左档下镜像同样只读；先切时段独立建覆盖 → 可用性滑块变可编辑 → 独立左档写穿 payload', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.activeTab] = { value: 'switches' };
+  harness.cells[index.expandedOverrides] = { value: { p1: true, p2: true, p3: true } };
+  harness.cells[index.apiSwitches] = { value: [
+    { provider: 'p1', enabled: true, disabledWindows: [], apis: {} },
+    { provider: 'p2', enabled: false, disabledWindows: [], apis: {} },
+    { provider: 'p3', enabled: 'blocked', disabledWindows: [], apis: {} },
+  ] };
+  harness.cells[index.providers] = { value: [
+    { id: 'p1', name: 'P One', models: [{ id: 'm1' }] },
+    { id: 'p2', name: 'P Two', models: [{ id: 'm2' }] },
+    { id: 'p3', name: 'P Three', models: [{ id: 'm3' }] },
+  ] };
+  harness.cells[index.dirty] = { value: false };
+  let tree = renderModelDialog(harness);
+  // ① p1·m1 无覆盖：镜像 provider（on）只读（工单「继承态：镜像 provider 档位只读（不可拖不可点）」）
+  const m1 = availSliderOf(tree, 'p1', 'm1');
+  assert.equal(m1.p['data-value'], 'on', '镜像 provider on');
+  assert.equal(m1.p['data-readonly'], 'true', '继承态镜像只读');
+  assert.equal(m1.p.tabIndex, undefined, '只读不可聚焦');
+  assert.equal(m1.p.role, undefined, '只读无 slider 角色');
+  const snap0 = JSON.stringify(harness.cells[index.apiSwitches].value);
+  availTick(m1, 'blocked').p.onClick({ stopPropagation() {} });
+  assert.equal(JSON.stringify(harness.cells[index.apiSwitches].value), snap0, '只读镜像点击无效（不可创建覆盖，工单口径）');
+  // ② p2·m2（provider off）：镜像 off 只读
+  const m2 = availSliderOf(tree, 'p2', 'm2');
+  assert.equal(m2.p['data-value'], 'off', '镜像 provider off');
+  assert.equal(m2.p['data-readonly'], 'true', 'provider 总闸非 on → 镜像只读');
+  // ③ p3·m3（provider blocked）：镜像 blocked 只读——左档总闸含手选，API 行不能救
+  const m3 = availSliderOf(tree, 'p3', 'm3');
+  assert.equal(m3.p['data-value'], 'blocked', '镜像 provider blocked');
+  assert.equal(m3.p['data-readonly'], 'true', 'provider 左档 → API 行只读镜像');
+  // ④ 建覆盖路径：m1 切时段独立（既有 checkbox）→ 覆盖条目存在 → 可用性滑块变可编辑（独立态可拖可点）
+  findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-inherit-checkbox' && n.p['data-model'] === 'm1').p.onChange({ target: { checked: false } });
+  tree = renderModelDialog(harness);
+  const m1b = availSliderOf(tree, 'p1', 'm1');
+  assert.equal(m1b.p['data-readonly'], undefined, '独立覆盖态 → 可编辑');
+  assert.equal(m1b.p.tabIndex, 0, '可聚焦（键盘可达）');
+  // ⑤ 独立左档：点 × → 写 'blocked'、payload 写穿
+  availTick(m1b, 'blocked').p.onClick({ stopPropagation() {} });
+  assert.equal(harness.cells[index.apiSwitches].value[0].apis.m1.enabled, 'blocked', 'API 独立左档写回');
+  tree = renderModelDialog(harness);
+  assert.equal(availSliderOf(tree, 'p1', 'm1').p['data-value'], 'blocked', '重渲染显示左档');
+  const payload = api.buildModelPoolPayload({ apiSwitches: harness.cells[index.apiSwitches].value, pools: { logic: [], normal: [], multimodal: [] } });
+  assert.deepEqual(payload.apiSwitches[0].apis, [{ model: 'm1', inherit: false, enabled: 'blocked' }], 'payload 三态写穿（enabled:\'blocked\'）');
+});
+
+test('T24-C6 三态读写链路：initModelPoolState 载入 \'blocked\' 原样带出；buildModelPoolPayload 写穿；apiSwitchState/switchBadge 徽标三态；左档 ⊥ 时段（时段数据在左档切换中零变化）', () => {
+  const stored = {
+    apiSwitches: [
+      { provider: 'p1', enabled: 'blocked', disabledWindows: ['02:00-06:00'] },
+      { provider: 'p2', enabled: false, disabledWindows: [] },
+    ],
+    pools: { logic: [], normal: [], multimodal: [] },
+  };
+  const providers = [{ id: 'p1', name: 'P1', models: [{ id: 'm1' }] }, { id: 'p2', name: 'P2', models: [{ id: 'm2' }] }];
+  const st = api.initModelPoolState({ apiSwitches: stored.apiSwitches, pools: stored.pools }, { source: 'none' }, providers);
+  assert.equal(st.apiSwitches.find((s) => s.provider === 'p1').enabled, 'blocked', '载入左档原样（编辑态不降级成布尔）');
+  const payload = api.buildModelPoolPayload({ apiSwitches: st.apiSwitches, pools: st.pools }, providers);
+  assert.equal(payload.apiSwitches[0].enabled, 'blocked', 'payload 左档写穿（不折叠成 false）');
+  assert.equal(api.apiSwitchState(payload.apiSwitches, 'p1'), 'blocked', '判定 blocked');
+  // 左档 ⊥ 时段：带时段的 provider 切左档，时段数据原样；再切回右档，时段仍原样
+  harness_noop: {
+    const harness = createHookHarness();
+    const index = modelDialogCells();
+    harness.cells[index.activeTab] = { value: 'switches' };
+    harness.cells[index.apiSwitches] = { value: [{ provider: 'p1', enabled: true, disabledWindows: [{ start: 120, end: 360, enabled: true }], apis: {} }] };
+    harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P1', models: [{ id: 'm1' }] }] };
+    harness.cells[index.dirty] = { value: false };
+    const tree = renderModelDialog(harness);
+    availTick(availSliderOf(tree, 'p1'), 'blocked').p.onClick({ stopPropagation() {} });
+    assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [{ start: 120, end: 360, enabled: true }], '切左档不动时段数据（正交）');
   }
 });

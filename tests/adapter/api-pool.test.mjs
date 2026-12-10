@@ -1796,6 +1796,67 @@ test('W4 禁用段过了之后（nowMinute 变化）→ 手选恢复可用：同
   } finally { fixedMinute = null; }
 });
 
+// ===== 三档可用性（task-24，2026-12-10）：左档 enabled:'blocked'＝彻底禁用——自动候选与手选都排除；中档 false 现语义零回归 =====
+
+test('T24-1 switchVerdictOf/manualPickAvailability：左档 enabled:\'blocked\' → reason=hard-disabled；手选 available:false（不可 override，与 outside-window 同级）；中档 false 与右档 true 现语义不回归', () => {
+  const table = api.switchTableOf({ apiSwitches: [
+    { provider: 'blk', enabled: 'blocked', disabledWindows: [] },
+    { provider: 'off', enabled: false, disabledWindows: [] },
+    { provider: 'on', enabled: true, disabledWindows: [] },
+  ] });
+  assert.deepEqual(api.switchVerdictOf(table, 'blk', 600), { allowed: false, reason: 'hard-disabled' }, '左档 → hard-disabled（不可用，独立 reason 供队列/徽标区分）');
+  assert.deepEqual(api.manualPickAvailability(table, { provider: 'blk', model: 'm1' }, 600), { available: false, reason: 'hard-disabled' }, '左档手选 → available:false（手选不可 override 彻底禁用）');
+  assert.deepEqual(api.switchVerdictOf(table, 'off', 600), { allowed: false, reason: 'disabled' }, '中档（false）语义不变');
+  assert.deepEqual(api.manualPickAvailability(table, { provider: 'off', model: 'm1' }, 600), { available: true, reason: 'manual-override:disabled' }, '中档手选 override 不回归（现有用例语义）');
+  assert.deepEqual(api.switchVerdictOf(table, 'on', 600), { allowed: true, reason: 'on' }, '右档（true）不变');
+});
+
+test('T24-2 apiSwitchVerdictOf 三层三档：provider 左档 → 其下所有 API（含独立 true/继承/独立左档）全 hard-disabled（总闸含手选）；API 独立左档 → hard-disabled；左档 ⊥ 时段（独立时段/继承时段/无时段组合各判一）', () => {
+  const table = api.switchTableOf({ apiSwitches: [
+    { provider: 'pblk', enabled: 'blocked', disabledWindows: ['01:00-03:00'], apis: [
+      { model: 'inherit', inherit: true },
+      { model: 'own-on', inherit: false, enabled: true, disabledWindows: [] },
+      { model: 'own-blk', inherit: false, enabled: 'blocked', disabledWindows: [] },
+    ] },
+    { provider: 'pop', enabled: true, disabledWindows: [], apis: [
+      { model: 'own-blk', inherit: false, enabled: 'blocked', disabledWindows: [] },
+      { model: 'own-blk-win', inherit: false, enabled: 'blocked', disabledWindows: ['01:00-03:00'] },
+    ] },
+  ] });
+  const m = (hh, mm = 0) => hh * 60 + mm;
+  // ① provider 左档＝总闸升级：其下全部 API hard-disabled（独立 true 不能 override；与 M4d ①「总闸关全不可用」同构，reason 升级为 hard-disabled）
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'pblk', model: 'inherit' }, m(10)), { allowed: false, reason: 'hard-disabled' }, 'provider 左档 + 继承 → hard-disabled');
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'pblk', model: 'own-on' }, m(10)), { allowed: false, reason: 'hard-disabled' }, 'provider 左档 + 独立 true → 仍 hard-disabled（左档含手选，独立不能救）');
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'pblk', model: 'own-blk' }, m(10)), { allowed: false, reason: 'hard-disabled' }, 'provider 左档 + 独立左档 → hard-disabled');
+  // ② provider 左档 ⊥ 时段：provider 禁用段内也判 hard-disabled（左档优先于时段；时段字段与左档并存合法）
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'pblk', model: 'own-on' }, m(2)), { allowed: false, reason: 'hard-disabled' }, 'provider 左档 + 落 provider 禁用段 → 仍 hard-disabled（不报 outside-window）');
+  // ③ provider 开 + API 独立左档 → hard-disabled；时段正交：API 自有禁用段内外同判（可用性优先于时段）
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'pop', model: 'own-blk' }, m(10)), { allowed: false, reason: 'hard-disabled' }, 'API 独立左档 → hard-disabled');
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'pop', model: 'own-blk-win' }, m(2)), { allowed: false, reason: 'hard-disabled' }, '独立左档 + 落自己禁用段 → hard-disabled（可用性先于时段）');
+  assert.deepEqual(api.apiSwitchVerdictOf(table, { provider: 'pop', model: 'own-blk-win' }, m(10)), { allowed: false, reason: 'hard-disabled' }, '独立左档 + 时段外 → hard-disabled');
+  // ④ 手选同口径：左档含手选（手选菜单仍可选，判定不可用）
+  assert.deepEqual(api.manualPickAvailability(table, { provider: 'pop', model: 'own-blk' }, m(10)), { available: false, reason: 'hard-disabled' }, '手选独立左档 → available:false');
+  assert.deepEqual(api.manualPickAvailability(table, { provider: 'pblk', model: 'own-on' }, m(10)), { available: false, reason: 'hard-disabled' }, '手选 provider 左档下独立 true → available:false（总闸不可 override）');
+});
+
+test('T24-3 planCandidates（queuePlanOf 消费面）：左档 provider 的池行 → 不进 rows、excluded reason=hard-disabled；中档 disabled 口径不回归；池空兜底层左档同样排除', () => {
+  const modelPool = { pools: { logic: [{ provider: 'blk', model: 'm1' }, { provider: 'on', model: 'm2' }], normal: [], multimodal: [] } };
+  const switchTable = api.switchTableOf({ apiSwitches: [
+    { provider: 'blk', enabled: 'blocked', disabledWindows: [] },
+    { provider: 'on', enabled: true, disabledWindows: [] },
+  ] });
+  const plan = api.planCandidates({ taskKind: 'logic', modelPool, switchTable, nowMinute: 600, fallbackRequests: [{ api: { provider: 'blk', model: 'm1' }, source: 'allowlist' }] });
+  assert.deepEqual(plan.poolAll.find((it) => it.api.provider === 'blk'), { api: { provider: 'blk', model: 'm1' }, available: false, reason: 'hard-disabled' }, '左档池行：占位但 available=false reason=hard-disabled');
+  assert.deepEqual(plan.poolAll.find((it) => it.api.provider === 'on'), { api: { provider: 'on', model: 'm2' }, available: true, reason: null }, '右档池行照常可用');
+  assert.ok(plan.excludedBySwitch.some((e) => e.provider === 'blk' && e.reason === 'hard-disabled'), 'excludedBySwitch 记 hard-disabled（可观测）');
+  assert.deepEqual(plan.poolAll.filter((it) => it.available).map((it) => it.api), [{ provider: 'on', model: 'm2' }], '可用行只有右档（queuePlanOf 的 items 由 available 行构成）');
+  // 池空兜底：全部池行都左档 → fallback 也不收左档（彻底禁用连兜底都不进）
+  const poolEmpty = { pools: { logic: [], normal: [], multimodal: [] } };
+  const plan2 = api.planCandidates({ taskKind: 'logic', modelPool: poolEmpty, switchTable, nowMinute: 600, fallbackRequests: [{ api: { provider: 'blk', model: 'm1' }, source: 'allowlist' }] });
+  assert.deepEqual(plan2.fallbackItems, [], '池空兜底：左档候选被排除');
+  assert.ok(plan2.excludedBySwitch.some((e) => e.provider === 'blk' && e.reason === 'hard-disabled'), '兜底层同样记 hard-disabled');
+});
+
 test('清理: 删除临时目录', () => {
   fs.rmSync(TMP_BASE, { recursive: true, force: true });
   fs.rmSync(PROFILE_DIR, { recursive: true, force: true });

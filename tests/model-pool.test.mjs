@@ -673,7 +673,7 @@ test('validateModelPool / normalizeModelPool：apis（API 级覆盖，设计决�
   const badApiWindow = validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, apis: [{ model: 'm1', inherit: false, disabledWindows: ['02:00-02:00'] }] }] }));
   assert.match(badApiWindow.errors.join(';'), /apis\[0\]\.disabledWindows: .*must differ/);
   const badApiEnabled = validateModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, apis: [{ model: 'm1', inherit: false, enabled: 'yes' }] }] }));
-  assert.match(badApiEnabled.errors.join(';'), /apis\[0\]\.enabled must be a boolean when inherit=false/);
+  assert.match(badApiEnabled.errors.join(';'), /apis\[0\]\.enabled must be a boolean or 'blocked' when inherit=false/);
   // normalize：inherit:true 剥多余字段；inherit:false 归一时段；缺省 → 不输出 apis 字段
   const norm = normalizeModelPool(samplePool({ apiSwitches: [{ provider: 'a', enabled: true, apis: [
     { model: 'm1', inherit: false, enabled: true, disabledWindows: ['12:00-13:00', '13:00-14:00'] },
@@ -968,4 +968,93 @@ test('时段缓存上限：每 cacheKey 至多 10 槽；derive 只写 0..9；第
   assert.equal(slots[0], '00:00-00:01');
   assert.equal(slots[9], '00:09-00:10');
   assert.equal(slots[10], undefined, '第 11 段不进缓存');
+});
+
+// ===== 三档可用性存储（task-24，2026-12-10）：enabled 扩 true|false|'blocked'，布尔两态零漂移 =====
+
+test('T24-4 validateModelPool 三态：provider 级与 API 级（inherit=false）enabled 接受 true/false/\'blocked\'；其它字符串/数字/null 拒收；布尔两态校验零漂移', () => {
+  const mk = (enabled, apiEnabled) => ({
+    apiSwitches: [
+      { provider: 'p1', enabled, disabledWindows: [], ...(apiEnabled === undefined ? {} : { apis: [{ model: 'm1', inherit: false, enabled: apiEnabled, disabledWindows: [] }] }) },
+    ],
+    pools: { logic: [], normal: [], multimodal: [] },
+  });
+  assert.equal(validateModelPool(mk(true)).ok, true, 'provider true 合法（不变）');
+  assert.equal(validateModelPool(mk(false)).ok, true, 'provider false 合法（不变）');
+  assert.equal(validateModelPool(mk('blocked')).ok, true, 'provider \'blocked\' 合法（新档）');
+  assert.equal(validateModelPool(mk(true, true)).ok, true, 'API true 合法（不变）');
+  assert.equal(validateModelPool(mk(true, false)).ok, true, 'API false 合法（不变）');
+  assert.equal(validateModelPool(mk(true, 'blocked')).ok, true, 'API \'blocked\' 合法（新档）');
+  for (const bad of ['x', 'BLOCKED', 'true', 1, null]) {
+    const r = validateModelPool(mk(bad));
+    assert.equal(r.ok, false, `provider enabled=${JSON.stringify(bad)} 拒收`);
+    assert.ok(r.errors.some((e) => e.includes('enabled')), '错误信息提 enabled');
+  }
+  for (const bad of ['x', 'blocked ', 0, null]) {
+    const r = validateModelPool(mk(true, bad));
+    assert.equal(r.ok, false, `API enabled=${JSON.stringify(bad)} 拒收`);
+  }
+});
+
+test('T24-5 normalizeModelPool/normalizeApiOverrides 三态写穿：\'blocked\' 原样落盘；缺省 API enabled 仍归 true；旧布尔数据输出逐字段零漂移；inherit:true 条目 enabled 字段照旧剥除', () => {
+  const norm = normalizeModelPool({
+    apiSwitches: [
+      { provider: 'p1', enabled: 'blocked', disabledWindows: [], apis: [{ model: 'm1', inherit: false, enabled: 'blocked' }] },
+      { provider: 'p2', enabled: true, disabledWindows: [], apis: [{ model: 'm2', inherit: false }] },
+      { provider: 'p3', enabled: false, disabledWindows: [] },
+    ],
+    pools: { logic: [], normal: [], multimodal: [] },
+  });
+  assert.equal(norm.ok, true);
+  assert.equal(norm.data.apiSwitches[0].enabled, 'blocked', 'provider 左档原样写穿');
+  assert.deepEqual(norm.data.apiSwitches[0].apis, [{ model: 'm1', inherit: false, enabled: 'blocked' }], 'API 左档原样写穿');
+  assert.deepEqual(norm.data.apiSwitches[1].apis, [{ model: 'm2', inherit: false, enabled: false }], 'API enabled 缺省归 false（改前既有行为零漂移——唯一写方面板恒显式携带 enabled，此为休眠边界）');
+  assert.equal(norm.data.apiSwitches[2].enabled, false, '中档写穿（不变）');
+  // 旧布尔数据零漂移：与改造前输出逐字段一致
+  const legacy = normalizeModelPool({
+    apiSwitches: [{ provider: 'p1', enabled: true, disabledWindows: ['02:00-06:00'] }],
+    pools: { logic: [], normal: [], multimodal: [] },
+  });
+  assert.deepEqual(legacy.data, {
+    apiSwitches: [{ provider: 'p1', enabled: true, disabledWindows: ['02:00-06:00'] }],
+    pools: { logic: [], normal: [], multimodal: [] },
+  }, '旧布尔数据归一输出零漂移（无新键新值）');
+  // inherit:true 条目 enabled 照旧剥除（存了也忽略）
+  const strip = normalizeApiOverrides([{ model: 'm3', inherit: true, enabled: 'blocked' }]);
+  assert.deepEqual(strip, { apis: [{ model: 'm3', inherit: true }] }, 'inherit:true 剥 enabled（含左档值）');
+});
+
+test('T24-6 store 落盘回载 \'blocked\' 保真 + isSwitchActive/computeCandidates 左档判定：\'blocked\' → inactive；computeCandidates excluded reason=hard-disabled（不再报 disabled）；布尔行 reason 零漂移', async () => {
+  const dir = nodeFs.mkdtempSync(path.join(os.tmpdir(), 't24-tri-'));
+  try {
+    const statePath = path.join(dir, 'mp.json');
+    const store = createModelPoolStore({ statePath, onDebug: null });
+    const setRes = await store.set({
+      apiSwitches: [
+        { provider: 'blk', enabled: 'blocked', disabledWindows: [] },
+        { provider: 'off', enabled: false, disabledWindows: [] },
+        { provider: 'on', enabled: true, disabledWindows: [] },
+      ],
+      pools: { logic: [{ provider: 'blk', model: 'm1' }, { provider: 'on', model: 'm2' }], normal: [], multimodal: [] },
+    });
+    assert.equal(setRes.ok, true, `三态配置可保存：${setRes.errors?.join(';')}`);
+    const got = store.get();
+    assert.equal(got.apiSwitches[0].enabled, 'blocked', '左档落盘回载保真');
+    const fresh = createModelPoolStore({ statePath, onDebug: null }).get();
+    assert.equal(fresh.apiSwitches.find((s) => s.provider === 'blk').enabled, 'blocked', '新 store 实例回载同样保真（持久化而非仅内存）');
+    assert.equal(isSwitchActive({ enabled: 'blocked', disabledWindows: [] }, 600), false, '左档 inactive');
+    assert.equal(isSwitchActive({ enabled: true, disabledWindows: [] }, 600), true, '右档 active（不变）');
+    const cand = computeCandidates({ apiSwitches: [
+      { provider: 'blk', enabled: 'blocked', disabledWindows: [] },
+      { provider: 'off', enabled: false, disabledWindows: [] },
+      { provider: 'on', enabled: true, disabledWindows: ['12:00-13:00'] },
+    ], pools: { logic: [{ provider: 'blk', model: 'm1' }, { provider: 'off', model: 'm2' }, { provider: 'on', model: 'm3' }], normal: [], multimodal: [] } }, { nowMinute: 600 });
+    assert.deepEqual(cand.logic.excluded, [
+      { provider: 'blk', reason: 'hard-disabled' },
+      { provider: 'off', reason: 'disabled' },
+    ], '左档 excluded reason=hard-disabled；中档 disabled 口径零漂移');
+    assert.deepEqual(cand.logic.rows, [{ provider: 'on', model: 'm3' }], '右档照常入行（原始条目原样透传）');
+  } finally {
+    nodeFs.rmSync(dir, { recursive: true, force: true });
+  }
 });
