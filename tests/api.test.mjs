@@ -20,6 +20,7 @@ import { createPresetTaskMapStore } from '../lib/model-pool.mjs';
 import { resolveStatePath } from '../lib/state-path.mjs';
 import { bumpConfig, configVersionNow, configBumpedAt, configBumpSource, resetConfigSignalForTest } from '../lib/config-signal.mjs';
 import { maybeWarmModelListings, sessionModelCurrentOf, getDisableMarkerPath, setDisableMarkerPath, emergencyStopReason } from '../lib/adapter/hook-core.mjs';
+import { recordApiFailure, recordApiSuccess, lastFailureByApi, lastFailureNoteOf, apiStatusByApi, apiStatusRows, API_STATUS_MAX } from '../lib/adapter/hook-core.mjs';
 
 function tmpDir() {
   return nodeFs.mkdtempSync(path.join(os.tmpdir(), 'api-master-api-'));
@@ -1975,4 +1976,136 @@ test('模型库增删改·池面板数据源（collectProviders）：改 model �
   assert.equal(r2[0].models[0].name, 'DeepSeek Chat 改名', '改 model 元数据 → 新 name，无旧元数据缓存残留');
   const r3 = await col(llm);
   assert.equal(r3[0].models[0].name, 'DeepSeek Chat 改名', '再次读取仍新值（稳定）');
+});
+
+/* ---------- task-25 红绿灯状态表（用户裁决 2026-12-10「内存 Map 足够…重启后未调用显示灰色即未知」） ----------
+ * 与 v4.16 的 lastFailureByApi（尝试前标注，10 分钟 TTL）并行的第二张内存表：
+ * 成功留痕（绿）、失败带脱敏错误（红）、无记录不在表内（前端灰）；不过期、不持久化、上限 API_STATUS_MAX。 */
+
+test('task-25 状态表：失败记 error（含 code/httpStatus/message）；成功记 success 不删（红→绿翻转）；无记录不在表内（前端灰）', () => {
+  lastFailureByApi.clear();
+  apiStatusByApi.clear();
+  recordApiFailure({ provider: 'sx', model: 'm1' }, { code: 'HTTP_500', status: 500, message: 'Rate limit exceeded' });
+  const rec = apiStatusRows().find((r) => r.provider === 'sx' && r.model === 'm1');
+  assert.ok(rec, '失败后状态表出现该 API');
+  assert.equal(rec.lastOutcome, 'error', 'lastOutcome=error（红）');
+  assert.equal(typeof rec.at, 'number', 'at=失败时刻（毫秒数）');
+  assert.equal(rec.error.code, 'HTTP_500', 'error.code 透传');
+  assert.equal(rec.error.httpStatus, 500, 'error.httpStatus 取 failure.status');
+  assert.equal(rec.error.message, 'Rate limit exceeded', 'error.message 透传');
+  // 红→绿：成功后翻转且记录仍在（与旧 recordApiSuccess「成功即删」的语义差异点，C5 判据）
+  const atFailure = rec.at;
+  recordApiSuccess({ provider: 'sx', model: 'm1' });
+  const rec2 = apiStatusRows().find((r) => r.provider === 'sx' && r.model === 'm1');
+  assert.ok(rec2, '成功后记录仍在（不删——绿态留存）');
+  assert.equal(rec2.lastOutcome, 'success', '红→绿翻转');
+  assert.ok(rec2.at >= atFailure, 'at 刷新为成功时刻');
+  assert.equal(rec2.error, undefined, '成功记录不带 error 字段');
+  assert.equal(apiStatusRows().some((r) => r.provider === 'never-called'), false, '无记录模型不在表内（前端灰=未知）');
+  assert.equal(apiStatusRows().every((r) => typeof r.provider === 'string' && typeof r.model === 'string'), true, '行形状＝{provider, model, lastOutcome, at, error?}');
+});
+
+test('task-25 脱敏：错误消息里的 key/token 形态字符串不出现在 apiStatusRows（sk- 系、Bearer、api_key=、长 hex）', () => {
+  apiStatusByApi.clear();
+  recordApiFailure({ provider: 'sx-sec', model: 'm' }, {
+    code: 'AUTH',
+    status: 401,
+    message: 'Invalid key sk-ant-api03-ABCDEF1234567890abcdef; try Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9AAAAAAAAAAAAAAAAAAAA or api_key=plain-secret-000000000; hex deadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+  });
+  const rec = apiStatusRows().find((r) => r.provider === 'sx-sec');
+  const text = JSON.stringify(rec);
+  assert.ok(!text.includes('sk-ant-api03-ABCDEF1234567890abcdef'), 'sk- 系 key 被脱敏');
+  assert.ok(!text.includes('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9AAAAAAAAAAAAAAAAAAAA'), 'Bearer token 被脱敏');
+  assert.ok(!text.includes('plain-secret-000000000'), 'api_key= 值被脱敏');
+  assert.ok(!text.includes('deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'), '长 hex token 被脱敏');
+  assert.ok(rec.error.message.includes('[已脱敏]'), '脱敏处以 [已脱敏] 占位（可读）');
+  assert.ok(rec.error.message.includes('Invalid key'), '非敏感正文保留');
+  // message 为对象形态（部分适配器把解析后的错误体整个放 message）：JSON 串化后照常脱敏，不出 '[object Object]'
+  recordApiFailure({ provider: 'sx-obj', model: 'm' }, { code: 'HTTP_500', status: 500, message: { type: 'api_error', detail: 'Upstream exploded; key sk-obj-fake-123456789 inside' } });
+  const recObj = apiStatusRows().find((r) => r.provider === 'sx-obj');
+  assert.ok(!recObj.error.message.includes('[object Object]'), '对象 message 不产出 [object Object]');
+  assert.ok(recObj.error.message.includes('"type":"api_error"'), '对象 message JSON 串化保留正文');
+  assert.ok(!recObj.error.message.includes('sk-obj-fake-123456789'), '对象形态同样脱敏');
+  // err.message 为对象形态（宿主 aborted finish 的 LlmFailure 实测：message 缺席、err 携带对象）
+  recordApiFailure({ provider: 'sx-err-obj', model: 'm' }, { code: 'ABORTED', err: { message: { kind: 'user', detail: 'caller aborted' } } });
+  const recErr = apiStatusRows().find((r) => r.provider === 'sx-err-obj');
+  assert.ok(!recErr.error.message.includes('[object Object]'), 'err.message 对象同样不出 [object Object]');
+  assert.ok(recErr.error.message.includes('"kind":"user"'), 'err.message 对象 JSON 串化保留正文');
+  // Error 实例形态：errTextOf 兜底取 .message
+  recordApiFailure({ provider: 'sx-throw', model: 'm' }, Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
+  const recThrow = apiStatusRows().find((r) => r.provider === 'sx-throw');
+  assert.ok(recThrow.error.message.includes('socket hang up'), 'Error 实例 message 经 errTextOf 取出');
+  assert.equal(recThrow.error.code, 'ECONNRESET', 'code 透传');
+  // 环引用对象形态（宿主 aborted finish 实测含环）：环安全串化不 throw、不出 '[object Object]'
+  const circular = { kind: 'user' }; circular.self = circular;
+  recordApiFailure({ provider: 'sx-circ', model: 'm' }, { code: 'ABORTED', message: circular });
+  const recCirc = apiStatusRows().find((r) => r.provider === 'sx-circ');
+  assert.ok(!recCirc.error.message.includes('[object Object]'), '环引用对象不出 [object Object]');
+  assert.ok(recCirc.error.message.includes('"kind":"user"') && recCirc.error.message.includes('[Circular]'), '环安全串化保留正文并以 [Circular] 标环');
+  // 全部落空（message 为纯空对象）：以 code 占位，红点至少可读出错误类别
+  recordApiFailure({ provider: 'sx-empty', model: 'm' }, { code: 'ABORTED', message: {} });
+  const recEmpty = apiStatusRows().find((r) => r.provider === 'sx-empty');
+  assert.ok(recEmpty.error.message.includes('ABORTED'), '不可读错误体以 code 占位');
+  lastFailureByApi.clear();
+  apiStatusByApi.clear();
+});
+
+test('task-25 上限 1000：超出淘汰最旧（最近使用留存）', () => {
+  apiStatusByApi.clear();
+  for (let i = 0; i < API_STATUS_MAX + 10; i += 1) recordApiSuccess({ provider: 'cap', model: `m${i}` });
+  assert.equal(apiStatusByApi.size, API_STATUS_MAX, '上限=API_STATUS_MAX（1000）');
+  assert.equal(apiStatusByApi.has('cap::m0'), false, '最旧被淘汰');
+  assert.ok(apiStatusByApi.has(`cap::m${API_STATUS_MAX + 9}`), '最新留存');
+});
+
+test('task-25 C10 TTL 不回归：lastFailureNoteOf 超 10 分钟返回空并清标注（v4.23 B-2 原语义）；状态表同源记录不受 TTL 清除影响（红点不过期）', () => {
+  lastFailureByApi.clear();
+  apiStatusByApi.clear();
+  recordApiFailure({ provider: 'ttl', model: 'm1' }, { code: 'RATE', message: '429' });
+  assert.match(lastFailureNoteOf({ provider: 'ttl', model: 'm1' }), /上次失败/, '新鲜失败：标注在');
+  const staleAt = Date.now() - (10 * 60 * 1000 + 60_000); // 11 分钟前
+  lastFailureByApi.set('ttl::m1', { code: 'RATE', brief: 'RATE 429', at: staleAt });
+  assert.equal(lastFailureNoteOf({ provider: 'ttl', model: 'm1' }), '', '超 10 分钟标注返回空（旧语义保留）');
+  assert.equal(lastFailureByApi.has('ttl::m1'), false, '过期即清（旧语义）');
+  assert.equal(apiStatusByApi.get('ttl::m1')?.lastOutcome, 'error', '状态表不随 TTL 消失（两条读路径分离）');
+});
+
+test('task-25 状态变化才 bump：失败首记 bump(api-status)；同错重发不 bump；错误内容变 bump；翻绿 bump；连发成功不 bump', () => {
+  lastFailureByApi.clear();
+  apiStatusByApi.clear();
+  resetConfigSignalForTest();
+  const v0 = configVersionNow();
+  recordApiFailure({ provider: 'bmp', model: 'm' }, { code: 'X', message: 'boom' });
+  assert.equal(configVersionNow(), v0 + 1, '首记失败 → bump');
+  assert.equal(configBumpSource(), 'api-status', 'bump 来源=api-status');
+  recordApiFailure({ provider: 'bmp', model: 'm' }, { code: 'X', message: 'boom' });
+  assert.equal(configVersionNow(), v0 + 1, '同结局同错误 → 不 bump（稳态流量零噪声）');
+  recordApiFailure({ provider: 'bmp', model: 'm' }, { code: 'X', message: 'boom 2' });
+  assert.equal(configVersionNow(), v0 + 2, '错误内容变化 → bump（tooltip 要更新）');
+  recordApiSuccess({ provider: 'bmp', model: 'm' });
+  assert.equal(configVersionNow(), v0 + 3, '红→绿翻转 → bump');
+  assert.equal(configBumpSource(), 'api-status');
+  recordApiSuccess({ provider: 'bmp', model: 'm' });
+  assert.equal(configVersionNow(), v0 + 3, '连发成功 → 不 bump');
+  resetConfigSignalForTest();
+});
+
+test('apiStatus.list 端点：返回状态全表（error 带 error、success 不带）；无记录=缺席（灰）；停用态照常 200', async () => {
+  lastFailureByApi.clear();
+  apiStatusByApi.clear();
+  recordApiFailure({ provider: 'ep', model: 'm1' }, { code: 'HTTP_500', status: 500, message: 'boom' });
+  recordApiSuccess({ provider: 'ep', model: 'm2' });
+  const { handler } = makeHandler({ statePath: path.join(tmpDir(), 'pools.json') });
+  const r = await call(handler, { method: 'apiStatus.list', params: {} });
+  assert.equal(r.status, 200, '正常 200');
+  assert.ok(Array.isArray(r.json.data), '返回数组');
+  const e1 = r.json.data.find((x) => x.provider === 'ep' && x.model === 'm1');
+  const e2 = r.json.data.find((x) => x.provider === 'ep' && x.model === 'm2');
+  assert.equal(e1.lastOutcome, 'error', 'error 行');
+  assert.equal(e1.error.httpStatus, 500, 'error.httpStatus 透传到端点');
+  assert.equal(e2.lastOutcome, 'success', 'success 行');
+  assert.equal(e2.error, undefined, 'success 行无 error 字段');
+  assert.equal(r.json.data.some((x) => x.provider === 'never-called'), false, '无记录模型缺席（前端灰）');
+  lastFailureByApi.clear();
+  apiStatusByApi.clear();
 });

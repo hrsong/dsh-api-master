@@ -181,7 +181,7 @@ test('factory 产出 apply 与可复用的导出面；inject=["slots"]（super-m
   assert.equal(typeof api.addPresetMapping, 'function', 'Preset 映射纯函数导出');
   assert.equal(typeof api.buildPresetTaskMapPayload, 'function');
   assert.equal(api.API_PATH, '/api/api-master/api');
-  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'pool.list', 'modelPool.get', 'modelPool.set', 'modelPool.silentNotices.set', 'allowedModels.get', 'allowedModels.set', 'presetTaskMap.get', 'presetTaskMap.set', 'identity.current', 'presets.list', 'seatRole.get', 'seatRole.set', 'killswitch.get', 'killswitch.set', 'config.version']);
+  assert.deepEqual(api.METHODS, ['pool.get', 'pool.set', 'providers.list', 'pool.clear', 'pool.list', 'modelPool.get', 'modelPool.set', 'modelPool.silentNotices.set', 'allowedModels.get', 'allowedModels.set', 'presetTaskMap.get', 'presetTaskMap.set', 'identity.current', 'presets.list', 'seatRole.get', 'seatRole.set', 'killswitch.get', 'killswitch.set', 'config.version', 'apiStatus.list']);
 });
 
 /* ---------- ② 三槽注册＋激活标记 ---------- */
@@ -1813,6 +1813,7 @@ function modelDialogCells() {
     // 载入 effect:37、轮询 effect:38、焦点 effect:39、拉取 effect:40（既有四个 useEffect，占位无名）；
     silentNotices: 41, silentBusy: 42, // 静默重试提示镜像＋set 在途（2026-12-08 追加，组件全部 hook 之后＝真尾部保索引）
     disabledWindowCache: 43, // 禁用时段按序号缓存镜像（2026-12-09 追加，真尾部保索引）
+    apiStatus: 44, // task-25 红绿灯：apiStatus.list 镜像（键 provider::model → {lastOutcome, at, error?}；2026-12-10 追加，真尾部保索引）
   };
 }
 function renderModelDialog(harness, { open = true } = {}) {
@@ -2746,7 +2747,7 @@ test('模型池面板：打开时并行拉 modelPool.get＋allowedModels.get＋p
   }
   const index = modelDialogCells();
   // 2026-12-03 模型库跟随：打开另拉一次 config.version 作基线（轮询 effect 注册时即发），不计入「七法」序列
-  assert.deepEqual(fetchBox.calls.map((c) => c.method).filter((m) => m !== 'config.version'), ['killswitch.get', 'modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list', 'pool.list'], '打开拉七法（含停用插件开关状态 killswitch.get）');
+  assert.deepEqual(fetchBox.calls.map((c) => c.method).filter((m) => m !== 'config.version'), ['killswitch.get', 'modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list', 'pool.list', 'apiStatus.list'], '打开拉八法（含停用插件开关状态 killswitch.get＋task-25 apiStatus.list）');
   assert.equal(fetchBox.calls.filter((c) => c.method === 'config.version').length, 1, '打开拉一次 config.version 作轮询基线');
   assert.deepEqual(fetchBox.calls.find((c) => c.method === 'presetTaskMap.get').params, {}, 'presetTaskMap.get 无参数');
   assert.deepEqual(harness.cells[index.pools].value.normal, [{ provider: 'pA', model: 'mA', enabled: true }], 'allowedModels 覆盖普通池（expandPoolList 展开：缺省勾选）');
@@ -3196,7 +3197,7 @@ test('Preset 映射节：打开弹层拉 presetTaskMap.get＋presets.list 回填
     'pool.list': { ok: true, data: [] },
   });
   await runEffects(harness, box);
-  assert.deepEqual(box.calls.map((c) => c.method).filter((m) => m !== 'config.version'), ['killswitch.get', 'modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list', 'pool.list'], '打开拉七法（含 killswitch.get）');
+  assert.deepEqual(box.calls.map((c) => c.method).filter((m) => m !== 'config.version'), ['killswitch.get', 'modelPool.get', 'allowedModels.get', 'providers.list', 'presetTaskMap.get', 'presets.list', 'pool.list', 'apiStatus.list'], '打开拉八法（含 killswitch.get＋task-25 apiStatus.list）');
   assert.equal(box.calls.filter((c) => c.method === 'config.version').length, 1, '打开拉一次 config.version 作轮询基线');
   const index = modelDialogCells();
   assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic', writer: 'logic' }, '回填并归一（键 trim；非法值/空键剔除）');
@@ -4703,6 +4704,148 @@ test('T24-C5 API 行三档滑块（task-24 工单口径：继承态镜像只读�
   assert.equal(availSliderOf(tree, 'p1', 'm1').p['data-value'], 'blocked', '重渲染显示左档');
   const payload = api.buildModelPoolPayload({ apiSwitches: harness.cells[index.apiSwitches].value, pools: { logic: [], normal: [], multimodal: [] } });
   assert.deepEqual(payload.apiSwitches[0].apis, [{ model: 'm1', inherit: false, enabled: 'blocked' }], 'payload 三态写穿（enabled:\'blocked\'）');
+});
+
+/* ---------- task-25 红绿灯（行首圆点：红=最近 error+title 时间戳/错误；绿=最近 success 无 title；灰=无记录） ---------- */
+
+function statusDotOf(tree, provider, model) {
+  return findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-status-dot'
+    && n.p['data-provider'] === provider && n.p['data-model'] === model);
+}
+
+test('task-25 池页行首圆点：红=最近 error（title=时间戳·HTTP·错误文本，无 key）；绿=最近 success（无 title）；灰=无记录（无 title）；aria 含状态', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  const atErr = new Date(2026, 11, 10, 9, 41).getTime(); // 2026-12-10 09:41 本地时
+  const atOk = new Date(2026, 11, 10, 10, 2).getTime();
+  harness.cells[index.apiStatus] = { value: {
+    'p1::m1': { lastOutcome: 'error', at: atErr, error: { code: 'HTTP_500', message: 'Rate limit exceeded', httpStatus: 500 } },
+    'p2::m2': { lastOutcome: 'success', at: atOk },
+  } };
+  harness.cells[index.apiSwitches] = { value: [] };
+  harness.cells[index.pools] = { value: { logic: [{ provider: 'p1', model: 'm1' }, { provider: 'p2', model: 'm2' }], normal: [], multimodal: [] } };
+  harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }, { id: 'm1b' }] }, { id: 'p2', name: 'P Two', models: [{ id: 'm2' }] }] };
+  const tree = renderModelDialog(harness);
+  const dots = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-status-dot');
+  assert.deepEqual(dots.map((d) => `${d.p['data-provider']}·${d.p['data-model']}`), ['p1·m1', 'p2·m2', 'p1·m1b'], '三池页每行一枚圆点（行序=行序）');
+  const red = statusDotOf(tree, 'p1', 'm1');
+  assert.equal(red.p['data-status'], 'error', '红点 data-status=error');
+  assert.equal(red.p.style.backgroundColor, '#c0392b', '红点颜色');
+  assert.match(red.p.title, /12-10 09:41/, 'title 含时间戳（MM-DD HH:mm）');
+  assert.match(red.p.title, /HTTP 500/, 'title 含 HTTP 状态');
+  assert.match(red.p.title, /Rate limit exceeded/, 'title 含错误文本');
+  assert.ok(red.p['aria-label'].includes('失败'), 'aria-label 含状态（失败）');
+  assert.ok(red.p['aria-label'].includes('12-10 09:41'), 'aria-label 含时间');
+  const green = statusDotOf(tree, 'p2', 'm2');
+  assert.equal(green.p['data-status'], 'success', '绿点 data-status=success');
+  assert.equal(green.p.style.backgroundColor, '#27ae60', '绿点颜色');
+  assert.equal(green.p.title, undefined, '绿点无悬停（无 title，C4）');
+  const gray = statusDotOf(tree, 'p1', 'm1b');
+  assert.equal(gray.p['data-status'], 'unknown', '无记录=灰（data-status=unknown）');
+  assert.equal(gray.p.style.backgroundColor, 'rgba(127,127,127,0.45)', '灰点颜色');
+  assert.equal(gray.p.title, undefined, '灰点无 title（C1）');
+  // 圆点在行首（children[0]＝pool-row 第一个子元素）
+  const row = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'pool-row' && n.p['data-model'] === 'm1');
+  assert.equal(row.c[0].p?.['data-dsh-model-pool'], 'api-status-dot', '圆点在池行最前面');
+});
+
+test('task-25 总开关页 API 行行首圆点：同一模型跨页状态一致（C8）；初始空状态全部灰（C1）', () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  const at = new Date(2026, 11, 10, 9, 41).getTime();
+  harness.cells[index.apiStatus] = { value: {
+    'p1::m1': { lastOutcome: 'error', at, error: { code: 'HTTP_500', message: 'boom', httpStatus: 500 } },
+    'p2::m2': { lastOutcome: 'success', at },
+  } };
+  harness.cells[index.apiSwitches] = { value: [
+    { provider: 'p1', enabled: true, disabledWindows: [] },
+    { provider: 'p2', enabled: true, disabledWindows: [] },
+  ] };
+  harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }] }, { id: 'p2', name: 'P Two', models: [{ id: 'm2' }] }] };
+  harness.cells[index.activeTab] = { value: 'switches' };
+  const tree = renderModelDialog(harness);
+  const apiRow = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-row' && n.p['data-model'] === 'm1');
+  assert.ok(apiRow, '总开关页 p1·m1 API 行在');
+  assert.equal(apiRow.c[0].p?.['data-dsh-model-pool'], 'api-status-dot', '圆点在 API 行最前面');
+  assert.equal(statusDotOf(tree, 'p1', 'm1').p['data-status'], 'error', '跨页一致：总开关页 p1·m1 红');
+  assert.equal(statusDotOf(tree, 'p2', 'm2').p['data-status'], 'success', '跨页一致：总开关页 p2·m2 绿');
+  // 初始（无任何状态记录）：全部灰、无 title
+  const harness2 = createHookHarness();
+  const index2 = modelDialogCells();
+  harness2.cells[index2.apiSwitches] = { value: [{ provider: 'p1', enabled: true, disabledWindows: [] }] };
+  harness2.cells[index2.providers] = { value: [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }] }] };
+  harness2.cells[index2.activeTab] = { value: 'switches' };
+  const tree2 = renderModelDialog(harness2);
+  const dots2 = findAll(tree2, (n) => n.p?.['data-dsh-model-pool'] === 'api-status-dot');
+  assert.equal(dots2.length, 1, '每行一枚');
+  assert.equal(dots2[0].p['data-status'], 'unknown', '初始全部灰（C1）');
+  assert.equal(dots2[0].p.title, undefined, '初始无 title');
+});
+
+test('task-25 打开装载：拉取 effect 带 apiStatus.list 并折进镜像（键=provider::model）；端点失败静默（不置 error、镜像保持空）', async () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  renderModelDialog(harness, { open: true });
+  const box = makeFetch({
+    'killswitch.get': { disabled: false },
+    'modelPool.get': { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } },
+    'allowedModels.get': { source: 'none', enabled: false, allowedModels: [] },
+    'providers.list': [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }] }],
+    'presetTaskMap.get': null,
+    'presets.list': { source: 'unavailable', list: [] },
+    'pool.list': [],
+    'apiStatus.list': [{ provider: 'p1', model: 'm1', lastOutcome: 'success', at: 1799566860000 }],
+  });
+  await runEffects(harness, box);
+  assert.equal(box.calls.some((c) => c.method === 'apiStatus.list'), true, '打开拉取带 apiStatus.list');
+  assert.equal(harness.cells[index.apiStatus].value['p1::m1']?.lastOutcome, 'success', '响应数组折进镜像（键=provider::model）');
+  // 端点失败：镜像空、不置 error（观测态静默降级，不干扰主流程）
+  const harness2 = createHookHarness();
+  renderModelDialog(harness2, { open: true });
+  const box2 = makeFetch({
+    'killswitch.get': { disabled: false },
+    'modelPool.get': { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } },
+    'allowedModels.get': { source: 'none', enabled: false, allowedModels: [] },
+    'providers.list': [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }] }],
+    'presetTaskMap.get': null,
+    'presets.list': { source: 'unavailable', list: [] },
+    'pool.list': [],
+  });
+  await runEffects(harness2, box2);
+  assert.deepEqual(harness2.cells[index.apiStatus].value, {}, '端点缺席/失败 → 镜像空（灰）');
+  assert.equal(harness2.cells[index.error].value, null, 'apiStatus 失败不置 error（不干扰主流程提示）');
+});
+
+test('task-25 版本轮询跟随：config.version 变化 → 轮询 effect 同时重拉 providers.list 与 apiStatus.list（不依赖面板重开）', async () => {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.catalogVersionRef] = { current: 7 };
+  harness.cells[index.dirty] = { value: false };
+  renderModelDialog(harness, { open: true });
+  const box = makeFetch({
+    'config.version': { version: 8 },
+    'providers.list': [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }] }],
+    'apiStatus.list': [{ provider: 'p1', model: 'm1', lastOutcome: 'error', at: 1799566860000, error: { code: 'X', message: 'boom', httpStatus: 500 } }],
+  });
+  const originalFetch = globalThis.fetch;
+  // 假 setInterval（文件顶部 stub）只登记不触发：临时换捕获桩拿到 interval 回调，手动触发一次 tick
+  let tick = null;
+  const realSetInterval = globalThis.setInterval;
+  globalThis.setInterval = (fn, ms) => { tick = fn; return { __fakeInterval: true, fn, ms }; };
+  globalThis.fetch = box.fetchImpl;
+  try {
+    const pollEffect = activeEffects(harness).find((fn) => fn.toString().includes('config.version'));
+    assert.ok(pollEffect, '轮询 effect 在');
+    pollEffect();
+    assert.ok(typeof tick === 'function', 'interval 回调已捕获');
+    await tick();
+    await flush();
+  } finally {
+    globalThis.setInterval = realSetInterval;
+    globalThis.fetch = originalFetch;
+  }
+  assert.equal(box.calls.some((c) => c.method === 'apiStatus.list'), true, '版本变化 → 重拉 apiStatus.list');
+  assert.equal(harness.cells[index.apiStatus].value['p1::m1']?.lastOutcome, 'error', '镜像更新为红');
 });
 
 test('T24-C6 三态读写链路：initModelPoolState 载入 \'blocked\' 原样带出；buildModelPoolPayload 写穿；apiSwitchState/switchBadge 徽标三态；左档 ⊥ 时段（时段数据在左档切换中零变化）', () => {
