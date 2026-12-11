@@ -1,9 +1,9 @@
 {
   "name": "dsh-api-master",
-  "version": "1.0.4",
+  "version": "1.0.6",
   "private": false,
   "type": "module",
-  "description": "DSH 插件：每对话专属 API 权限池＋全局模型池（三任务池/总开关两层/时段禁用/拖动排序）＋agent 类型映射＋llm/stream 队列路由钩子。零外部依赖（Node ≥ 20，仅 node: 内置模块）。",
+  "description": "DSH 插件：每对话专属 API 权限池＋全局模型池（三任务池/总开关两层/时段禁用/拖动排序）＋agent 类型映射＋llm/stream 队列路由钩子。面板文案随宿主语言切换（中文/英文）。零外部依赖（Node ≥ 20，仅 node: 内置模块）。",
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
@@ -25,7 +25,8 @@
     },
     "client": {
       "inject": [
-        "@deepseek-ai/dsh-client-ui-primitives"
+        "@deepseek-ai/dsh-client-ui-primitives",
+        "@deepseek-ai/dsh-client-locale"
       ],
       "platform": "web"
     },

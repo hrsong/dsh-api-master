@@ -17,6 +17,52 @@ import { createApiHandler, createKillswitch, createModelPoolStore } from '../lib
 import { createPoolStore } from '../lib/pool.mjs';
 import { resetConfigSignalForTest } from '../lib/config-signal.mjs';
 
+/* ---------- 多语言：内联字典同步入口与回读（2026-12-11） ----------
+ * lib/client.js 里内联的字典块由 lib/locales/zh.mjs ＋ lib/locales/en.mjs 生成——宿主浏览器端模块表只认「平台种子词／
+ * 已物化模块／已登记包工厂」三类同步 require，数据文件进不来（dsh-client-modules src/client/system.ts makeRequire）。
+ * 改了字典后运行：  node tests/client.test.mjs --sync-locales    （只重写内联块、不跑测试；两边一致由 ⑬ 组用例守住） */
+const INLINE_BEGIN_MARK = '/* locales:inline-begin';
+const INLINE_END_MARK = '/* locales:inline-end */';
+const INLINE_SOURCE_RE = /^[ \t]*\/\* locales:inline-begin[^\n]*\*\/\n([\s\S]*?)\n[ \t]*\/\* locales:inline-end \*\//m;
+/** 非 ASCII 字符写成 \uXXXX（小写四位）——内联块保持纯 ASCII，源码里不出现第二份可读文案。 */
+function asciiLiteral(text) {
+	return JSON.stringify(text).replace(/[\u0080-\uffff]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, '0')}`);
+}
+function renderInlineLocales(zhDict, enDict) {
+	const dictLines = (name, dict) => [
+		`\t\tconst ${name} = Object.freeze({`,
+		...Object.entries(dict).map(([key, value]) => `\t\t\t${asciiLiteral(key)}: ${asciiLiteral(value)},`),
+		'\t\t});'
+	];
+	return [
+		`\t\t${INLINE_BEGIN_MARK} - generated from lib/locales/zh.mjs + lib/locales/en.mjs (ASCII-escaped); do not edit by hand; regenerate: node tests/client.test.mjs --sync-locales */`,
+		'\t\tconst NS = "api-master";',
+		...dictLines('zh', zhDict),
+		...dictLines('en', enDict),
+		`\t\t${INLINE_END_MARK}`
+	].join('\n');
+}
+function replaceInlineLocales(source, zhDict, enDict) {
+	assert.ok(INLINE_SOURCE_RE.test(source), 'client.js 缺内联字典块标记（locales:inline-begin/end）');
+	return source.replace(INLINE_SOURCE_RE, () => renderInlineLocales(zhDict, enDict));
+}
+/** 从 client.js 源码回读内联块，得到浏览器运行时实际拿到的 { NS, zh, en }。 */
+function readInlineLocales(source) {
+	const block = INLINE_SOURCE_RE.exec(source);
+	assert.ok(block, 'client.js 缺内联字典块标记（locales:inline-begin/end）');
+	return new Function(`${block[1]}\nreturn { NS, zh, en };`)();
+}
+if (process.argv.includes('--sync-locales')) {
+	const target = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'lib', 'client.js');
+	const raw = nodeFs.readFileSync(target, 'utf8');
+	const zhDict = (await import('../lib/locales/zh.mjs')).zh;
+	const enDict = (await import('../lib/locales/en.mjs')).en;
+	const next = replaceInlineLocales(raw.replace(/\r\n/g, '\n'), zhDict, enDict);
+	nodeFs.writeFileSync(target, raw.includes('\r\n') ? next.replace(/\n/g, '\r\n') : next, 'utf8');
+	console.log(`已把 lib/locales/zh.mjs ＋ en.mjs（${Object.keys(zhDict).length} 键）同步进 lib/client.js 的内联字典块`);
+	process.exit(0);
+}
+
 /* ---------- 定时器隔离（2026-12-03 新增轮询后） ----------
  * 模型池/会话池面板「打开期间每 30 秒重拉 providers.list」的轮询 effect 用 setInterval；node 测试若不替换会
  * 挂起真实 interval 句柄导致 runner 永不结束。替换为无真实句柄的 stub（jest fake timers 同形测试隔离法），
@@ -108,6 +154,16 @@ await import(pathToFileURL(clientPath).href);
 const loaded = loads.at(-1);
 const api = loaded.factory(requireStub);
 
+/* ---------- 多语言（2026-12-11）：文案断言与按文案定位一律经字典取值，不在测试里写死中文 ----------
+ * tz＝简体中文翻译器，te＝英文翻译器（都来自 lib/client.js 内联的字典副本；可读源＝lib/locales/zh.mjs ＋ lib/locales/en.mjs）。
+ * esc＝把文案转义成正则源文字；has＝「包含」断言，替代原先的片段正则——片段只在字典里唯一对应一句时才升级成整句包含。
+ * 保留中文字面量的三类：用例标题与断言说明文字、服务端返回的原文（服务端文案不在本单范围）、
+ * 断言「过时文案不得再现」的负向锚（它们比对的不是现行文案，字典里没有对应键）。 */
+const tz = api.t('zh');
+const te = api.t('en');
+const esc = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const has = (haystack, needle, message) => assert.ok(String(haystack).includes(needle), message);
+
 /** 取元素的子树：children（c）＋ footer prop（Modal 底部按钮区）都递归（footer 是 React 树不在 children）。 */
 function subTrees(node) {
   if (typeof node !== 'object' || node === null) return [];
@@ -165,9 +221,9 @@ test('load 被调用一次，id 为 dsh-api-master 且 factory 是函数（发�
   assert.equal(typeof loaded.factory, 'function');
 });
 
-test('factory 产出 apply 与可复用的导出面；inject=["slots"]（super-manager 修好形态）', () => {
+test('factory 产出 apply 与可复用的导出面；inject=["slots","locale"]（super-manager 修好形态＋宿主语言服务）', () => {
   assert.equal(typeof api.apply, 'function');
-  assert.deepEqual(api.inject, ['slots']);
+  assert.deepEqual(api.inject, ['slots', 'locale'], '服务名清单：slots＝槽位登记；locale＝宿主语言服务（字典注册与槽位 t 标准席的前提）');
   assert.equal(typeof api.buildRequest, 'function');
   assert.equal(typeof api.callApi, 'function');
   assert.equal(typeof api.ApiPoolButton, 'function');
@@ -214,8 +270,10 @@ test('apply 注册五处：input.right（入口）＋ input.overlay×2（API 池
   assert.equal(setting.options.order, 20, '模型池按钮排在 cordis-panel 之后（order 20）');
   assert.equal(settingDialog.options.order, 21, '面板挂载点紧随按钮');
 
+  // 2026-12-11 多语言：五处槽位登记都带 locale: NS（宿主据此给组件合成 t 标准席，语言切换时出口重绘）
+  assert.deepEqual(registered.map((r) => r.options.locale), ['api-master', 'api-master', 'api-master', 'api-master', 'api-master'], '五处槽位登记都带 locale: api-master');
   const labelText = typeof setting.options.label === 'function' ? setting.options.label() : String(setting.options.label);
-  assert.match(labelText, /模型池设置/);
+  assert.match(labelText, new RegExp(esc(tz('settings.title'))));
   assert.equal(dialog.component, api.ApiPoolDialog);
   assert.equal(entry.component, api.ApiPoolButton);
   assert.equal(setting.component, api.ModelPoolButton);
@@ -324,7 +382,7 @@ test('按钮渲染：外层并排容器＋「API 池」ghost Button＋「类型�
   assert.equal(poolButton.p.variant, 'ghost');
   assert.equal(poolButton.p.size, 'sm');
   assert.equal(typeof poolButton.p.onClick, 'function');
-  assert.match(texts(poolButton).join(' '), /API 池/);
+  assert.match(texts(poolButton).join(' '), new RegExp(esc(tz('entry.apiPool'))));
   assert.equal(findNode(poolButton, (n) => n.p?.['data-dsh-api-master'] === 'identity-type'), undefined, '类型标签不在 API 池按钮里面（挪出来做兄弟按钮）');
   const typeButton = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'identity-type-button');
   assert.ok(typeButton, '找不到可点的类型标签按钮');
@@ -332,9 +390,9 @@ test('按钮渲染：外层并排容器＋「API 池」ghost Button＋「类型�
   assert.equal(typeButton.p.variant, 'ghost');
   assert.equal(typeButton.p['aria-haspopup'], 'dialog');
   assert.equal(typeof typeButton.p.onClick, 'function');
-  assert.equal(texts(findNode(typeButton, (n) => n.p?.['data-dsh-api-master'] === 'identity-type')).join(''), '类型：点此设定', '会话在、未拉取时显示「点此设定」（不显示「未判定」）');
+  assert.equal(texts(findNode(typeButton, (n) => n.p?.['data-dsh-api-master'] === 'identity-type')).join(''), tz('entry.typeLabel', { label: tz('identity.unset') }), '会话在、未拉取时显示「点此设定」（不显示「未判定」）');
   const all = texts(tree).join(' ');
-  assert.match(all, /API 池/);
+  assert.match(all, new RegExp(esc(tz('entry.apiPool'))));
   assert.equal(findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'badge'), undefined, '默认（未拉取）不显示徽标');
 });
 
@@ -382,28 +440,28 @@ test('徽标：pool.get 返回 useSystem=false 的槽位 → 徽标出现；useS
 test('类型标签：identity.current 的 taskKind → 逻辑型/普通/多模态；unknown → 点此设定（2026-12-09 用户裁决「为什么类型变成了未判定」）；未拉取为点此设定；有角色名 →「角色名 · 归类」', async () => {
   const cases = [
 	// 没有角色名（fallback：无席位名、无 preset）→ 只显示归类
-	[{ taskKind: 'logic' }, '类型：逻辑型'],
-	[{ taskKind: 'normal' }, '类型：普通'],
-	[{ taskKind: 'multimodal' }, '类型：多模态'],
+	[{ taskKind: 'logic' }, tz('entry.typeLabel', { label: tz('kind.logic') })],
+	[{ taskKind: 'normal' }, tz('entry.typeLabel', { label: tz('kind.normal') })],
+	[{ taskKind: 'multimodal' }, tz('entry.typeLabel', { label: tz('kind.multimodal') })],
 	// unknown＝会话刚建、还没发过请求：显示「点此设定」（标签可点，点开当前席位类型面板），不显示「未判定」
-	[{ unknown: true }, '类型：点此设定'],
+	[{ unknown: true }, tz('entry.typeLabel', { label: tz('identity.unset') })],
     // 2026-12-09「标签显示 agentPreset 角色名」：有角色名 →「角色名 · 归类」（角色名取原名不翻译）
     // ① 只有 agentPreset 字段、identityKey 缺席 → 用 agentPreset
-    [{ agentPreset: 'expert-team-architect', taskKind: 'logic' }, '类型：expert-team-architect · 逻辑型'],
+    [{ agentPreset: 'expert-team-architect', taskKind: 'logic' }, tz('entry.typeLabel', { label: tz('identity.roleKind', { role: "expert-team-architect", kind: tz('kind.logic') }) })],
     // ② 宿主自定义预设（source=preset：无席位名，identityKey＝agentPreset）
-    [{ unknown: false, identityKey: 'ptc', taskKind: 'logic', source: 'preset', agentPreset: 'ptc' }, '类型：ptc · 逻辑型'],
+    [{ unknown: false, identityKey: 'ptc', taskKind: 'logic', source: 'preset', agentPreset: 'ptc' }, tz('entry.typeLabel', { label: tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }) })],
     // ③ 只有 identityKey（payload-mark 来源；agentPreset 为 null）→ 用 identityKey
-    [{ unknown: false, identityKey: 'expert-team-reviewer', taskKind: 'logic', source: 'payload-mark', agentPreset: null }, '类型：expert-team-reviewer · 逻辑型'],
-    [{ identityKey: 'expert-team-architect', taskKind: 'logic' }, '类型：expert-team-architect · 逻辑型'],
+    [{ unknown: false, identityKey: 'expert-team-reviewer', taskKind: 'logic', source: 'payload-mark', agentPreset: null }, tz('entry.typeLabel', { label: tz('identity.roleKind', { role: "expert-team-reviewer", kind: tz('kind.logic') }) })],
+    [{ identityKey: 'expert-team-architect', taskKind: 'logic' }, tz('entry.typeLabel', { label: tz('identity.roleKind', { role: "expert-team-architect", kind: tz('kind.logic') }) })],
     // ④ 专家团席位（source=role-name）：席位名在 identityKey，会话头 agentPreset 是宿主 preset（standard）→ 显示席位名，不是 standard
-    [{ unknown: false, identityKey: 'expert-team-backend', taskKind: 'normal', source: 'role-name', agentPreset: 'standard' }, '类型：expert-team-backend · 普通'],
+    [{ unknown: false, identityKey: 'expert-team-backend', taskKind: 'normal', source: 'role-name', agentPreset: 'standard' }, tz('entry.typeLabel', { label: tz('identity.roleKind', { role: "expert-team-backend", kind: tz('kind.normal') }) })],
     // ⑤ 都没有（服务端完整形态：identityKey/agentPreset 均 null）→ 只显示归类
-    [{ unknown: false, identityKey: null, taskKind: 'normal', source: 'fallback', agentPreset: null }, '类型：普通'],
+    [{ unknown: false, identityKey: null, taskKind: 'normal', source: 'fallback', agentPreset: null }, tz('entry.typeLabel', { label: tz('kind.normal') })],
 	// ⑥ 未知 kind → 不猜，未判定；unknown → 即便带角色名也显示「点此设定」（没有结论就不冒充有）
-	[{ unknown: false, identityKey: 'ptc', taskKind: 'nope', agentPreset: 'ptc' }, '类型：未判定'],
-	[{ unknown: true, identityKey: 'ptc', taskKind: 'logic', agentPreset: 'ptc' }, '类型：点此设定'],
+	[{ unknown: false, identityKey: 'ptc', taskKind: 'nope', agentPreset: 'ptc' }, tz('entry.typeLabel', { label: tz('identity.unknown') })],
+	[{ unknown: true, identityKey: 'ptc', taskKind: 'logic', agentPreset: 'ptc' }, tz('entry.typeLabel', { label: tz('identity.unset') })],
 	// ⑦ 手选优先（2026-12-09 用户裁决「有手选角色时优先显示手选的」）：override=true 时角色名取 overrideRole
-	[{ unknown: false, identityKind: 'lead', identityKey: 'standard', taskKind: 'logic', override: true, setting: 'manual', overrideRole: 'ptc' }, '类型：ptc · 逻辑型 · 手动'],
+	[{ unknown: false, identityKind: 'lead', identityKey: 'standard', taskKind: 'logic', override: true, setting: 'manual', overrideRole: 'ptc' }, tz('entry.typeLabel', { label: tz('identity.roleKind', { role: tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }), kind: tz('seatType.mode.manual') }) })],
   ];
   const originalFetch = globalThis.fetch;
   try {
@@ -431,7 +489,7 @@ test('类型标签：identity.current 的 taskKind → 逻辑型/普通/多模�
     globalThis.fetch = originalFetch;
   }
   assert.equal(typeof api.identityTypeLabel, 'function');
-  assert.equal(api.identityTypeLabel({ unknown: true }), '点此设定');
+  assert.equal(api.identityTypeLabel({ unknown: true }), tz('identity.unset'));
 });
 
 test('类型标签：只有真拿不到 sessionId 才显示「未判定」（标签不可点、不发请求）；identity.current 调用失败 → 未判定', async () => {
@@ -450,7 +508,7 @@ test('类型标签：只有真拿不到 sessionId 才显示「未判定」（标
   harness.beginRender();
   const tree = api.ApiPoolButton({ sessionId: undefined });
   assert.equal(findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'identity-type-button'), undefined, '没有会话 → 标签不可点');
-  assert.equal(texts(findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'identity-type')).join(''), '类型：未判定', '真拿不到 sessionId → 未判定');
+  assert.equal(texts(findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'identity-type')).join(''), tz('entry.typeLabel', { label: tz('identity.unknown') }), '真拿不到 sessionId → 未判定');
   // ② identity.current 调用失败（旧版服务端没有该方法／传输异常）＝真拿不到结论 → 未判定
   const harness2 = createHookHarness();
   current = harness2;
@@ -465,7 +523,7 @@ test('类型标签：只有真拿不到 sessionId 才显示「未判定」（标
   current = harness2;
   harness2.beginRender();
   const tree2 = api.ApiPoolButton({ sessionId: 'session-type-nofail' });
-  assert.equal(texts(findNode(tree2, (n) => n.p?.['data-dsh-api-master'] === 'identity-type')).join(''), '类型：未判定', '调用失败 → 未判定');
+  assert.equal(texts(findNode(tree2, (n) => n.p?.['data-dsh-api-master'] === 'identity-type')).join(''), tz('entry.typeLabel', { label: tz('identity.unknown') }), '调用失败 → 未判定');
   assert.ok(findNode(tree2, (n) => n.p?.['data-dsh-api-master'] === 'identity-type-button'), '会话在 → 标签仍可点（点开面板会显示错误）');
 });
 
@@ -473,36 +531,36 @@ test('类型标签（2026-12-09 角色名）：identityTypeLabel 纯函数——
   const label = api.identityTypeLabel;
   assert.equal(typeof label, 'function');
   // 角色名优先 identityKey（路由查映射表用的同一身份标识），即使 agentPreset 同时在场且不同
-  assert.equal(label({ unknown: false, identityKey: 'expert-team-backend', taskKind: 'normal', source: 'role-name', agentPreset: 'standard' }), 'expert-team-backend · 普通');
-  assert.equal(label({ unknown: false, identityKey: 'expert-team-architect', taskKind: 'logic', source: 'payload-mark', agentPreset: 'standard' }), 'expert-team-architect · 逻辑型');
+  assert.equal(label({ unknown: false, identityKey: 'expert-team-backend', taskKind: 'normal', source: 'role-name', agentPreset: 'standard' }), tz('identity.roleKind', { role: "expert-team-backend", kind: tz('kind.normal') }));
+  assert.equal(label({ unknown: false, identityKey: 'expert-team-architect', taskKind: 'logic', source: 'payload-mark', agentPreset: 'standard' }), tz('identity.roleKind', { role: "expert-team-architect", kind: tz('kind.logic') }));
   // identityKey 缺席/空白/非字符串 → 回落 agentPreset（去首尾空白）
-  assert.equal(label({ taskKind: 'logic', agentPreset: 'expert-team-architect' }), 'expert-team-architect · 逻辑型');
-  assert.equal(label({ taskKind: 'logic', identityKey: null, agentPreset: 'ptc' }), 'ptc · 逻辑型');
-  assert.equal(label({ taskKind: 'logic', identityKey: '   ', agentPreset: ' ptc ' }), 'ptc · 逻辑型');
-  assert.equal(label({ taskKind: 'multimodal', identityKey: 123, agentPreset: ' vision ' }), 'vision · 多模态');
+  assert.equal(label({ taskKind: 'logic', agentPreset: 'expert-team-architect' }), tz('identity.roleKind', { role: "expert-team-architect", kind: tz('kind.logic') }));
+  assert.equal(label({ taskKind: 'logic', identityKey: null, agentPreset: 'ptc' }), tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }));
+  assert.equal(label({ taskKind: 'logic', identityKey: '   ', agentPreset: ' ptc ' }), tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }));
+  assert.equal(label({ taskKind: 'multimodal', identityKey: 123, agentPreset: ' vision ' }), tz('identity.roleKind', { role: "vision", kind: tz('kind.multimodal') }));
   // 只有 identityKey
-  assert.equal(label({ taskKind: 'logic', identityKey: 'expert-team-reviewer' }), 'expert-team-reviewer · 逻辑型');
+  assert.equal(label({ taskKind: 'logic', identityKey: 'expert-team-reviewer' }), tz('identity.roleKind', { role: "expert-team-reviewer", kind: tz('kind.logic') }));
   // 都没有 → 只显示归类（三类各自的原中文）
-  assert.equal(label({ taskKind: 'logic' }), '逻辑型');
-  assert.equal(label({ taskKind: 'normal' }), '普通');
-  assert.equal(label({ taskKind: 'multimodal' }), '多模态');
-  assert.equal(label({ taskKind: 'normal', identityKey: '', agentPreset: null }), '普通');
-  assert.equal(label({ taskKind: 'normal', identityKey: 7, agentPreset: {} }), '普通');
+  assert.equal(label({ taskKind: 'logic' }), tz('kind.logic'));
+  assert.equal(label({ taskKind: 'normal' }), tz('kind.normal'));
+  assert.equal(label({ taskKind: 'multimodal' }), tz('kind.multimodal'));
+  assert.equal(label({ taskKind: 'normal', identityKey: '', agentPreset: null }), tz('kind.normal'));
+  assert.equal(label({ taskKind: 'normal', identityKey: 7, agentPreset: {} }), tz('kind.normal'));
   // unknown → 点此设定（邀请去设定）；不猜：缺 taskKind、未知 kind、原型上的键名 → 未判定（即便带角色名）
-  assert.equal(label({ unknown: true, taskKind: 'logic', identityKey: 'ptc', agentPreset: 'ptc' }), '点此设定');
-  assert.equal(label({ identityKey: 'ptc', agentPreset: 'ptc' }), '未判定');
-  assert.equal(label({ taskKind: 'nope', identityKey: 'ptc' }), '未判定');
-  assert.equal(label({ taskKind: 'constructor', identityKey: 'ptc' }), '未判定');
-  assert.equal(label({ taskKind: 'toString' }), '未判定');
-  assert.equal(label({ taskKind: '' }), '未判定');
-  assert.equal(label({ taskKind: 123 }), '未判定');
-  assert.equal(label({}), '未判定');
-  assert.equal(label(null), '未判定');
-  assert.equal(label(undefined), '未判定');
-  assert.equal(label('logic'), '未判定');
-  assert.equal(label([]), '未判定');
+  assert.equal(label({ unknown: true, taskKind: 'logic', identityKey: 'ptc', agentPreset: 'ptc' }), tz('identity.unset'));
+  assert.equal(label({ identityKey: 'ptc', agentPreset: 'ptc' }), tz('identity.unknown'));
+  assert.equal(label({ taskKind: 'nope', identityKey: 'ptc' }), tz('identity.unknown'));
+  assert.equal(label({ taskKind: 'constructor', identityKey: 'ptc' }), tz('identity.unknown'));
+  assert.equal(label({ taskKind: 'toString' }), tz('identity.unknown'));
+  assert.equal(label({ taskKind: '' }), tz('identity.unknown'));
+  assert.equal(label({ taskKind: 123 }), tz('identity.unknown'));
+  assert.equal(label({}), tz('identity.unknown'));
+  assert.equal(label(null), tz('identity.unknown'));
+  assert.equal(label(undefined), tz('identity.unknown'));
+  assert.equal(label('logic'), tz('identity.unknown'));
+  assert.equal(label([]), tz('identity.unknown'));
   // 角色名与归类之间＝一个空格＋中点（U+00B7）＋一个空格
-  assert.equal(label({ taskKind: 'logic', agentPreset: 'ptc' }), `ptc${String.fromCharCode(0x20, 0xb7, 0x20)}逻辑型`);
+  assert.equal(label({ taskKind: 'logic', agentPreset: 'ptc' }), `ptc${String.fromCharCode(0x20, 0xb7, 0x20)}${tz('kind.logic')}`);
 });
 
 test('类型标签与路由同源（2026-12-09 ptc）：内置映射表 ptc→logic 经钩子判定同一纯函数 taskKindOf 得 logic，按 identity.current 返回形状喂给标签 →「ptc · 逻辑型」；表外的宿主预设仍按缺省普通', async () => {
@@ -516,11 +574,11 @@ test('类型标签与路由同源（2026-12-09 ptc）：内置映射表 ptc→lo
     return { unknown: false, identityKey: preset, taskKind, source: 'preset', agentPreset: preset };
   };
   assert.equal(dataOf('ptc').taskKind, 'logic', '钩子对 ptc 会话判定的任务类型＝逻辑型');
-  assert.equal(api.identityTypeLabel(dataOf('ptc')), 'ptc · 逻辑型');
+  assert.equal(api.identityTypeLabel(dataOf('ptc')), tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }));
   // 对照：不在表里的宿主预设 → 缺省普通（证明上一条是 ptc 那一行起的作用）
   assert.equal(dataOf('minimal').taskKind, 'normal');
-  assert.equal(api.identityTypeLabel(dataOf('minimal')), 'minimal · 普通');
-  assert.equal(api.identityTypeLabel(dataOf('standard')), 'standard · 普通');
+  assert.equal(api.identityTypeLabel(dataOf('minimal')), tz('identity.roleKind', { role: "minimal", kind: tz('kind.normal') }));
+  assert.equal(api.identityTypeLabel(dataOf('standard')), tz('identity.roleKind', { role: "standard", kind: tz('kind.normal') }));
 });
 
 /* ---------- ⑥ 面板渲染与继承列 ---------- */
@@ -557,13 +615,13 @@ test('面板渲染：portal 到 body 的独立浮层（mask＋dialog）；标题
   assert.ok(mask, '找不到半透明遮罩');
   assert.equal(mask.p.style.position, 'fixed', '遮罩 fixed 铺满视口');
   assert.ok(dialog, '找不到面板容器');
-  assert.match(dialog.p['aria-label'], /本对话 API 权限 …1234/, '标题＝标题＋尾部 4 位');
+  has(dialog.p['aria-label'], tz('perm.title', { tail: "1234" }), '标题＝标题＋尾部 4 位');
   assert.equal(dialog.p.style.width, 'min(720px, 94vw)', '面板定宽（560px 上限）');
   assert.equal(dialog.p.style.minWidth, '560px', '面板最小宽度 560px（选项卡布局加宽）');
-  const closeButton = findNode(tree, (n) => typeName(n.t) === 'button' && n.p?.['aria-label'] === '关闭');
+  const closeButton = findNode(tree, (n) => typeName(n.t) === 'button' && n.p?.['aria-label'] === tz('common.close'));
   assert.ok(closeButton, '缺少关闭按钮');
   assert.equal(typeof closeButton.p.onClick, 'function');
-  const useSystemSwitch = findNode(tree, (n) => typeName(n.t) === 'Switch' && n.p.label === '使用系统值');
+  const useSystemSwitch = findNode(tree, (n) => typeName(n.t) === 'Switch' && n.p.label === tz('perm.useSystem'));
   assert.ok(useSystemSwitch, '找不到使用系统值开关');
   assert.equal(useSystemSwitch.p.checked, true, '默认勾选');
   const body = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'body');
@@ -576,30 +634,30 @@ test('面板副标题（2026-12-08 缺陷 A）：生效口径按真实行为写�
   // 回归捕捉点：副标题改回旧文案 → 下方 doesNotMatch 红；删掉生效口径句 → match 红。
   const harness = createHookHarness();
   const tree = renderDialogOnce(harness, 'session-abcd1234');
-  const subtitle = findNode(tree, (n) => n.t === 'div' && texts(n).some((s) => s.startsWith('控制本对话可用的 API')));
+  const subtitle = findNode(tree, (n) => n.t === 'div' && texts(n).some((s) => s.startsWith(tz('perm.subtitle'))));
   assert.ok(subtitle, '找不到副标题（「控制本对话可用的 API…」）');
   const text = texts(subtitle).join('');
-  assert.match(text, /保存后对新请求生效/, '副标题写明保存即对新请求生效');
+  has(text, tz('perm.subtitle'), '副标题写明保存即对新请求生效');
   assert.doesNotMatch(text, /只落存储|不改变实际请求路由|第一阶段|仅存储|后续迭代/, '副标题不含过时的「只存储不路由」提示');
 });
 
 test('面板渲染：两个选项行（团队席/任务席 单独配置，默认不勾）＋表头三列＋行高 32px', () => {
   const harness = createHookHarness();
   const tree = renderDialogOnce(harness);
-  const teamOption = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.label === '团队席 单独配置');
-  const taskOption = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.label === '任务席 单独配置');
+  const teamOption = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.label === tz('perm.configureTeam'));
+  const taskOption = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.label === tz('perm.configureTask'));
   assert.ok(teamOption, '找不到团队席选项行');
   assert.ok(taskOption, '找不到任务席选项行');
   assert.equal(teamOption.p.checked, false, '默认不勾');
   assert.equal(taskOption.p.checked, false);
   const allTexts = texts(tree).join(' ');
-  for (const head of ['API 名称', '主对话', '团队席', '任务席']) {
+  for (const head of [tz('perm.colName'), tz('seat.main'), tz('seat.team'), tz('seat.task')]) {
     assert.match(allTexts, new RegExp(head), `表头应含 ${head}`);
   }
   const head = findNode(tree, (n) => n.p?.style?.height === '32px' && n.p?.style?.borderBottom?.includes('rgba(127,127,127,0.28)'));
   assert.ok(head, '表头行高 32px');
   const rowStyle = findNode(tree, (n) => n.p?.style?.height === '32px' && n.p?.style?.borderBottom?.includes('rgba(127,127,127,0.18)'));
-  assert.ok(rowStyle || allTexts.includes('当前没有已配置凭据的 API'), '数据行 32px（空态时显示凭据空态文案）');
+  assert.ok(rowStyle || allTexts.includes(tz('perm.empty')), '数据行 32px（空态时显示凭据空态文案）');
 });
 
 test('继承列：席位不勾单独配置 → 对应列 Checkbox 灰显且镜像 main 勾选（只读）', () => {
@@ -612,17 +670,17 @@ test('继承列：席位不勾单独配置 → 对应列 Checkbox 灰显且镜�
   ] };
   const tree = renderDialogOnce(harness);
   // p1·m1 团队席列：镜像 main=true、disabled（configureTeam=false）
-  const p1Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'P One · m1 团队席');
-  const p1Task = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'P One · m1 任务席');
+  const p1Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === tz('identity.roleKind', { role: "P One", kind: tz('perm.colTitle', { name: "m1", seat: tz('seat.team') }) }));
+  const p1Task = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === tz('identity.roleKind', { role: "P One", kind: tz('perm.colTitle', { name: "m1", seat: tz('seat.task') }) }));
   assert.ok(p1Team, '找不到 p1·m1 团队席列');
   assert.equal(p1Team.p.label, '', '表格勾选框内部 label 必须为空串（否则长文本撑破 72px 列）');
-  assert.equal(p1Team.p.title, 'P One · m1 团队席', '语义放 title（悬停提示/可访问性兜底）');
+  assert.equal(p1Team.p.title, tz('identity.roleKind', { role: "P One", kind: tz('perm.colTitle', { name: "m1", seat: tz('seat.team') }) }), '语义放 title（悬停提示/可访问性兜底）');
   assert.equal(p1Team.p.checked, true, '镜像：main 勾 → 团队席显示勾');
   assert.equal(p1Team.p.disabled, true, '未单独配置 → 只读灰显');
   assert.equal(p1Task.p.checked, true);
   assert.equal(p1Task.p.disabled, true);
   // p2：main 不勾 → 镜像列也不勾
-  const p2Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'P Two · m2 团队席');
+  const p2Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === tz('identity.roleKind', { role: "P Two", kind: tz('perm.colTitle', { name: "m2", seat: tz('seat.team') }) }));
   assert.equal(p2Team.p.checked, false, '镜像：main 不勾 → 团队席不勾');
   // 灰显容器已解除（解锁态容器无 style 或不含灰显样式）
   const body = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'body');
@@ -638,10 +696,10 @@ test('继承列：勾选「单独配置」后对应列可独立编辑（disabled
     { name: 'p1::m1', label: 'P One · m1', provider: 'p1', providerLabel: 'P One', model: 'm1', main: true, team: false, task: false, stale: false }
   ] };
   const tree = renderDialogOnce(harness);
-  const p1Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'P One · m1 团队席');
+  const p1Team = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === tz('identity.roleKind', { role: "P One", kind: tz('perm.colTitle', { name: "m1", seat: tz('seat.team') }) }));
   assert.equal(p1Team.p.disabled, false, '勾选单独配置 → 可编辑');
   assert.equal(p1Team.p.checked, false, '独立值（team=false，不镜像 main=true）');
-  const p1Task = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'P One · m1 任务席');
+  const p1Task = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === tz('identity.roleKind', { role: "P One", kind: tz('perm.colTitle', { name: "m1", seat: tz('seat.task') }) }));
   assert.equal(p1Task.p.disabled, true, '任务席仍未单独配置 → 灰显镜像');
 });
 
@@ -683,7 +741,7 @@ test('打开面板：surface.setOpen(true) → portal 浮层出现；拉取 effe
   assert.deepEqual(fetchBox.calls.map((c) => c.method), ['pool.get', 'providers.list', 'modelPool.get'], '面板打开拉三法（2026-12-09 用户裁决「api池恢复之前的设计」：席位类型相关拉取已移到类型面板）');
   assert.equal(fetchBox.calls[0].init.body, '{"method":"pool.get","params":{"sessionId":"session-abcd1234"}}');
   const loaded = renderDialogOnce(harness, 'session-abcd1234');
-  const p1Main = findNode(loaded, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'P One · m1 主对话');
+  const p1Main = findNode(loaded, (n) => typeName(n.t) === 'Checkbox' && n.p.title === tz('identity.roleKind', { role: "P One", kind: tz('perm.colTitle', { name: "m1", seat: tz('seat.main') }) }));
   assert.ok(p1Main, 'providers.models 的 API 行已建（行名＝provider · model）');
   assert.equal(p1Main.p.label, '', '表格勾选框内部 label 为空串（长文本不外溢）');
   assert.equal(p1Main.p.checked, true, '存储槽位勾选态已初始化（main=p1::m1 非空，按行值命中行键）');
@@ -706,9 +764,9 @@ test('保存：点「保存」→ pool.set body 的逐 API 行勾=provider::mode
     { provider: 'p-legacy', main: true, team: false, task: false, touched: false, stale: false }
   ] };
   const tree = renderDialogOnce(harness);
-  const saveButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存');
-  const resetButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '重置为默认');
-  const cancelButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '取消');
+  const saveButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === tz('common.save'));
+  const resetButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === tz('perm.reset'));
+  const cancelButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === tz('common.cancel'));
   assert.ok(saveButton && resetButton && cancelButton, '底部三键齐全');
   assert.equal(saveButton.p.variant, 'primary');
 
@@ -735,10 +793,10 @@ test('保存：点「保存」→ pool.set body 的逐 API 行勾=provider::mode
   const afterSave = renderDialogOnce(harness);
   const toast = findNode(afterSave, (n) => n.p?.['data-dsh-api-master'] === 'toast');
   assert.ok(toast, '保存成功面板内 toast');
-  assert.match(texts(toast).join(' '), /已保存/);
+  assert.ok(texts(toast).join(' ').startsWith(tz('perm.save.done', { time: new Date(123).toLocaleTimeString() })), 'toast 以「已保存（时刻）」开头');
   // 2026-12-08 缺陷 A：toast 不再写「当前仅存储，路由接入为后续迭代」（会话池自 2026-12-02 起参与请求过滤，hook-core.mjs 会话池段）
   const toastText = texts(toast).join(' ');
-  assert.match(toastText, /已对新请求生效/, 'toast 生效口径与真实行为一致');
+  has(toastText, tz('perm.save.done', { time: new Date(123).toLocaleTimeString() }), 'toast 生效口径与真实行为一致');
   assert.doesNotMatch(toastText, /仅存储|路由接入|后续迭代|不改变实际/, 'toast 不含过时的「只存储不路由」提示');
   await new Promise((resolve) => setTimeout(resolve, 6100)); // 等 toast 定时器走完，避免悬挂 timer
 });
@@ -754,7 +812,7 @@ test('重置为默认：调 pool.clear，成功后编辑态回默认且徽标熄
   const surface = api.surfaceFor('session-abcd1234');
   surface.setBadge(true);
   const tree = renderDialogOnce(harness);
-  const resetButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '重置为默认');
+  const resetButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === tz('perm.reset'));
   const fetchBox = makeFetch({ 'pool.clear': { cleared: true, sessionId: 'session-abcd1234', existed: true } });
   const originalFetch = globalThis.fetch;
   globalThis.fetch = fetchBox.fetchImpl;
@@ -824,7 +882,7 @@ test('API 池面板恢复原样（2026-12-09 用户裁决「api池恢复之前�
   const index = dialogCells(harness);
   harness.cells[index.useSystem] = { value: true };
   harness.cells[index.rows] = { value: [] };
-  const saveButton = buttonOf(renderDialogOnce(harness, 'session-abcd1234'), '保存');
+  const saveButton = buttonOf(renderDialogOnce(harness, 'session-abcd1234'), tz('common.save'));
   const fetchBox = makeFetch({ 'pool.set': { saved: true, sessionId: 'session-abcd1234', updatedAt: 123 } });
   const originalFetch = globalThis.fetch;
   globalThis.fetch = fetchBox.fetchImpl;
@@ -862,24 +920,24 @@ test('类型面板：打开拉 identity.current＋presets.list；主对话会话
   assert.equal(typeName(tree.t), 'Portal', '类型面板是独立浮层（独立注册的组件）');
   const panel = seatTypePanel(tree);
   assert.ok(panel, '找不到类型面板容器');
-  assert.match(panel.p['aria-label'], /当前席位类型 …aaaa/, '标题＝当前席位类型＋会话 id 尾 4 位');
+  has(panel.p['aria-label'], tz('seatType.title', { tail: "aaaa" }), '标题＝当前席位类型＋会话 id 尾 4 位');
   const all = seatTypeText(tree);
-  assert.match(all, /当前席位：主对话/, 'lead → 当前席位＝主对话');
-  assert.doesNotMatch(all, /团队席|任务席/, '只管当前席位：面板不出现其它席位的字样');
-  assert.match(all, /当前判定：ptc · 逻辑型（自动）/, '顶部＝当前判定（角色名 · 归类），自动');
+  has(all, tz('seatType.currentSeat', { seat: tz('seat.main') }), 'lead → 当前席位＝主对话');
+  assert.doesNotMatch(all, new RegExp([tz('seat.team'), tz('seat.task')].map(esc).join('|')), '只管当前席位：面板不出现其它席位的字样');
+  has(all, tz('seatType.currentVerdict', { verdict: tz('seatType.verdictLine', { core: tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }), mode: tz('seatType.mode.auto') }) }), '顶部＝当前判定（角色名 · 归类），自动');
   assert.equal(findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-type-verdict').p['data-manual'], 'false');
   assert.equal(findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-type-seat').p['data-seat'], 'main');
   const input = findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-type-input');
   assert.equal(input.p.value, '', '自动判定 → 输入框空（占位「自动」）');
-  assert.equal(input.p.placeholder, '自动');
+  assert.equal(input.p.placeholder, tz('seatType.mode.auto'));
   assert.equal(input.p.disabled, false);
   assert.equal(input.p.list, 'dsh-api-master-seat-type-candidates', '候选可用时挂 datalist（可选可手输）');
   assert.deepEqual(findNode(panel, (n) => n.t === 'datalist').c.map((o) => o.p.value), ['standard', 'ptc', 'minimal'], '候选＝presets.list');
-  assert.equal(texts(findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-type-tag')).join(''), '自动');
-  assert.ok(buttonOf(panel, '保存') && buttonOf(panel, '清空（恢复自动）') && buttonOf(panel, '关闭'), '保存／清空／关闭三键齐全');
-  assert.equal(buttonOf(panel, '保存').p.disabled, true, '输入为空时「保存」不可点（空值走「清空」）');
-  assert.equal(buttonOf(panel, '清空（恢复自动）').p.disabled, false);
-  assert.equal(surface.identityType, 'ptc · 逻辑型', '打开面板用同一份数据刷新入口标签');
+  assert.equal(texts(findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-type-tag')).join(''), tz('seatType.mode.auto'));
+  assert.ok(buttonOf(panel, tz('common.save')) && buttonOf(panel, tz('seatType.clear')) && buttonOf(panel, tz('common.close')), '保存／清空／关闭三键齐全');
+  assert.equal(buttonOf(panel, tz('common.save')).p.disabled, true, '输入为空时「保存」不可点（空值走「清空」）');
+  assert.equal(buttonOf(panel, tz('seatType.clear')).p.disabled, false);
+  assert.equal(surface.identityType, tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }), '打开面板用同一份数据刷新入口标签');
 });
 
 test('类型面板：当前席位已有手选类型时，输入框回填手选值并标「手动」，当前判定行标（手动）', async () => {
@@ -889,13 +947,13 @@ test('类型面板：当前席位已有手选类型时，输入框回填手选�
     'presets.list': { source: 'unavailable', presets: [] }
   });
   const panel = seatTypePanel(tree);
-  assert.match(seatTypeText(tree), /当前席位：任务席/, 'subagent → 当前席位＝任务席');
-  assert.match(seatTypeText(tree), /当前判定：ptc · 逻辑型（手动）/);
+  has(seatTypeText(tree), tz('seatType.currentSeat', { seat: tz('seat.task') }), 'subagent → 当前席位＝任务席');
+  assert.match(seatTypeText(tree), new RegExp(esc(tz('seatType.currentVerdict', { verdict: tz('seatType.verdictLine', { core: tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }), mode: tz('seatType.mode.manual') }) }))));
   assert.equal(findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-type-verdict').p['data-manual'], 'true');
   assert.equal(findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-type-input').p.value, 'ptc', '输入框回填手选类型');
-  assert.equal(texts(findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-type-tag')).join(''), '手动');
+  assert.equal(texts(findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-type-tag')).join(''), tz('seatType.mode.manual'));
   assert.equal(findNode(panel, (n) => n.t === 'datalist'), undefined, '候选不可用时不挂 datalist（仍可自由输入）');
-  assert.equal(surface.identityType, 'ptc · 逻辑型 · 手动');
+  assert.equal(surface.identityType, tz('identity.roleKind', { role: tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }), kind: tz('seatType.mode.manual') }));
 });
 
 test('类型面板保存：seatRole.set({ sessionId, seat, role }) → 拉 identity.current 刷新 → 面板「当前判定」与入口标签立刻显示手选类型（手选优先）；清空发 role:"" → 恢复自动', async () => {
@@ -906,12 +964,12 @@ test('类型面板保存：seatRole.set({ sessionId, seat, role }) → 拉 ident
   const presets = { source: 'unavailable', presets: [] };
   const harness = createHookHarness();
   const { tree, surface } = await openSeatType(harness, sessionId, { 'identity.current': auto, 'presets.list': presets });
-  assert.match(seatTypeText(tree), /当前席位：团队席/, 'teammate → 当前席位＝团队席');
+  has(seatTypeText(tree), tz('seatType.currentSeat', { seat: tz('seat.team') }), 'teammate → 当前席位＝团队席');
   // 输入手选类型 → 标签翻「手动」→ 保存可点
   findNode(seatTypePanel(tree), (n) => n.p?.['data-dsh-api-master'] === 'seat-type-input').p.onChange({ target: { value: '  my-role  ' } });
   const typed = renderSeatTypeOnce(harness, sessionId);
-  assert.equal(texts(findNode(seatTypePanel(typed), (n) => n.p?.['data-dsh-api-master'] === 'seat-type-tag')).join(''), '手动', '输入非空 → 手动');
-  const saveButton = buttonOf(seatTypePanel(typed), '保存');
+  assert.equal(texts(findNode(seatTypePanel(typed), (n) => n.p?.['data-dsh-api-master'] === 'seat-type-tag')).join(''), tz('seatType.mode.manual'), '输入非空 → 手动');
+  const saveButton = buttonOf(seatTypePanel(typed), tz('common.save'));
   assert.equal(saveButton.p.disabled, false);
   const fetchBox = makeFetch({ 'seatRole.set': { saved: true }, 'identity.current': manual, 'presets.list': presets });
   const originalFetch = globalThis.fetch;
@@ -919,20 +977,20 @@ test('类型面板保存：seatRole.set({ sessionId, seat, role }) → 拉 ident
   try { saveButton.p.onClick(); await flush(); } finally { globalThis.fetch = originalFetch; }
   assert.deepEqual(fetchBox.calls.map((c) => c.method), ['seatRole.set', 'identity.current'], '保存链：seatRole.set → identity.current 刷新');
   assert.deepEqual(fetchBox.calls[0].params, { sessionId, seat: 'team', role: 'my-role' }, 'seat＝当前席位（teammate→team）；role 去首尾空白');
-  assert.equal(surface.identityType, 'my-role · 普通 · 手动', '入口标签立刻显示手选类型（取 overrideRole，不取 identityKey）');
+  assert.equal(surface.identityType, tz('identity.roleKind', { role: tz('identity.roleKind', { role: "my-role", kind: tz('kind.normal') }), kind: tz('seatType.mode.manual') }), '入口标签立刻显示手选类型（取 overrideRole，不取 identityKey）');
   const saved = renderSeatTypeOnce(harness, sessionId);
-  assert.match(seatTypeText(saved), /当前判定：my-role · 普通（手动）/, '面板当前判定同步');
+  has(seatTypeText(saved), tz('seatType.currentVerdict', { verdict: tz('seatType.verdictLine', { core: tz('identity.roleKind', { role: "my-role", kind: tz('kind.normal') }), mode: tz('seatType.mode.manual') }) }), '面板当前判定同步');
   assert.equal(findNode(seatTypePanel(saved), (n) => n.p?.['data-dsh-api-master'] === 'seat-type-input').p.value, 'my-role');
-  assert.match(texts(findNode(seatTypePanel(saved), (n) => n.p?.['data-dsh-api-master'] === 'toast')).join(''), /已保存：my-role（手动），对新请求生效/);
+  assert.match(texts(findNode(seatTypePanel(saved), (n) => n.p?.['data-dsh-api-master'] === 'toast')).join(''), new RegExp(esc(tz('seatType.saved', { kind: "my-role" }))));
   // 清空＝恢复自动
   const fetchBox2 = makeFetch({ 'seatRole.set': { saved: true }, 'identity.current': auto, 'presets.list': presets });
   globalThis.fetch = fetchBox2.fetchImpl;
-  try { buttonOf(seatTypePanel(saved), '清空（恢复自动）').p.onClick(); await flush(); } finally { globalThis.fetch = originalFetch; }
+  try { buttonOf(seatTypePanel(saved), tz('seatType.clear')).p.onClick(); await flush(); } finally { globalThis.fetch = originalFetch; }
   assert.deepEqual(fetchBox2.calls.map((c) => c.method), ['seatRole.set', 'identity.current']);
   assert.deepEqual(fetchBox2.calls[0].params, { sessionId, seat: 'team', role: '' }, '清空＝role 空串（服务端语义：清除覆盖回自动）');
-  assert.equal(surface.identityType, 'expert-team-backend · 普通', '清空后入口标签恢复自动（不带「手动」）');
+  assert.equal(surface.identityType, tz('identity.roleKind', { role: "expert-team-backend", kind: tz('kind.normal') }), '清空后入口标签恢复自动（不带「手动」）');
   const cleared = renderSeatTypeOnce(harness, sessionId);
-  assert.match(seatTypeText(cleared), /当前判定：expert-team-backend · 普通（自动）/);
+  assert.match(seatTypeText(cleared), new RegExp(esc(tz('seatType.currentVerdict', { verdict: tz('seatType.verdictLine', { core: tz('identity.roleKind', { role: "expert-team-backend", kind: tz('kind.normal') }), mode: tz('seatType.mode.auto') }) }))));
   assert.equal(findNode(seatTypePanel(cleared), (n) => n.p?.['data-dsh-api-master'] === 'seat-type-input').p.value, '', '输入框清空');
   await new Promise((resolve) => setTimeout(resolve, 6100)); // 等 toast 定时器走完，避免悬挂 timer
 });
@@ -949,7 +1007,7 @@ test('类型面板三类型直选（2026-12-09 修复「类型选择与模型池
   assert.ok(kindRow, '三类型直选行存在');
   const kindButtons = findAll(kindRow, (n) => n.p?.['data-dsh-api-master'] === 'seat-kind');
   assert.deepEqual(kindButtons.map((b) => b.p['data-kind']), ['logic', 'normal', 'multimodal'], '三档与服务端 POOL_KINDS 同序同名');
-  assert.deepEqual(kindButtons.map((b) => texts(b).join('')), ['逻辑型', '普通', '多模态'], '按钮文字＝模型池类型名（同名同义，不再两套词表）');
+  assert.deepEqual(kindButtons.map((b) => texts(b).join('')), [tz('kind.logic'), tz('kind.normal'), tz('kind.multimodal')], '按钮文字＝模型池类型名（同名同义，不再两套词表）');
   assert.ok(kindButtons.every((b) => b.p['aria-pressed'] === 'false'), '自动判定 → 无按压态');
   assert.ok(kindButtons.every((b) => b.p.disabled === false), '席位已知 → 可点');
   // 点「逻辑型」→ 与角色定位同一保存链：seatRole.set role='logic' → identity.current 刷新
@@ -959,15 +1017,15 @@ test('类型面板三类型直选（2026-12-09 修复「类型选择与模型池
   try { kindButtons[0].p.onClick(); await flush(); } finally { globalThis.fetch = originalFetch; }
   assert.deepEqual(fetchBox.calls.map((c) => c.method), ['seatRole.set', 'identity.current'], '直选链＝seatRole.set → identity.current');
   assert.deepEqual(fetchBox.calls[0].params, { sessionId, seat: 'team', role: 'logic' }, '存的是规范类型词（服务端 taskKindOf 直接按类型生效）');
-  assert.equal(surface.identityType, '逻辑型 · 手动', '入口标签显示中文类型（不出现英文键）');
+  assert.equal(surface.identityType, tz('identity.roleKind', { role: tz('kind.logic'), kind: tz('seatType.mode.manual') }), '入口标签显示中文类型（不出现英文键）');
   const saved = renderSeatTypeOnce(harness, sessionId);
-  assert.match(seatTypeText(saved), /当前判定：逻辑型（手动）/, '判定行不叠写「逻辑型 · 逻辑型」');
+  has(seatTypeText(saved), tz('seatType.currentVerdict', { verdict: tz('seatType.verdictLine', { core: tz('kind.logic'), mode: tz('seatType.mode.manual') }) }), '判定行不叠写「逻辑型 · 逻辑型」');
   assert.equal(findNode(seatTypePanel(saved), (n) => n.p?.['data-dsh-api-master'] === 'seat-type-input').p.value, '', '角色输入框不回填类型词（角色框只承载按角色定位）');
   const savedKinds = findAll(seatTypePanel(saved), (n) => n.p?.['data-dsh-api-master'] === 'seat-kind');
   assert.equal(savedKinds[0].p['aria-pressed'], 'true', '逻辑型按钮按压态');
   assert.equal(savedKinds[1].p['aria-pressed'], 'false', '普通按钮无按压态');
   assert.equal(savedKinds[2].p['aria-pressed'], 'false', '多模态按钮无按压态');
-  assert.match(texts(findNode(seatTypePanel(saved), (n) => n.p?.['data-dsh-api-master'] === 'toast')).join(''), /已保存：逻辑型（手动），对新请求生效/);
+  assert.match(texts(findNode(seatTypePanel(saved), (n) => n.p?.['data-dsh-api-master'] === 'toast')).join(''), new RegExp(esc(tz('seatType.saved', { kind: tz('kind.logic') }))));
   await new Promise((resolve) => setTimeout(resolve, 6100)); // 等 toast 定时器走完，避免悬挂 timer
 });
 
@@ -975,34 +1033,34 @@ test('seatTypeOf/identityTypeLabel：规范类型词覆盖 → role 保留原值
   const data = { unknown: false, identityKind: 'lead', identityKey: 'logic', taskKind: 'logic', source: 'seat-override', agentPreset: 'standard', override: true, setting: 'manual', overrideRole: 'logic' };
   const st = api.seatTypeOf(data);
   assert.equal(st.role, 'logic', 'role 保持原值（类型词覆盖的判定依据）');
-  assert.equal(st.roleDisplay, '逻辑型', 'roleDisplay＝中文类型名');
-  assert.equal(st.kindLabel, '逻辑型');
-  assert.equal(api.identityTypeLabel(data), '逻辑型 · 手动', '标签＝类型名 · 手动（不出现英文键、不叠写）');
-  assert.equal(api.identityTypeLabel({ ...data, overrideRole: 'multimodal', identityKey: 'multimodal', taskKind: 'multimodal' }), '多模态 · 手动');
+  assert.equal(st.roleDisplay, tz('kind.logic'), 'roleDisplay＝中文类型名');
+  assert.equal(st.kindLabel, tz('kind.logic'));
+  assert.equal(api.identityTypeLabel(data), tz('identity.roleKind', { role: tz('kind.logic'), kind: tz('seatType.mode.manual') }), '标签＝类型名 · 手动（不出现英文键、不叠写）');
+  assert.equal(api.identityTypeLabel({ ...data, overrideRole: 'multimodal', identityKey: 'multimodal', taskKind: 'multimodal' }), tz('identity.roleKind', { role: tz('kind.multimodal'), kind: tz('seatType.mode.manual') }));
   // 角色定位语义不变：非类型词 override 仍按旧形态显示
-  assert.equal(api.identityTypeLabel({ ...data, overrideRole: 'ptc', identityKey: 'ptc', taskKind: 'logic' }), 'ptc · 逻辑型 · 手动');
+  assert.equal(api.identityTypeLabel({ ...data, overrideRole: 'ptc', identityKey: 'ptc', taskKind: 'logic' }), tz('identity.roleKind', { role: tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }), kind: tz('seatType.mode.manual') }));
 });
 
 test('类型面板：席位推不出（服务端没给 seat——旧服务端的会话刚建 unknown:true／已有观测但身份不在三类）→ 显示「当前席位未知」、输入框与保存/清空禁用；直接调 onClick 也不发 seatRole.set', async () => {
   const cases = [
-    [{ unknown: true, sessionId: 'session-seat-unk0' }, '点此设定', '尚未判定'],
-    [{ unknown: false, identityKind: 'unknown', identityKey: 'ptc', taskKind: 'logic', source: 'fallback', agentPreset: 'ptc', seat: null, seatSource: 'observation' }, 'ptc · 逻辑型', 'ptc · 逻辑型（自动）']
+    [{ unknown: true, sessionId: 'session-seat-unk0' }, tz('identity.unset'), tz('seatType.notYet')],
+    [{ unknown: false, identityKind: 'unknown', identityKey: 'ptc', taskKind: 'logic', source: 'fallback', agentPreset: 'ptc', seat: null, seatSource: 'observation' }, tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }), tz('seatType.verdictLine', { core: tz('identity.roleKind', { role: 'ptc', kind: tz('kind.logic') }), mode: tz('seatType.mode.auto') })]
   ];
   for (const [i, [data, expectedLabel, verdictPart]] of cases.entries()) {
     const harness = createHookHarness();
     const sessionId = `session-seat-unk${i}`;
     const { tree, surface } = await openSeatType(harness, sessionId, { 'identity.current': data, 'presets.list': { source: 'host', presets: ['ptc'] } });
     const panel = seatTypePanel(tree);
-    assert.match(seatTypeText(tree), /当前席位未知/, `用例 ${i}：拿不到 identityKind → 当前席位未知`);
+    has(seatTypeText(tree), tz('seatType.seatUnknown'), `用例 ${i}：拿不到 identityKind → 当前席位未知`);
     assert.ok(seatTypeText(tree).includes(verdictPart), `用例 ${i}：当前判定行＝${verdictPart}`);
     assert.equal(findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-type-seat').p['data-seat'], '', '不猜席位');
     assert.equal(findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-type-input').p.disabled, true, '席位未知时不允许输入');
-    assert.equal(buttonOf(panel, '保存').p.disabled, true, '席位未知时禁止保存');
-    assert.equal(buttonOf(panel, '清空（恢复自动）').p.disabled, true, '席位未知时禁止清空');
+    assert.equal(buttonOf(panel, tz('common.save')).p.disabled, true, '席位未知时禁止保存');
+    assert.equal(buttonOf(panel, tz('seatType.clear')).p.disabled, true, '席位未知时禁止清空');
     const calls = [];
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (url, init) => { calls.push(JSON.parse(init.body).method); return { json: async () => ({ ok: true, data: {} }) }; };
-    try { buttonOf(panel, '保存').p.onClick(); buttonOf(panel, '清空（恢复自动）').p.onClick(); await flush(); } finally { globalThis.fetch = originalFetch; }
+    try { buttonOf(panel, tz('common.save')).p.onClick(); buttonOf(panel, tz('seatType.clear')).p.onClick(); await flush(); } finally { globalThis.fetch = originalFetch; }
     assert.deepEqual(calls, [], '禁用态下直接调 onClick 也不发请求（不猜席位）');
     assert.equal(surface.identityType, expectedLabel, `用例 ${i}：入口标签`);
     assert.equal(surface.seatKnown, false, `用例 ${i}：席位推不出——入口悬停提示据此如实说不能设定`);
@@ -1019,16 +1077,16 @@ test('类型面板（2026-12-10 修「新会话点『点此设定』点得开、
   const harness = createHookHarness();
   const { tree, surface } = await openSeatType(harness, sessionId, { 'identity.current': fresh, 'presets.list': presets });
   const panel = seatTypePanel(tree);
-  assert.match(seatTypeText(tree), /当前席位：主对话/, '新会话按会话推出席位＝主对话（不再显示「当前席位未知」）');
-  assert.match(seatTypeText(tree), /当前判定：尚未判定（本会话还没有发出过请求）/, '还没发请求：判定行如实说尚未判定');
+  has(seatTypeText(tree), tz('seatType.currentSeat', { seat: tz('seat.main') }), '新会话按会话推出席位＝主对话（不再显示「当前席位未知」）');
+  has(seatTypeText(tree), tz('seatType.currentVerdict', { verdict: tz('seatType.notYet') }), '还没发请求：判定行如实说尚未判定');
   assert.equal(findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-type-seat').p['data-seat'], 'main');
   const kindButtons = findAll(findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-kind-row'), (n) => n.p?.['data-dsh-api-master'] === 'seat-kind');
   assert.equal(kindButtons.length, 3, '三类型直选行在');
   assert.ok(kindButtons.every((b) => b.p.disabled === false), '三类型直选可点（此前席位未知时全禁用）');
   assert.equal(findNode(panel, (n) => n.p?.['data-dsh-api-master'] === 'seat-type-input').p.disabled, false, '角色输入框可输入');
-  assert.equal(buttonOf(panel, '清空（恢复自动）').p.disabled, false, '清空可点');
-  assert.equal(buttonOf(panel, '保存').p.disabled, true, '角色框为空时「保存」仍不可点（空值走三类型直选或清空）');
-  assert.equal(surface.identityType, '点此设定', '入口标签：还没有结论 → 点此设定');
+  assert.equal(buttonOf(panel, tz('seatType.clear')).p.disabled, false, '清空可点');
+  assert.equal(buttonOf(panel, tz('common.save')).p.disabled, true, '角色框为空时「保存」仍不可点（空值走三类型直选或清空）');
+  assert.equal(surface.identityType, tz('identity.unset'), '入口标签：还没有结论 → 点此设定');
   assert.equal(surface.seatKnown, true, '入口悬停提示的依据：席位已判定得出');
   // 点「逻辑型」→ 写给按会话推出的席位 → 拉 identity.current 刷新
   const fetchBox = makeFetch({ 'seatRole.set': { saved: true }, 'identity.current': manualLogic, 'presets.list': presets });
@@ -1037,45 +1095,45 @@ test('类型面板（2026-12-10 修「新会话点『点此设定』点得开、
   try { kindButtons[0].p.onClick(); await flush(); } finally { globalThis.fetch = originalFetch; }
   assert.deepEqual(fetchBox.calls.map((c) => c.method), ['seatRole.set', 'identity.current'], '保存链：seatRole.set → identity.current 刷新');
   assert.deepEqual(fetchBox.calls[0].params, { sessionId, seat: 'main', role: 'logic' }, '写给按会话推出的席位（主对话），存规范类型词');
-  assert.equal(surface.identityType, '逻辑型 · 手动', '保存后入口标签立刻显示手选类型（不再停在「点此设定」）');
+  assert.equal(surface.identityType, tz('identity.roleKind', { role: tz('kind.logic'), kind: tz('seatType.mode.manual') }), '保存后入口标签立刻显示手选类型（不再停在「点此设定」）');
   assert.equal(surface.seatKnown, true);
   const saved = renderSeatTypeOnce(harness, sessionId);
-  assert.match(seatTypeText(saved), /当前判定：逻辑型（手动）/, '面板判定行同步');
+  has(seatTypeText(saved), tz('seatType.currentVerdict', { verdict: tz('seatType.verdictLine', { core: tz('kind.logic'), mode: tz('seatType.mode.manual') }) }), '面板判定行同步');
   assert.equal(findAll(seatTypePanel(saved), (n) => n.p?.['data-dsh-api-master'] === 'seat-kind')[0].p['aria-pressed'], 'true', '逻辑型按钮按压态');
-  assert.match(texts(findNode(seatTypePanel(saved), (n) => n.p?.['data-dsh-api-master'] === 'toast')).join(''), /已保存：逻辑型（手动），对新请求生效/);
+  assert.match(texts(findNode(seatTypePanel(saved), (n) => n.p?.['data-dsh-api-master'] === 'toast')).join(''), new RegExp(esc(tz('seatType.saved', { kind: tz('kind.logic') }))));
   // 清空（无观测会话）：仍发给同一席位，服务端回「尚未判定＋席位」
   const fetchBox2 = makeFetch({ 'seatRole.set': { saved: true }, 'identity.current': fresh, 'presets.list': presets });
   globalThis.fetch = fetchBox2.fetchImpl;
-  try { buttonOf(seatTypePanel(saved), '清空（恢复自动）').p.onClick(); await flush(); } finally { globalThis.fetch = originalFetch; }
+  try { buttonOf(seatTypePanel(saved), tz('seatType.clear')).p.onClick(); await flush(); } finally { globalThis.fetch = originalFetch; }
   assert.deepEqual(fetchBox2.calls[0].params, { sessionId, seat: 'main', role: '' }, '清空＝role 空串，席位不变');
-  assert.equal(surface.identityType, '点此设定', '清空后入口标签回「点此设定」');
-  assert.match(seatTypeText(renderSeatTypeOnce(harness, sessionId)), /当前判定：尚未判定（本会话还没有发出过请求）/);
+  assert.equal(surface.identityType, tz('identity.unset'), '清空后入口标签回「点此设定」');
+  assert.match(seatTypeText(renderSeatTypeOnce(harness, sessionId)), new RegExp(esc(tz('seatType.currentVerdict', { verdict: tz('seatType.notYet') }))));
   await new Promise((resolve) => setTimeout(resolve, 6100)); // 等 toast 定时器走完，避免悬挂 timer
 });
 
 test('入口悬停提示（2026-12-10 与面板行为同步）：席位判定得出（含新会话按会话推出）→ 邀请设定并说明新会话也能先设；席位推不出 → 如实说暂时不能设定；identity.current 调用失败 → 未判定＋不能设定', async () => {
   const hint = api.identityTypeHint;
   assert.equal(typeof hint, 'function');
-  assert.match(hint(null), /^点此设定当前席位的类型.*新会话还没发消息也能先设定/, '未拉取：按可设定写（拉取完成即更正）');
+  has(hint(null), tz('identity.hint.unset'), '未拉取：按可设定写（拉取完成即更正）');
   assert.equal(hint(true), hint(null), '席位判定得出：邀请设定');
-  assert.match(hint(false), /席位还判定不了，暂时不能设定/, '席位推不出：如实说');
-  assert.doesNotMatch(hint(false), /点此设定/, '推不出席位时不发「点此设定」的空邀请（点开也设不了）');
+  has(hint(false), tz('identity.hint.unknownSeat'), '席位推不出：如实说');
+  assert.doesNotMatch(hint(false), new RegExp(esc(tz('identity.unset'))), '推不出席位时不发「点此设定」的空邀请（点开也设不了）');
   const originalFetch = globalThis.fetch;
   try {
     const pool = { useSystem: true, configureTeam: false, configureTask: false, apis: [], updatedAt: 1 };
     const cases = [
       // [sessionId, identity.current 返回, 期望的悬停提示, 期望标签]
-      ['session-hint-fresh', { unknown: true, seat: 'main', seatSource: 'session' }, /新会话还没发消息也能先设定/, '类型：点此设定'],
-      ['session-hint-known', { unknown: false, identityKind: 'lead', identityKey: 'ptc', taskKind: 'logic', seat: 'main', seatSource: 'observation' }, /新会话还没发消息也能先设定/, '类型：ptc · 逻辑型'],
-      ['session-hint-none', { unknown: true }, /席位还判定不了，暂时不能设定/, '类型：点此设定'],
-      ['session-hint-badkind', { unknown: false, identityKind: 'unknown', identityKey: 'ptc', taskKind: 'logic', seat: null, seatSource: 'observation' }, /席位还判定不了，暂时不能设定/, '类型：ptc · 逻辑型'],
+      ['session-hint-fresh', { unknown: true, seat: 'main', seatSource: 'session' }, new RegExp(esc(tz('identity.hint.unset'))), tz('entry.typeLabel', { label: tz('identity.unset') })],
+      ['session-hint-known', { unknown: false, identityKind: 'lead', identityKey: 'ptc', taskKind: 'logic', seat: 'main', seatSource: 'observation' }, new RegExp(esc(tz('identity.hint.unset'))), tz('entry.typeLabel', { label: tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }) })],
+      ['session-hint-none', { unknown: true }, new RegExp(esc(tz('identity.hint.unknownSeat'))), tz('entry.typeLabel', { label: tz('identity.unset') })],
+      ['session-hint-badkind', { unknown: false, identityKind: 'unknown', identityKey: 'ptc', taskKind: 'logic', seat: null, seatSource: 'observation' }, new RegExp(esc(tz('identity.hint.unknownSeat'))), tz('entry.typeLabel', { label: tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }) })],
     ];
     for (const [sessionId, data, expectedHint, expectedLabel] of cases) {
       const harness = createHookHarness();
       current = harness;
       harness.beginRender();
       const before = api.ApiPoolButton({ sessionId });
-      assert.match(findNode(before, (n) => n.p?.['data-dsh-api-master'] === 'identity-type-button').p.title, /点此设定当前席位的类型/, `${sessionId}：未拉取时先按可设定写`);
+      has(findNode(before, (n) => n.p?.['data-dsh-api-master'] === 'identity-type-button').p.title, tz('identity.hint.unset'), `${sessionId}：未拉取时先按可设定写`);
       const box = makeFetch({ 'pool.get': pool, 'identity.current': data });
       globalThis.fetch = box.fetchImpl;
       activeEffects(harness)[1]();
@@ -1103,7 +1161,7 @@ test('入口悬停提示（2026-12-10 与面板行为同步）：席位判定得
     current = harness2;
     harness2.beginRender();
     const tree2 = api.ApiPoolButton({ sessionId: 'session-hint-fail' });
-    assert.match(findNode(tree2, (n) => n.p?.['data-dsh-api-master'] === 'identity-type-button').p.title, /暂时不能设定/, '调用失败 → 提示如实说不能设定');
+    has(findNode(tree2, (n) => n.p?.['data-dsh-api-master'] === 'identity-type-button').p.title, tz('identity.hint.unknownSeat'), '调用失败 → 提示如实说不能设定');
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1116,7 +1174,7 @@ test('类型面板保存失败：seatRole.set 报错 → 面板内显示错误�
     'identity.current': { unknown: false, identityKind: 'subagent', identityKey: 'ptc', taskKind: 'logic', source: 'preset', agentPreset: 'ptc', override: false, setting: 'auto', overrideRole: null },
     'presets.list': { source: 'unavailable', presets: [] }
   });
-  surface.setIdentityType('ptc · 逻辑型'); // surface 跨用例共享：失败后必须仍是原值（不得被刷新）
+  surface.setIdentityType(tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') })); // surface 跨用例共享：失败后必须仍是原值（不得被刷新）
   const longRole = 'bad-role-exceeds-sixty-four-characters-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
   findNode(seatTypePanel(tree), (n) => n.p?.['data-dsh-api-master'] === 'seat-type-input').p.onChange({ target: { value: longRole } });
   const typed = renderSeatTypeOnce(harness, sessionId);
@@ -1127,13 +1185,13 @@ test('类型面板保存失败：seatRole.set 报错 → 面板内显示错误�
     calls.push({ method: body.method, params: body.params });
     return { json: async () => ({ ok: false, error: 'invalid seat role: role must be a non-empty string (max 64 chars)' }) };
   };
-  try { buttonOf(seatTypePanel(typed), '保存').p.onClick(); await flush(); } finally { globalThis.fetch = originalFetch; }
+  try { buttonOf(seatTypePanel(typed), tz('common.save')).p.onClick(); await flush(); } finally { globalThis.fetch = originalFetch; }
   assert.deepEqual(calls, [{ method: 'seatRole.set', params: { sessionId, seat: 'task', role: longRole } }], '失败即停：只发 seatRole.set（seat＝subagent→task），不发 identity.current');
   const after = renderSeatTypeOnce(harness, sessionId);
   const errorNode = findNode(after, (n) => n.p?.role === 'alert');
   assert.ok(errorNode, '失败显示面板内错误');
   assert.match(texts(errorNode).join(''), /max 64 chars/);
-  assert.equal(surface.identityType, 'ptc · 逻辑型', '失败不刷新标签');
+  assert.equal(surface.identityType, tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }), '失败不刷新标签');
 });
 
 test('seatTypeOf：identityKind → 席位键（lead→main、teammate→team、subagent→task，与服务端 poolColumnOf 同映射）；identityKind 缺失/不在三类/unknown → seat=null（不猜）；手选优先 overrideRole', async () => {
@@ -1158,27 +1216,27 @@ test('seatTypeOf：identityKind → 席位键（lead→main、teammate→team、
   assert.equal(api.seatTypeOf({ unknown: false, identityKind: 'constructor' }).seat, null, '原型上的键名不算');
   assert.deepEqual(api.seatTypeOf({ unknown: true }), { seat: null, known: false, manual: false, role: '', roleDisplay: '', kindLabel: '' });
   // 手选优先：role 取 overrideRole；自动：role 取 identityKey
-  assert.deepEqual(api.seatTypeOf({ unknown: false, identityKind: 'lead', identityKey: 'standard', override: true, overrideRole: 'ptc', taskKind: 'logic' }), { seat: 'main', known: true, manual: true, role: 'ptc', roleDisplay: 'ptc', kindLabel: '逻辑型' });
+  assert.deepEqual(api.seatTypeOf({ unknown: false, identityKind: 'lead', identityKey: 'standard', override: true, overrideRole: 'ptc', taskKind: 'logic' }), { seat: 'main', known: true, manual: true, role: 'ptc', roleDisplay: 'ptc', kindLabel: tz('kind.logic') });
   assert.deepEqual(api.seatTypeOf({ unknown: false, identityKind: 'lead', identityKey: 'standard', override: false, overrideRole: 'ptc', taskKind: 'nope' }), { seat: 'main', known: true, manual: false, role: 'standard', roleDisplay: 'standard', kindLabel: '' }, 'override=false 不看 overrideRole');
   // 规范类型词覆盖（2026-12-09 三类型直选）：role 原样保留、roleDisplay 翻中文
-  assert.deepEqual(api.seatTypeOf({ unknown: false, identityKind: 'lead', identityKey: 'logic', override: true, overrideRole: 'logic', taskKind: 'logic' }), { seat: 'main', known: true, manual: true, role: 'logic', roleDisplay: '逻辑型', kindLabel: '逻辑型' });
+  assert.deepEqual(api.seatTypeOf({ unknown: false, identityKind: 'lead', identityKey: 'logic', override: true, overrideRole: 'logic', taskKind: 'logic' }), { seat: 'main', known: true, manual: true, role: 'logic', roleDisplay: tz('kind.logic'), kindLabel: tz('kind.logic') });
   // 回归捕捉点：删掉手选优先逻辑（改成恒取 identityKey）→ 上一条第一条红
 });
 
 test('identityTypeLabel（2026-12-09 手动类型）：override=true → 「类型 · 归类 · 手动」；override 缺席/false → 不带后缀；手选优先 overrideRole（回归红线）；unknown → 点此设定', () => {
   const label = api.identityTypeLabel;
   assert.equal(typeof label, 'function');
-  assert.equal(label({ unknown: false, identityKey: 'expert-team-architect', taskKind: 'logic', override: true, setting: 'manual' }), 'expert-team-architect · 逻辑型 · 手动');
-  assert.equal(label({ unknown: false, identityKey: 'ptc', taskKind: 'logic', override: true }), 'ptc · 逻辑型 · 手动', 'override=true 即手动（setting 只作服务端冗余）');
-  assert.equal(label({ unknown: false, identityKey: 'ptc', taskKind: 'logic', override: false, setting: 'auto' }), 'ptc · 逻辑型');
-  assert.equal(label({ unknown: false, identityKey: 'expert-team-backend', taskKind: 'normal' }), 'expert-team-backend · 普通', '无 override 字段 → 旧形态不带后缀');
+  assert.equal(label({ unknown: false, identityKey: 'expert-team-architect', taskKind: 'logic', override: true, setting: 'manual' }), tz('identity.roleKind', { role: tz('identity.roleKind', { role: "expert-team-architect", kind: tz('kind.logic') }), kind: tz('seatType.mode.manual') }));
+  assert.equal(label({ unknown: false, identityKey: 'ptc', taskKind: 'logic', override: true }), tz('identity.roleKind', { role: tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }), kind: tz('seatType.mode.manual') }), 'override=true 即手动（setting 只作服务端冗余）');
+  assert.equal(label({ unknown: false, identityKey: 'ptc', taskKind: 'logic', override: false, setting: 'auto' }), tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }));
+  assert.equal(label({ unknown: false, identityKey: 'expert-team-backend', taskKind: 'normal' }), tz('identity.roleKind', { role: "expert-team-backend", kind: tz('kind.normal') }), '无 override 字段 → 旧形态不带后缀');
   // 2026-12-09 用户裁决「当前席位有手选角色时，标签优先显示手选的」：overrideRole 胜过 identityKey / agentPreset
   // 回归捕捉点：删掉手选优先逻辑（角色名改回 identityKey 优先）→ 下面两条红
-  assert.equal(label({ unknown: false, identityKey: 'standard', override: true, overrideRole: 'ptc', taskKind: 'logic' }), 'ptc · 逻辑型 · 手动', '手选优先：overrideRole 胜过 identityKey');
-  assert.equal(label({ unknown: false, agentPreset: 'standard', override: true, overrideRole: 'ptc', taskKind: 'logic' }), 'ptc · 逻辑型 · 手动', '手选优先：overrideRole 胜过 agentPreset');
-  assert.equal(label({ unknown: false, identityKey: 'standard', override: true, taskKind: 'logic' }), 'standard · 逻辑型 · 手动', 'overrideRole 缺席才回落 identityKey');
-  assert.equal(label({ unknown: false, identityKey: 'standard', override: false, overrideRole: 'ptc', taskKind: 'logic' }), 'standard · 逻辑型', 'override=false 不看 overrideRole');
-  assert.equal(label({ unknown: true, identityKey: 'ptc', taskKind: 'logic', override: true }), '点此设定', 'unknown → 点此设定（邀请去设定，不显示未判定）');
+  assert.equal(label({ unknown: false, identityKey: 'standard', override: true, overrideRole: 'ptc', taskKind: 'logic' }), tz('identity.roleKind', { role: tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }), kind: tz('seatType.mode.manual') }), '手选优先：overrideRole 胜过 identityKey');
+  assert.equal(label({ unknown: false, agentPreset: 'standard', override: true, overrideRole: 'ptc', taskKind: 'logic' }), tz('identity.roleKind', { role: tz('identity.roleKind', { role: "ptc", kind: tz('kind.logic') }), kind: tz('seatType.mode.manual') }), '手选优先：overrideRole 胜过 agentPreset');
+  assert.equal(label({ unknown: false, identityKey: 'standard', override: true, taskKind: 'logic' }), tz('identity.roleKind', { role: tz('identity.roleKind', { role: "standard", kind: tz('kind.logic') }), kind: tz('seatType.mode.manual') }), 'overrideRole 缺席才回落 identityKey');
+  assert.equal(label({ unknown: false, identityKey: 'standard', override: false, overrideRole: 'ptc', taskKind: 'logic' }), tz('identity.roleKind', { role: "standard", kind: tz('kind.logic') }), 'override=false 不看 overrideRole');
+  assert.equal(label({ unknown: true, identityKey: 'ptc', taskKind: 'logic', override: true }), tz('identity.unset'), 'unknown → 点此设定（邀请去设定，不显示未判定）');
 });
 
 /* ---------- ⑨ 模型池设置：纯函数（data 面） ---------- */
@@ -1199,7 +1257,7 @@ test('模型池：initModelPoolState——无存储无 allowed → 空默认；�
   assert.deepEqual(settings.pools.logic, [{ provider: 'p1', model: 'm1', enabled: false }], '存储条目保序保 enabled:false');
   assert.deepEqual(settings.pools.normal, [{ provider: 'pA', model: 'mA', enabled: true }], '普通池以宿主 allowedModels 为真源（缺省勾选）');
   assert.equal(settings.allowedRevision, 7);
-  assert.match(settings.syncHint, /已与宿主/);
+  assert.match(settings.syncHint, new RegExp(esc(tz('sync.settings'))));
   assert.equal(settings.apiSwitches[0].stale, false, 'p1 在 providers 清单 → 非 stale');
   // 时段：旧字段 window（可用 09-18）→ 编辑态禁用段补集 18:00-09:00；新字段 disabledWindows 重叠段合并 02:00-07:00
   // （2026-12-09 起编辑态段对象带 enabled 标志：启用 true／停用 false）
@@ -1760,7 +1818,7 @@ test('禁用段镜像：legacyWindowToDisabled/disabledSegmentsOfSwitch/availabl
   assert.deepEqual(api.disabledSegmentsOfSwitch({ window: '09:00-18:00' }), [seg(1080, 540)], '只有旧字段 → 补集');
   assert.deepEqual(api.disabledSegmentsOfSwitch({ disabledWindows: ['02:00-06:00'], window: '09:00-18:00' }), [seg(120, 360)], '新字段优先');
   assert.deepEqual(api.disabledSegmentsOfSwitch({}), []); assert.deepEqual(api.disabledSegmentsOfSwitch(null), []);
-  assert.equal(api.availableLabelOf([]), '全天');
+  assert.equal(api.availableLabelOf([]), tz('time.allDay'));
   assert.equal(api.availableLabelOf([seg(120, 360)]), '00:00-02:00, 06:00-24:00');
   assert.equal(api.availableLabelOf([seg(1320, 480)]), '08:00-22:00');
   assert.equal(api.availableLabelOf([seg(0, 1440)]), '', '全天禁用 → 无可用段文案为空');
@@ -1859,17 +1917,17 @@ test('模型池面板渲染：portal 独立浮层（mask＋dialog）；六选项
   assert.ok(mask, '找不到遮罩');
   assert.equal(mask.p.style.position, 'fixed');
   assert.ok(dialog, '找不到面板容器');
-  assert.match(dialog.p['aria-label'], /模型池设置/);
+  assert.match(dialog.p['aria-label'], new RegExp(esc(tz('settings.title'))));
   assert.equal(dialog.p.style.width, 'min(720px, 94vw)', '面板定宽');
   const tabTexts = texts(findNode(tree, (n) => n.p?.role === 'tablist')).join(' ');
-  for (const label of ['逻辑型', '普通', '多模态', 'agent 类型映射', 'API 总开关', '生效预览']) {
+  for (const label of [tz('kind.logic'), tz('kind.normal'), tz('kind.multimodal'), tz('tab.mapping'), tz('switch.title'), tz('tab.preview')]) {
     assert.match(tabTexts, new RegExp(label), `选项卡栏应含 ${label}`);
   }
   // 默认逻辑型页：行序＝数组序＋兜底尾部（此 harness 直塞未展开数组）——p1·m1（数组内、可拖、手柄 aria 正确）在前，
   // p1·m1b / p2·m2 为防御性兜底行（poolIndex=-1，不可拖）；平铺无组头（设计决定（2026-12-02） 22:38）
   const logicTexts = texts(tree).join(' ');
-  assert.match(logicTexts, /逻辑型任务/, '默认页显示逻辑型池');
-  assert.match(logicTexts, /已勾选 1 \/ 共 3 项/, '计数：已勾选 1 / 共 3');
+  has(logicTexts, tz('pool.logic'), '默认页显示逻辑型池');
+  has(logicTexts, tz('pool.count', { checked: 1, total: 3 }), '计数：已勾选 1 / 共 3');
   assert.doesNotMatch(logicTexts, /未勾选项灰显在下方/, '「未勾选项灰显在下方」旧分组文案已废除');
   const heads = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'pool-group-head');
   assert.equal(heads.length, 0, '组头废除（设计决定（2026-12-02） 22:38）：平铺列表无「provider 名＋N 项（M 启用）」组头行');
@@ -1878,14 +1936,14 @@ test('模型池面板渲染：portal 独立浮层（mask＋dialog）；六选项
   assert.deepEqual(rows.map((r) => r.key), ['p1·m1', 'p1·m1b', 'p2·m2'], '三行＝平铺数组序（数组行在前，兜底行按 providers 序追加尾部）');
   assert.deepEqual(rows.map((r) => r.checked), [true, false, false]);
   assert.deepEqual(rows.map((r) => r.draggable), [true, false, false], '数组行可拖；兜底行（不在数组）不可拖');
-  assert.equal(rows[0].handle, '拖动排序 p1 · m1', '手柄 aria-label＝「拖动排序 <provider> · <model>」');
+  assert.equal(rows[0].handle, tz('identity.roleKind', { role: tz('pool.dragHandle', { name: "p1" }), kind: "m1" }), '手柄 aria-label＝「拖动排序 <provider> · <model>」');
   assert.equal(rows[0].handleOff, false);
   assert.deepEqual(rows.slice(1).map((r) => r.handleOff), [true, true], '兜底行手柄为占位（aria-hidden）');
-  assert.match(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle').p.title, /拖动排序/, '手柄 title');
+  has(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle').p.title, tz('pool.handleTitle'), '手柄 title');
   assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle').p.style.cursor, 'grab', '手柄 cursor: grab');
-  assert.match(rows[0].badge, /可用/, 'p1 勾选且总开关可用 → 徽标「可用」');
-  assert.match(rows[1].badge, /未勾选/, '未勾选 → 徽标「未勾选」');
-  assert.match(rows[2].badge, /未勾选/, '未勾选行即使总开关关闭也显示「未勾选」');
+  has(rows[0].badge, tz('badge.on'), 'p1 勾选且总开关可用 → 徽标「可用」');
+  has(rows[1].badge, tz('badge.poolUnchecked'), '未勾选 → 徽标「未勾选」');
+  has(rows[2].badge, tz('badge.poolUnchecked'), '未勾选行即使总开关关闭也显示「未勾选」');
   // ▲▼ 与 × 删除、添加表单已移除
   assert.equal(findNode(tree, (n) => typeName(n.t) === 'button' && /^上移 /.test(String(n.p?.['aria-label'] ?? ''))), undefined, '无 ▲ 上移按钮');
   assert.equal(findNode(tree, (n) => typeName(n.t) === 'button' && /^下移 /.test(String(n.p?.['aria-label'] ?? ''))), undefined, '无 ▼ 下移按钮');
@@ -1897,13 +1955,13 @@ test('模型池面板渲染：portal 独立浮层（mask＋dialog）；六选项
   const normalTree = renderModelDialog(harness);
   const normalRows = poolRowSummaries(normalTree);
   assert.equal(normalRows[0].key, 'p2·m2', '普通页显示 p2 · m2（已勾选在上）');
-  assert.match(normalRows[0].badge, /已关闭/, '总开关关闭的 provider 在池行显示「已关闭」徽标（只读展示）');
+  has(normalRows[0].badge, tz('badge.off'), '总开关关闭的 provider 在池行显示「已关闭」徽标（只读展示）');
   assert.equal(normalRows.length, 3, '普通页同样全量 3 行');
   // 切到总开关页：每个已注册 provider 一行，带勾选＋时间条（无 time input、无添加开关下拉）
   harness.cells[index.activeTab] = { value: 'switches' };
   const switchTree = renderModelDialog(harness);
   const switchTexts = texts(switchTree).join(' ');
-  assert.match(switchTexts, /API 总开关/);
+  assert.match(switchTexts, new RegExp(esc(tz('switch.title'))));
   const switchRows = findAll(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-row');
   assert.deepEqual(switchRows.map((r) => r.p['data-provider']), ['p1', 'p2'], '总开关页按 providers 原序完整展示');
   assert.equal(types(switchTree).filter((t) => t === 'input' && false).length, 0, '占位');
@@ -1912,13 +1970,13 @@ test('模型池面板渲染：portal 独立浮层（mask＋dialog）；六选项
   const bars = findAll(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar');
   assert.equal(bars.length, 2, '每行一条时间条');
   assert.equal(bars[0].p.role, 'img');
-  assert.equal(bars[0].p['aria-label'], 'p1 可用时段：全天', '无禁用段 → aria「全天」');
+  assert.equal(bars[0].p['aria-label'], tz('time.apiAvailable', { name: "p1", ranges: tz('time.allDay') }), '无禁用段 → aria「全天」');
   assert.equal(bars[0].p.style.backgroundColor, '#1f7a47', '可用底色＝绿 #1f7a47（设计决定 2026-12-02「绿和灰」＋同日 12:06「配色改成明度差更大的」；与禁用灰 #d9d9d9 WCAG 对比 3.78:1，旧 #3fae6a↔#a6a6a6 仅 1.15:1）');
   assert.equal(findAll(switchTree, (n) => n.p?.['data-segment'] !== undefined).length, 0, '无禁用段 → 无灰段');
   assert.equal(findAll(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'slider-handle').length, 0, '无禁用段 → 无滑块');
   assert.equal(findAll(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'add-segment').length, 2, '每行一个「+ 禁用时段」');
   const sliders = findAll(switchTree, (n) => n.p?.['data-dsh-model-pool'] === 'availability-slider' && n.p['data-model'] === undefined);
-  assert.deepEqual(sliders.map((s) => [s.p['aria-label'], s.p['data-value']]), [['p1 可用性（三档滑块）', 'on'], ['p2 可用性（三档滑块）', 'off']], '三档滑块 aria 落容器、档位取 apiSwitches（task-24 三档滑块取代布尔勾选框）');
+  assert.deepEqual(sliders.map((s) => [s.p['aria-label'], s.p['data-value']]), [[tz('avail.aria', { owner: "p1" }), 'on'], [tz('avail.aria', { owner: "p2" }), 'off']], '三档滑块 aria 落容器、档位取 apiSwitches（task-24 三档滑块取代布尔勾选框）');
   assert.equal(switchRows[1].p.style.opacity, '0.45', '不勾＝整行灰');
 });
 
@@ -1950,7 +2008,7 @@ test('模型池面板：池页勾选——在池原位翻转（行位置零移�
   assert.equal(harness.cells[index.pools].value.logic[1].enabled, true, '重新勾选回原位');
   // 手柄键盘：Alt+ArrowDown 把 a·ma（池 index 0）移到相邻数组行 b·mb 之后（不再跳过未勾选项）
   tree = renderModelDialog(harness);
-  const handleA = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 a · ma');
+  const handleA = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === tz('identity.roleKind', { role: tz('pool.dragHandle', { name: "a" }), kind: "ma" }));
   let prevented = false;
   handleA.p.onKeyDown({ key: 'ArrowDown', altKey: true, preventDefault: () => { prevented = true; } });
   assert.equal(prevented, true);
@@ -1963,7 +2021,7 @@ test('模型池面板：池页勾选——在池原位翻转（行位置零移�
   assert.equal(unchecked.draggable, true, '未勾选的数组行同样可拖（设计决定（2026-12-02） 20:03）');
   assert.notEqual(unchecked.handle, null, '未勾选行有真实手柄（aria-label）');
   // 无 Alt 的方向键不动作
-  const handleB = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 b · mb');
+  const handleB = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === tz('identity.roleKind', { role: tz('pool.dragHandle', { name: "b" }), kind: "mb" }));
   assert.ok(handleB, '未勾选的 b·mb 也有手柄');
   const before = harness.cells[index.pools].value;
   handleB.p.onKeyDown({ key: 'ArrowUp', altKey: false, preventDefault: () => {} });
@@ -1971,29 +2029,29 @@ test('模型池面板：池页勾选——在池原位翻转（行位置零移�
   handleB.p.onKeyDown({ key: 'ArrowUp', altKey: true, preventDefault: () => {} });
   assert.equal(harness.cells[index.pools].value, before, 'b·mb 已在数组首位，Alt+↑ 越界不动');
   // Alt+↑ 把 a·ma（池 index 1）移到相邻前一行 b 之前
-  const handleA2 = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 a · ma');
+  const handleA2 = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === tz('identity.roleKind', { role: tz('pool.dragHandle', { name: "a" }), kind: "ma" }));
   handleA2.p.onKeyDown({ key: 'ArrowUp', altKey: true, preventDefault: () => {} });
   assert.deepEqual(harness.cells[index.pools].value.logic.map((e) => e.provider), ['a', 'b', 'c', 'a'], 'Alt+↑：a·ma 移到 b 之前');
   // 键盘拖放惯例：Enter 拿起（aria-pressed=true）→ ↓ 移动一位 → Enter 放下；Esc 也放下
   tree = renderModelDialog(harness);
-  let handleA3 = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 a · ma');
+  let handleA3 = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === tz('identity.roleKind', { role: tz('pool.dragHandle', { name: "a" }), kind: "ma" }));
   assert.equal(handleA3.p['aria-pressed'], 'false', '未拿起');
   handleA3.p.onKeyDown({ key: 'Enter', preventDefault: () => {} });
   assert.deepEqual(harness.cells[index.grabbed].value, { kind: 'logic', index: 0 }, 'Enter 拿起');
   tree = renderModelDialog(harness);
-  handleA3 = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 a · ma');
+  handleA3 = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === tz('identity.roleKind', { role: tz('pool.dragHandle', { name: "a" }), kind: "ma" }));
   assert.equal(handleA3.p['aria-pressed'], 'true', '拿起态 aria-pressed=true');
   assert.equal(handleA3.p.style.cursor, 'grabbing', '拿起态光标');
   handleA3.p.onKeyDown({ key: 'ArrowDown', preventDefault: () => {} });
   assert.deepEqual(harness.cells[index.pools].value.logic.map((e) => e.provider), ['b', 'a', 'c', 'a'], '拿起后 ↓ 与相邻行交换（无需 Alt）');
   assert.deepEqual(harness.cells[index.grabbed].value, { kind: 'logic', index: 1 }, '拿起态跟随新位置');
-  findNode(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 a · ma').p.onKeyDown({ key: 'ArrowDown', preventDefault: () => {} });
+  findNode(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === tz('identity.roleKind', { role: tz('pool.dragHandle', { name: "a" }), kind: "ma" })).p.onKeyDown({ key: 'ArrowDown', preventDefault: () => {} });
   assert.deepEqual(harness.cells[index.pools].value.logic.map((e) => e.provider), ['b', 'c', 'a', 'a'], '再 ↓ 与 c·mc（数组行，不再跳过）交换，落到 a·ma2 之前');
-  findNode(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 a · ma').p.onKeyDown({ key: 'Escape', preventDefault: () => {} });
+  findNode(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === tz('identity.roleKind', { role: tz('pool.dragHandle', { name: "a" }), kind: "ma" })).p.onKeyDown({ key: 'Escape', preventDefault: () => {} });
   assert.equal(harness.cells[index.grabbed].value, null, 'Esc 放下');
   // 放下后无 Alt 的方向键不动作
   const before2 = harness.cells[index.pools].value;
-  findNode(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === '拖动排序 a · ma').p.onKeyDown({ key: 'ArrowUp', altKey: false, preventDefault: () => {} });
+  findNode(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'drag-handle' && n.p['aria-label'] === tz('identity.roleKind', { role: tz('pool.dragHandle', { name: "a" }), kind: "ma" })).p.onKeyDown({ key: 'ArrowUp', altKey: false, preventDefault: () => {} });
   assert.equal(harness.cells[index.pools].value, before2, '放下后方向键不动');
 });
 
@@ -2004,10 +2062,10 @@ test('模型池面板：空态——providers 为空且无池行 → 池页与�
   harness.cells[index.pools] = { value: { logic: [], normal: [], multimodal: [] } };
   harness.cells[index.providers] = { value: [] };
   let tree = renderModelDialog(harness);
-  assert.equal(texts(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'pool-empty')).join(''), '当前没有已注册的 API', '池页空态');
+  assert.equal(texts(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'pool-empty')).join(''), tz('switch.empty'), '池页空态');
   harness.cells[index.activeTab] = { value: 'switches' };
   tree = renderModelDialog(harness);
-  assert.equal(texts(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-empty')).join(''), '当前没有已注册的 API', '总开关页空态');
+  assert.equal(texts(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-empty')).join(''), tz('switch.empty'), '总开关页空态');
   // models 为空且池内无该 provider → 「（无模型）」行，checkbox disabled
   harness.cells[index.activeTab] = { value: 'logic' };
   harness.cells[index.providers] = { value: [{ id: 'px', name: 'PX', models: [] }] };
@@ -2015,7 +2073,7 @@ test('模型池面板：空态——providers 为空且无池行 → 池页与�
   const rows = poolRowSummaries(tree);
   assert.deepEqual(rows.map((r) => r.key), ['px·'], '一行 provider、model 空');
   assert.equal(rows[0].checkbox.p.disabled, true, '无模型 → 不可勾');
-  assert.match(rows[0].checkbox.p['aria-label'], /px · （无模型）/, 'aria 文案点明无模型');
+  has(rows[0].checkbox.p['aria-label'], tz('identity.roleKind', { role: "px", kind: tz('common.noModel') }), 'aria 文案点明无模型');
   assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'pool-empty'), undefined, '有 provider 行时不再显示空态');
 });
 
@@ -2082,7 +2140,7 @@ test('总开关页时间条：p2 与 p1 同有可用性滑块（2026-12-03 无�
   assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(120, 360)], '新增默认段 02:00-06:00');
   tree = renderModelDialog(harness);
   const bar = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar' && n.p['data-segment'] === undefined && n.p.role === 'img');
-  assert.equal(bar.p['aria-label'], 'p1 可用时段：00:00-02:00, 06:00-24:00', 'aria 文案列出可用段');
+  assert.equal(bar.p['aria-label'], tz('time.apiAvailable', { name: "p1", ranges: "00:00-02:00, 06:00-24:00" }), 'aria 文案列出可用段');
   const gray = findAll(bar, (n) => n.p?.['data-segment'] !== undefined);
   assert.deepEqual(gray.map((g) => g.p['data-segment']), ['02:00-06:00'], '灰段一段');
   assert.equal(gray[0].p.style.left, `${(120 / 1440) * 100}%`, '灰段 left 与起点比例对齐');
@@ -2094,8 +2152,8 @@ test('总开关页时间条：p2 与 p1 同有可用性滑块（2026-12-03 无�
   assert.ok(start && end, '一段两滑块');
   assert.equal(start.p.role, 'slider');
   assert.equal(start.p.tabIndex, 0, '滑块可聚焦（键盘可达）');
-  assert.equal(start.p['aria-label'], 'p1 禁用段 1 起点（02:00）', '滑块 aria-label 含时刻');
-  assert.equal(end.p['aria-label'], 'p1 禁用段 1 终点（06:00）');
+  assert.equal(start.p['aria-label'], tz('seg.apiSliderAria', { name: "p1", index: "1", side: tz('seg.side.start'), time: "02:00" }), '滑块 aria-label 含时刻');
+  assert.equal(end.p['aria-label'], tz('seg.apiSliderAria', { name: "p1", index: "1", side: tz('seg.side.end'), time: "06:00" }));
   assert.equal(start.p['aria-valuemin'], 0); assert.equal(start.p['aria-valuemax'], 1435); assert.equal(start.p['aria-valuenow'], 120); assert.equal(start.p['aria-valuetext'], '02:00');
   assert.equal(end.p['aria-valuemin'], 5); assert.equal(end.p['aria-valuemax'], 1440); assert.equal(end.p['aria-valuenow'], 360);
   assert.equal(start.p.style.left, `${(120 / 1440) * 100}%`, '滑块中心与段起点同一比例（对齐）');
@@ -2127,7 +2185,7 @@ test('总开关页时间条：p2 与 p1 同有可用性滑块（2026-12-03 无�
   harness.cells[index.apiSwitches] = { value: [{ provider: 'p1', enabled: true, disabledWindows: [seg(1320, 60)] }] };
   tree = renderModelDialog(harness);
   const bar2 = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar' && n.p.role === 'img');
-  assert.equal(bar2.p['aria-label'], 'p1 可用时段：01:00-22:00', '跨零点禁用段 → 可用 01:00-22:00');
+  assert.equal(bar2.p['aria-label'], tz('time.apiAvailable', { name: "p1", ranges: "01:00-22:00" }), '跨零点禁用段 → 可用 01:00-22:00');
   assert.deepEqual(findAll(bar2, (n) => n.p?.['data-segment'] !== undefined).map((g) => g.p['data-segment']), ['22:00-24:00', '00:00-01:00'], '跨零点拆两段绘制');
   assert.equal(sliderOf(tree, 'p1', 0, 'start').p.style.left, `${(1320 / 1440) * 100}%`, '起点滑块在 22:00');
   assert.equal(sliderOf(tree, 'p1', 0, 'end').p.style.left, `${(60 / 1440) * 100}%`, '终点滑块在 01:00（左端块右沿）');
@@ -2153,7 +2211,7 @@ test('总开关页时间条：p2 与 p1 同有可用性滑块（2026-12-03 无�
   assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'slider-handle').length, 4, '两段四滑块');
   assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-chip').length, 2, '两段标签');
   assert.deepEqual(findAll(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar' && n.p.role === 'img'), (n) => n.p?.['data-segment'] !== undefined).map((g) => g.p['data-segment']), ['02:00-10:00'], '绘制时相邻段合并为一段灰');
-  assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar' && n.p.role === 'img').p['aria-label'], 'p1 可用时段：00:00-02:00, 10:00-24:00', '合并后可用段文案');
+  assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar' && n.p.role === 'img').p['aria-label'], tz('time.apiAvailable', { name: "p1", ranges: "00:00-02:00, 10:00-24:00" }), '合并后可用段文案');
   // 保存：payload 归一成串
   const payload = api.buildModelPoolPayload({ apiSwitches: harness.cells[index.apiSwitches].value, pools: { logic: [], normal: [], multimodal: [] } });
   assert.deepEqual(payload.apiSwitches[0].disabledWindows, ['02:00-10:00'], '保存前合并相邻段并格式化');
@@ -2164,13 +2222,13 @@ test('总开关页段标签：起止为可手输文本框（设计决定（2026-
   assert.deepEqual(api.parseBoundInput('02:00', 'start', 360), { ok: true, minute: 120 });
   assert.deepEqual(api.parseBoundInput('2:05', 'end', 120), { ok: true, minute: 125 }, '小时可单位数（分钟两位）');
   assert.deepEqual(api.parseBoundInput(' 24:00 ', 'end', 120), { ok: true, minute: 1440 }, '终点 24:00 合法（首尾空白 trim）');
-  assert.deepEqual(api.parseBoundInput('24:00', 'start', 360), { ok: false, error: '格式 HH:MM' }, '起点 24:00 拒绝（服务端 start out of range 同口径）');
-  assert.deepEqual(api.parseBoundInput('24:30', 'end', 120), { ok: false, error: '格式 HH:MM' }, '24 只接受 24:00');
+  assert.deepEqual(api.parseBoundInput('24:00', 'start', 360), { ok: false, errorKey: 'bound.format', error: tz('bound.format') }, '起点 24:00 拒绝（服务端 start out of range 同口径）');
+  assert.deepEqual(api.parseBoundInput('24:30', 'end', 120), { ok: false, errorKey: 'bound.format', error: tz('bound.format') }, '24 只接受 24:00');
   for (const bad of ['02:', '0200', '2:0', '02:5', '25:00', '02:60', 'abc', '', '   ', null, 42, ['02:00']]) {
-    assert.deepEqual(api.parseBoundInput(bad, 'start', 360), { ok: false, error: '格式 HH:MM' }, `${JSON.stringify(bad)} 应判格式非法`);
+    assert.deepEqual(api.parseBoundInput(bad, 'start', 360), { ok: false, errorKey: 'bound.format', error: tz('bound.format') }, `${JSON.stringify(bad)} 应判格式非法`);
   }
-  assert.deepEqual(api.parseBoundInput('06:00', 'start', 360), { ok: false, error: '起止不能相同' }, '起点＝现有终点 → 拒绝（服务端 must differ 同口径）');
-  assert.deepEqual(api.parseBoundInput('02:00', 'end', 120), { ok: false, error: '起止不能相同' }, '终点侧同理');
+  assert.deepEqual(api.parseBoundInput('06:00', 'start', 360), { ok: false, errorKey: 'bound.same', error: tz('bound.same') }, '起点＝现有终点 → 拒绝（服务端 must differ 同口径）');
+  assert.deepEqual(api.parseBoundInput('02:00', 'end', 120), { ok: false, errorKey: 'bound.same', error: tz('bound.same') }, '终点侧同理');
   // ② 形态：一段两枚 type=text 输入框，受控 value 从段数据算，aria/尺寸/等宽/居中；芯片文案只剩标签、「-」、×
   const harness = createHookHarness();
   const index = modelDialogCells();
@@ -2189,8 +2247,8 @@ test('总开关页段标签：起止为可手输文本框（设计决定（2026-
   assert.equal(start.p.type, 'text', 'type=text（非 time/timepicker，HH:MM 直输）');
   assert.equal(start.p.value, '02:00', '起点值从段数据算（formatMinute，不从滑块像素反推）');
   assert.equal(end.p.value, '06:00');
-  assert.equal(start.p['aria-label'], '禁用段 1 起点', 'aria-label 按任务书字面（不带 provider、不带时刻——值由 input 自读，标签不随输入过期）');
-  assert.equal(end.p['aria-label'], '禁用段 1 终点');
+  assert.equal(start.p['aria-label'], tz('seg.boundAria', { index: "1", side: tz('seg.side.start') }), 'aria-label 按任务书字面（不带 provider、不带时刻——值由 input 自读，标签不随输入过期）');
+  assert.equal(end.p['aria-label'], tz('seg.boundAria', { index: "1", side: tz('seg.side.end') }));
   assert.equal(start.p['data-provider'], 'p1', 'provider 语境走 data-provider 供定位');
   assert.equal(start.p.inputMode, 'text');
   assert.equal(start.p.size, 5);
@@ -2198,7 +2256,7 @@ test('总开关页段标签：起止为可手输文本框（设计决定（2026-
   assert.match(start.p.style.fontFamily, /monospace/, '等宽字体');
   assert.equal(start.p.style.textAlign, 'center');
   assert.equal(start.p.autoComplete, 'off');
-  assert.deepEqual(texts(chip).map((t) => t.trim()).filter((t) => t !== ''), ['禁用段 1', '-', '×'], '芯片文案：标签、分隔符、×；时刻进输入框不再作纯文本');
+  assert.deepEqual(texts(chip).map((t) => t.trim()).filter((t) => t !== ''), [tz('seg.chipLabel', { index: "1" }), '-', '×'], '芯片文案：标签、分隔符、×；时刻进输入框不再作纯文本');
   assert.equal(findNode(chip, (n) => n.p?.role === 'alert'), undefined, '无错误时无 alert');
   assert.equal(start.p.disabled, false);
   // ③ 输入中只记本地编辑态：数据不写回、不算改动；输入框显示原文；另一端不受影响
@@ -2220,7 +2278,7 @@ test('总开关页段标签：起止为可手输文本框（设计决定（2026-
   const alert = boundAlertOf(tree, 'p1', 0, 'start');
   assert.ok(alert, '输入框下有 role=alert');
   assert.equal(alert.p.role, 'alert');
-  assert.equal(texts(alert).join(''), '格式 HH:MM');
+  assert.equal(texts(alert).join(''), tz('bound.format'));
   assert.equal(alert.p.style.color, '#c0392b', '红字（同 inlineError 色）');
   assert.equal(boundAlertOf(tree, 'p1', 0, 'end'), undefined, '另一端无提示');
   // 提示落在输入框外盒内（输入框正下方）
@@ -2279,7 +2337,7 @@ test('总开关页段标签：起止为可手输文本框（设计决定（2026-
   assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(65, 420)], '起止相同不写回（不走 setSegmentBound 退步）');
   tree = renderModelDialog(harness);
   assert.equal(boundOf(tree, 'p1', 0, 'end').p.value, '07:00', '恢复为当前值');
-  assert.equal(texts(boundAlertOf(tree, 'p1', 0, 'end')).join(''), '起止不能相同');
+  assert.equal(texts(boundAlertOf(tree, 'p1', 0, 'end')).join(''), tz('bound.same'));
   assert.equal(boundOf(tree, 'p1', 0, 'end').p['aria-invalid'], 'true');
   // 段一变（起点改动）→ 终点旧提示失效消失（提示挂在段值快照上）
   sliderOf(tree, 'p1', 0, 'start').p.onKeyDown({ key: 'ArrowRight', preventDefault() {} });
@@ -2292,7 +2350,7 @@ test('总开关页段标签：起止为可手输文本框（设计决定（2026-
   boundOf(renderModelDialog(harness), 'p1', 0, 'start').p.onChange({ target: { value: '24:00' } });
   boundOf(renderModelDialog(harness), 'p1', 0, 'start').p.onBlur();
   assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [seg(70, 1440)], '起点 24:00 拒绝不写回');
-  assert.equal(texts(boundAlertOf(renderModelDialog(harness), 'p1', 0, 'start')).join(''), '格式 HH:MM');
+  assert.equal(texts(boundAlertOf(renderModelDialog(harness), 'p1', 0, 'start')).join(''), tz('bound.format'));
   // ⑨ 跨零点段 {22:00→01:00}：两框照常显示 22:00 / 01:00（数据一段不拆）；换段后旧提示失效；面板 disabled 时输入框随之 disabled
   harness.cells[index.apiSwitches] = { value: [{ provider: 'p1', enabled: true, disabledWindows: [seg(1320, 60)] }] };
   tree = renderModelDialog(harness);
@@ -2364,13 +2422,13 @@ test('总开关页段标签：手输完整合法时刻立即写回（2026-12-10 
 test('总开关页段标签：重开面板（拉取 effect 重载存储）清掉残留的手输草稿与提示——输入框回到重载后的段数据当前值', async () => {
   const harness = createHookHarness();
   const index = modelDialogCells();
-  harness.cells[index.boundDrafts] = { value: { 'p1\u00000\u0000start': { text: '03:' }, 'p1\u00000\u0000end': { error: '格式 HH:MM', at: '02:00-06:00' } } };
+  harness.cells[index.boundDrafts] = { value: { 'p1\u00000\u0000start': { text: '03:' }, 'p1\u00000\u0000end': { errorKey: 'bound.format', at: '02:00-06:00' } } };
   harness.cells[index.activeTab] = { value: 'switches' };
   harness.cells[index.apiSwitches] = { value: [{ provider: 'p1', enabled: true, disabledWindows: [seg(120, 360)] }] };
   harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One' }] };
   let tree = renderModelDialog(harness, { open: true }); // open 先置 true：拉取 effect 登记时捕获 open=true
   assert.equal(boundOf(tree, 'p1', 0, 'start').p.value, '03:', '前置：残留草稿确实命中该输入框（键 p1\\0\\0start）');
-  assert.equal(texts(boundAlertOf(tree, 'p1', 0, 'end')).join(''), '格式 HH:MM', '前置：残留提示确实显示');
+  assert.equal(texts(boundAlertOf(tree, 'p1', 0, 'end')).join(''), tz('bound.format'), '前置：残留提示确实显示');
   const fetchBox = makeFetch({
     'modelPool.get': { apiSwitches: [{ provider: 'p1', enabled: true, disabledWindows: ['02:00-06:00'] }], pools: { logic: [], normal: [], multimodal: [] } },
     'allowedModels.get': { source: 'none', enabled: false, allowedModels: [] },
@@ -2404,7 +2462,7 @@ test('总开关页：表内已失效 provider（不在 providers 清单）仍展
   const rows = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-row');
   assert.deepEqual(rows.map((r) => r.p['data-provider']), ['p1', 'gone'], '已注册在前，失效行在后（不丢数据）');
   assert.equal(rows[1].p['data-stale'], 'true');
-  assert.match(texts(rows[1]).join(' '), /gone\s*（已失效）/);
+  assert.ok(/gone/.test(texts(rows[1]).join(' ')) && texts(rows[1]).join(' ').includes(tz('common.stale')), '失效行：名后带「（已失效）」标注');
 });
 
 /* ---------- 时段停用开关＋绿底斜杠配色＋按序号缓存（2026-12-09） ---------- */
@@ -2424,7 +2482,7 @@ test('时段停用（2026-12-09）：芯片停用开关——取消勾选＝停�
   const toggle = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-toggle');
   assert.equal(toggle.p.type, 'checkbox', '停用开关是 checkbox');
   assert.equal(toggle.p.checked, true);
-  assert.equal(toggle.p['aria-label'], 'p1 禁用段 1 停用', 'aria-label 含「停用」');
+  assert.equal(toggle.p['aria-label'], tz('seg.toggleAria', { owner: "p1", index: "1" }), 'aria-label 含「停用」');
   assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-disabled-tag').length, 0, '启用态无「已停用」标签');
   // 取消勾选 → 停用（数据保留不删除）
   toggle.p.onChange({ target: { checked: false } });
@@ -2440,14 +2498,14 @@ test('时段停用（2026-12-09）：芯片停用开关——取消勾选＝停�
   assert.match(chipOff.p.style.border, /dashed #1f7a47/, '虚线边框进一步区分（不只靠颜色）');
   assert.equal(chipOff.p['data-segment'], '02:00-06:00', '停用段起止仍随芯片展示');
   const tag = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-disabled-tag');
-  assert.equal(texts(tag).join(''), '已停用', '文字标签「已停用」（不只靠颜色）');
+  assert.equal(texts(tag).join(''), tz('seg.stoppedTag'), '文字标签「已停用」（不只靠颜色）');
   const toggleOff = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-toggle');
   assert.equal(toggleOff.p.checked, false, '开关镜像停用态');
   assert.equal(toggleOff.p['aria-disabled'], 'true', '开关 aria-disabled');
   assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'slider-handle').length, 0, '停用段不渲染滑块（当不存在）');
   assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-bound').length, 0, '停用段不渲染手输框（只读展示时刻文本）');
   const bar = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar' && n.p.role === 'img');
-  assert.equal(bar.p['aria-label'], 'p1 可用时段：全天', '停用段不参与 aria 可用时段文案');
+  assert.equal(bar.p['aria-label'], tz('time.apiAvailable', { name: "p1", ranges: tz('time.allDay') }), '停用段不参与 aria 可用时段文案');
   assert.equal(findAll(bar, (n) => n.p?.['data-segment'] !== undefined).length, 0, '时间条上无灰段（停用当不存在）');
   // 勾回 → 恢复启用（数据原样回来）
   toggleOff.p.onChange({ target: { checked: true } });
@@ -2563,10 +2621,10 @@ test('D1 消费端（2026-12-10）：modelPool.get 的缺省补齐（defaults.no
   const checks = findAll(tree, (n) => typeName(n.t) === 'Checkbox' && typeof n.p?.title === 'string' && n.p.title !== '');
   assert.deepEqual(checks.slice(0, 3).map((c) => c.p.checked), [true, true, true], 'p1::m1 在补齐后的全局普通池 → 主对话勾（此前是 checked:0 的缺陷形态）');
   assert.deepEqual(checks.slice(3, 6).map((c) => c.p.checked), [false, false, false], 'p2::m2 不在普通池 → 不勾');
-  assert.match(checks[0].p.title, /继承全局普通池/, 'title 仍标继承来源（既有回归锚）');
-  assert.match(checks[0].p.title, /池未配置时＝不限/, 'title 写明空池缺省语义（与提示行同口径）');
+  has(checks[0].p.title, tz('perm.inheritSuffix'), 'title 仍标继承来源（既有回归锚）');
+  has(checks[0].p.title, tz('perm.inheritSuffix'), 'title 写明空池缺省语义（与提示行同口径）');
   const dialogNode = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'dialog');
-  assert.match(texts(dialogNode).join(' '), /空池的真实语义是「不限」/, '提示行说明三处同一口径（2026-12-10 修 D1）');
+  has(texts(dialogNode).join(' '), tz('perm.inheritHint'), '提示行说明三处同一口径（2026-12-10 修 D1）');
 });
 
 test('D3（2026-12-10）：多段只删第一段后点「+ 禁用时段」——同序号缓存槽与现存段重复时不回填，落默认段；不重复的槽照旧回填', () => {
@@ -2638,7 +2696,7 @@ test('总开关页两层·两开关解耦（2026-12-10）：可用性三档滑�
   assert.equal(rows[0].p['data-expanded'], 'true', 'p1 勾选 → 默认展开');
   assert.equal(rows[1].p['data-expanded'], 'false', 'p2 未勾 → 默认折叠');
   const counts = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-api-count');
-  assert.deepEqual(counts.map((c) => c.p.children), ['2 个 API，1 个独立', '1 个 API，0 个独立'], 'p1 有 2 个 API（m1 无覆盖 + m1b 独立覆盖）、p2 有 1 个 API 全无覆盖');
+  assert.deepEqual(counts.map((c) => c.p.children), [tz('switch.apiCount', { count: "2", independent: "1" }), tz('switch.apiCount', { count: "1", independent: "0" })], 'p1 有 2 个 API（m1 无覆盖 + m1b 独立覆盖）、p2 有 1 个 API 全无覆盖');
   assert.ok(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-list' && n.p['data-provider'] === 'p1'), 'p1 展开 → 有 api-list');
   const apiRows = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-row');
   assert.deepEqual(apiRows.map((r) => r.p['data-model']), ['m1', 'm1b'], 'p1 的 API 行 m1/m1b（p2 折叠不渲染）');
@@ -2676,7 +2734,7 @@ test('总开关页两层·两开关解耦（2026-12-10）：可用性三档滑�
   tree = renderModelDialog(harness);
   const stoppedTag = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-disabled-tag');
   assert.ok(stoppedTag, 'm1b 停用段渲染「已停用」标记（本树内仅此一处停用段）');
-  assert.ok(stoppedTag.p.title.includes('不参与判定'), '停用标记 title 说明「不参与判定（不生效）」');
+  assert.ok(stoppedTag.p.title.includes(tz('seg.stoppedTitle')), '停用标记 title 说明「不参与判定（不生效）」');
   const m1bChipToggle = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-toggle' && n.p['data-model'] === 'm1b');
   assert.equal(m1bChipToggle.p.checked, false, '停用段复选框未勾（停用态）');
   // —— 工单新用例③：provider 关总闸 → 只灰可用性展示，时段区仍可操作 ——
@@ -2784,12 +2842,12 @@ test('模型池面板：打开拉 killswitch.get disabled:true → 停用镜像�
   const tree = renderModelDialog(harness);
   const banner = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'killswitch-banner');
   assert.ok(banner, '停用态显示横幅');
-  assert.match(texts(banner).join(''), /插件已停用/, '横幅文案');
+  has(texts(banner).join(''), tz('kill.banner'), '横幅文案');
   assert.equal(banner.p.role, 'alert');
   const checkbox = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'killswitch-checkbox');
   assert.ok(checkbox, '标题栏停用开关存在');
   assert.equal(checkbox.p.checked, true, '开关勾选＝停用态');
-  const saveButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存');
+  const saveButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === tz('common.save'));
   assert.equal(saveButton.p.disabled, false, '停用态控件不禁用（2026-12-03 定调：管理面照常）');
 });
 
@@ -2804,7 +2862,7 @@ test('停用插件开关：标题栏渲染（正常态未勾、无横幅）；�
   assert.equal(checkbox.p.checked, false, '正常态未勾');
   assert.equal(typeof checkbox.p.onChange, 'function');
   assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'killswitch-banner'), undefined, '正常态无横幅');
-  assert.equal(texts(toggle).join(''), '停用插件', '开关文案');
+  assert.equal(texts(toggle).join(''), tz('kill.label'), '开关文案');
 
   // 切换 → killswitch.set {disabled:true} → 镜像置位＋横幅＋toast（即时生效：标志文件由服务端写）
   const box = makeFetch({ 'killswitch.set': { disabled: true } });
@@ -2823,10 +2881,10 @@ test('停用插件开关：标题栏渲染（正常态未勾、无横幅）；�
   const treeOn = renderModelDialog(harness);
   const banner = findNode(treeOn, (n) => n.p?.['data-dsh-model-pool'] === 'killswitch-banner');
   assert.ok(banner, '停用后显示横幅');
-  assert.match(texts(banner).join(''), /插件已停用/, '横幅文案');
+  has(texts(banner).join(''), tz('kill.banner'), '横幅文案');
   checkbox = findNode(treeOn, (n) => n.p?.['data-dsh-model-pool'] === 'killswitch-checkbox');
   assert.equal(checkbox.p.checked, true, '开关勾选＝停用态');
-  assert.match(texts(findNode(treeOn, (n) => n.p?.['data-dsh-model-pool'] === 'toast')).join(''), /插件已停用/, 'toast 提示停用');
+  has(texts(findNode(treeOn, (n) => n.p?.['data-dsh-model-pool'] === 'toast')).join(''), tz('kill.disabledToast'), 'toast 提示停用');
 
   // 再切回 → killswitch.set {disabled:false} → 镜像复位＋横幅消失＋恢复 toast
   const box2 = makeFetch({ 'killswitch.set': { disabled: false } });
@@ -2842,7 +2900,7 @@ test('停用插件开关：标题栏渲染（正常态未勾、无横幅）；�
   assert.equal(harness.cells[index.killDisabled].value, false, '恢复 → 镜像复位');
   const treeOff = renderModelDialog(harness);
   assert.equal(findNode(treeOff, (n) => n.p?.['data-dsh-model-pool'] === 'killswitch-banner'), undefined, '恢复后横幅消失');
-  assert.match(texts(findNode(treeOff, (n) => n.p?.['data-dsh-model-pool'] === 'toast')).join(''), /插件已恢复/, 'toast 提示恢复');
+  has(texts(findNode(treeOff, (n) => n.p?.['data-dsh-model-pool'] === 'toast')).join(''), tz('kill.enabledToast'), 'toast 提示恢复');
 });
 
 test('停用插件开关：killswitch.set 失败 → 不动镜像，error 行如实提示', async () => {
@@ -2861,7 +2919,7 @@ test('停用插件开关：killswitch.set 失败 → 不动镜像，error 行如
     globalThis.fetch = originalFetch;
   }
   assert.equal(harness.cells[index.killDisabled].value, false, '失败 → 镜像不动');
-  assert.match(String(harness.cells[index.error].value), /停用开关切换失败/, 'error 行如实提示');
+  assert.equal(texts(findNode(renderModelDialog(harness), (n) => n.p?.role === 'alert')).join(''), tz('kill.toggleFailed', { error: 'failed to write disable marker: EACCES' }), 'error 行如实提示');
 });
 
 test('静默重试提示（默认开启）：工具条渲染（缺省勾选＋标签＋说明句）；取消勾选即发 modelPool.silentNotices.set {silentNotices:false} 并镜像＋toast；再切回恢复', async () => {
@@ -2875,11 +2933,11 @@ test('静默重试提示（默认开启）：工具条渲染（缺省勾选＋�
   assert.ok(checkbox, '静默重试提示勾选框存在');
   assert.equal(checkbox.p.type, 'checkbox', 'checkbox 控件');
   assert.equal(checkbox.p.checked, true, '缺省勾选（设计决定「默认开启」：镜像初值 true＝静默）');
-  assert.equal(checkbox.p['aria-label'], '静默重试提示', 'aria 标签');
-  assert.match(texts(row).join(''), /静默重试提示/, '标签文案');
+  assert.equal(checkbox.p['aria-label'], tz('silent.label'), 'aria 标签');
+  has(texts(row).join(''), tz('silent.label'), '标签文案');
   const hint = findNode(row, (n) => n.p?.['data-dsh-model-pool'] === 'silent-hint');
-  assert.match(texts(hint).join(''), /默认开启/, '说明句交代缺省态');
-  assert.match(texts(hint).join(''), /取消勾选后.*会显示在对话里/, '说明句交代取消勾选后的行为');
+  has(texts(hint).join(''), tz('silent.hint'), '说明句交代缺省态');
+  has(texts(hint).join(''), tz('silent.hint'), '说明句交代取消勾选后的行为');
 
   // 取消勾选 → modelPool.silentNotices.set {silentNotices:false} → 镜像复位＋toast（即时保存：服务端单键写，显式 false 落盘跨升级持久）
   const box = makeFetch({ 'modelPool.silentNotices.set': { saved: true, silentNotices: false, updatedAt: 1 } });
@@ -2899,7 +2957,7 @@ test('静默重试提示（默认开启）：工具条渲染（缺省勾选＋�
   const treeOff = renderModelDialog(harness);
   checkbox = findNode(findNode(treeOff, (n) => n.p?.['data-dsh-model-pool'] === 'silent-toggle'), (n) => n.p?.['data-dsh-model-pool'] === 'silent-checkbox');
   assert.equal(checkbox.p.checked, false, '未勾选＝播报态');
-  assert.match(texts(findNode(treeOff, (n) => n.p?.['data-dsh-model-pool'] === 'toast')).join(''), /已恢复显示/, 'toast 提示已恢复显示');
+  has(texts(findNode(treeOff, (n) => n.p?.['data-dsh-model-pool'] === 'toast')).join(''), tz('silent.offToast'), 'toast 提示已恢复显示');
 
   // 再勾回 → {silentNotices:true} → 镜像置位＋静默 toast
   const box2 = makeFetch({ 'modelPool.silentNotices.set': { saved: true, silentNotices: true, updatedAt: 2 } });
@@ -2914,7 +2972,7 @@ test('静默重试提示（默认开启）：工具条渲染（缺省勾选＋�
   assert.deepEqual(box2.calls[0].params, { silentNotices: true });
   assert.equal(harness.cells[index.silentNotices].value, true, '勾回 → 镜像置位（静默态）');
   const treeOn = renderModelDialog(harness);
-  assert.match(texts(findNode(treeOn, (n) => n.p?.['data-dsh-model-pool'] === 'toast')).join(''), /已静默/, 'toast 提示已静默');
+  has(texts(findNode(treeOn, (n) => n.p?.['data-dsh-model-pool'] === 'toast')).join(''), tz('silent.onToast'), 'toast 提示已静默');
 });
 
 test('静默重试提示：镜像缺省勾选（未拉取即 true）；modelPool.silentNotices.set 失败 → 不动镜像，error 行如实提示', async () => {
@@ -2936,7 +2994,7 @@ test('静默重试提示：镜像缺省勾选（未拉取即 true）；modelPool
   }
   assert.equal(harness.cells[index.silentNotices].value, true, '失败 → 镜像不动（保持缺省勾选）');
   assert.equal(harness.cells[index.silentBusy].value, false, '失败 → 在途复位');
-  assert.match(String(harness.cells[index.error].value), /静默重试提示切换失败/, 'error 行如实提示');
+  assert.equal(texts(findNode(renderModelDialog(harness), (n) => n.p?.role === 'alert')).join(''), tz('silent.toggleFailed', { error: 'invalid model pool: silentNotices must be a boolean' }), 'error 行如实提示');
 });
 
 test('静默重试提示（默认开启）：打开拉取 modelPool.get 缺键/未配置 → 勾选镜像；显式 false → 未勾选', async () => {
@@ -2999,7 +3057,7 @@ test('模型池面板：保存 → 并行 modelPool.set（全量）＋ allowedMo
   harness.cells[index.pools] = { value: { logic: [], normal: [{ provider: 'pA', model: 'mA' }], multimodal: [] } };
   harness.cells[index.allowedRevision] = { value: 3 };
   const tree = renderModelDialog(harness);
-  const saveButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存');
+  const saveButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === tz('common.save'));
   assert.ok(saveButton, '缺少保存按钮');
 
   // 写回失败（settings 不可用 → written:false）：toast 带降级提示，不静默
@@ -3022,7 +3080,7 @@ test('模型池面板：保存 → 并行 modelPool.set（全量）＋ allowedMo
   const after = renderModelDialog(harness);
   const toast = findNode(after, (n) => n.p?.['data-dsh-model-pool'] === 'toast');
   assert.ok(toast, '保存后 toast');
-  assert.match(texts(toast).join(' '), /仅本插件存储|需手动同步/, '写回降级如实提示');
+  has(texts(toast).join(' '), tz('save.pluginOnly', { reason: '宿主 settings 服务不可用（仅本插件存储）' }), '写回降级如实提示');
 
   // 写回成功：toast 显示已同步
   const ok = makeFetch({
@@ -3038,7 +3096,7 @@ test('模型池面板：保存 → 并行 modelPool.set（全量）＋ allowedMo
   current = harness2;
   harness2.beginRender();
   const tree2 = api.ModelPoolDialog();
-  const save2 = findNode(tree2, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存');
+  const save2 = findNode(tree2, (n) => typeName(n.t) === 'Button' && texts(n).join('') === tz('common.save'));
   globalThis.fetch = ok.fetchImpl;
   try {
     save2.p.onClick();
@@ -3048,7 +3106,7 @@ test('模型池面板：保存 → 并行 modelPool.set（全量）＋ allowedMo
   }
   const after2 = renderModelDialog(harness2);
   const toast2 = findNode(after2, (n) => n.p?.['data-dsh-model-pool'] === 'toast');
-  assert.match(texts(toast2).join(' '), /已写回宿主|双向同步/, '写回成功提示');
+  has(texts(toast2).join(' '), tz('save.allowedSynced'), '写回成功提示');
   await new Promise((resolve) => setTimeout(resolve, 7100)); // 等 toast 定时器，避免悬挂
 });
 
@@ -3096,7 +3154,7 @@ async function clickSave(tree, box) {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = box.fetchImpl;
   try {
-    clickButton(tree, '保存');
+    clickButton(tree, tz('common.save'));
     await flush();
   } finally {
     globalThis.fetch = originalFetch;
@@ -3111,7 +3169,7 @@ test('模型池弹层：六选项卡结构（tablist＋tabpanel，mapping 插在
   const tablist = findNode(tree, (n) => n.p?.role === 'tablist');
   assert.ok(tablist, '缺选项卡栏（role=tablist）');
   const tabs = tablist.c.filter((n) => n.p?.role === 'tab');
-  assert.deepEqual(tabs.map((t) => texts(t).join('')), ['逻辑型', '普通', '多模态', 'agent 类型映射', 'API 总开关', '生效预览'], '六个选项卡顺序与文案（设计决定（2026-12-02）「全局模型池再加一页」）');
+  assert.deepEqual(tabs.map((t) => texts(t).join('')), [tz('kind.logic'), tz('kind.normal'), tz('kind.multimodal'), tz('tab.mapping'), tz('switch.title'), tz('tab.preview')], '六个选项卡顺序与文案（设计决定（2026-12-02）「全局模型池再加一页」）');
   assert.deepEqual(tabs.map((t) => t.p['aria-selected']), [true, false, false, false, false, false], '默认选中逻辑型');
   assert.deepEqual(tabs.map((t) => t.p['data-tab']), ['logic', 'normal', 'multimodal', 'mapping', 'switches', 'preview'], '选项卡 id 顺序');
   assert.deepEqual(tabs.map((t) => t.p['aria-controls']), ['mp-panel-logic', 'mp-panel-normal', 'mp-panel-multimodal', 'mp-panel-mapping', 'mp-panel-switches', 'mp-panel-preview'], 'aria-controls 指向各面板 id');
@@ -3129,7 +3187,7 @@ test('模型池弹层：六选项卡结构（tablist＋tabpanel，mapping 插在
     assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-name-input'), undefined, `${tab} 页无 preset 名输入框`);
     assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-picker'), undefined, `${tab} 页无候选下拉`);
     assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-add-kind'), undefined, `${tab} 页无类型下拉`);
-    assert.equal(findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '添加映射'), undefined, `${tab} 页无「添加映射」按钮`);
+    assert.equal(findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === tz('preset.addButton')), undefined, `${tab} 页无「添加映射」按钮`);
     assert.equal(findNode(tree, (n) => /^哪些 agent 算/.test(texts(n).join(''))), undefined, `${tab} 页无「哪些 agent 算…」标题`);
     assert.deepEqual(cardsOf(tree), ['pools'], `${tab} 页只有池一节`);
   }
@@ -3145,36 +3203,36 @@ test('模型池弹层：六选项卡结构（tablist＋tabpanel，mapping 插在
   const section = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map');
   assert.equal(section.p.style.border, '1px solid rgba(127,127,127,0.28)', '沿用 S.card 内联样式');
   const heading = findNode(section, (n) => typeName(n.t) === 'h3');
-  assert.equal(texts(heading).join(''), 'agent 与任务类型的对应关系', '页标题按任务书字面');
+  assert.equal(texts(heading).join(''), tz('preset.heading'), '页标题按任务书字面');
   const hint = findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-hint');
   assert.ok(hint, '页标题下缺说明文字');
-  assert.equal(texts(hint).join(''), '未列出的 agent 按普通任务处理；带图片的请求自动按多模态处理', '说明句按任务书字面');
+  assert.equal(texts(hint).join(''), tz('preset.hint'), '说明句按任务书字面');
   assert.equal(hint.p.style.fontSize, '12px', '小字说明');
   const empty = findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-empty');
   assert.ok(empty, '加载成功且无行 → 空态');
-  assert.equal(texts(empty).join(''), '尚无映射；未列出的 agent 按普通任务处理', '空态文案按任务书字面');
+  assert.equal(texts(empty).join(''), tz('preset.empty'), '空态文案按任务书字面');
   assert.equal(findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-unloaded'), undefined, '已加载不显示未加载提示');
   assert.equal(findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-notice'), undefined, '无提示时不渲染 notice');
   const input = findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-name-input');
   assert.ok(input, '缺 preset 名输入框');
   assert.equal(input.p.type, 'text');
-  assert.equal(input.p['aria-label'], 'agentPreset 名');
+  assert.equal(input.p['aria-label'], tz('preset.namePlaceholder'));
   const pickerOff = findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-picker');
-  assert.match(texts(pickerOff).join(''), /宿主未提供候选列表/, 'presets.list 不可用时下拉只含提示项');
+  has(texts(pickerOff).join(''), tz('preset.pickerUnavailable'), 'presets.list 不可用时下拉只含提示项');
   assert.equal(pickerOff.c.filter((n) => typeName(n.t) === 'option').length, 1, '无候选时只有占位项');
   assert.equal(pickerOff.p.style.maxWidth, 'none', '无候选时放开 maxWidth：唯一提示项自然宽度 246px > 180px，不放开会被截断');
   const kindSelect = findNode(section, (n) => n.p?.['data-dsh-model-pool'] === 'preset-add-kind');
   assert.ok(kindSelect, 'mapping 页添加行带类型下拉');
   assert.equal(typeName(kindSelect.t), 'select');
   assert.equal(kindSelect.p.value, 'logic', '类型下拉默认「逻辑型」');
-  assert.equal(kindSelect.p['aria-label'], '新映射的任务类型');
+  assert.equal(kindSelect.p['aria-label'], tz('preset.addKindAria'));
   assert.equal(kindSelect.p.disabled, false);
-  assert.deepEqual(kindSelect.c.map((o) => [o.p.value, texts(o).join('')]), [['logic', '逻辑型'], ['normal', '普通'], ['multimodal', '多模态']], '三个选项：逻辑型/普通/多模态，值＝POOL_KINDS');
+  assert.deepEqual(kindSelect.c.map((o) => [o.p.value, texts(o).join('')]), [['logic', tz('kind.logic')], ['normal', tz('kind.normal')], ['multimodal', tz('kind.multimodal')]], '三个选项：逻辑型/普通/多模态，值＝POOL_KINDS');
   // 添加行内顺序：名输入 → 候选下拉 → 类型下拉 → 按钮
   const addRow = findNode(section, (n) => Array.isArray(n.c) && n.c.includes(kindSelect));
   assert.ok(addRow, '找到添加行容器');
   assert.deepEqual(addRow.c.map((k) => k.p?.['data-dsh-model-pool'] ?? typeName(k.t)), ['preset-name-input', 'preset-picker', 'preset-add-kind', 'Button'], '添加行形态＝名输入＋候选下拉＋类型下拉＋按钮');
-  const addButton = findNode(section, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '添加映射');
+  const addButton = findNode(section, (n) => typeName(n.t) === 'Button' && texts(n).join('') === tz('preset.addButton'));
   assert.ok(addButton, '缺「添加映射」按钮');
   assert.equal(addButton.p.disabled, false, '空名不靠禁用拦截，由点击后就地提示拒绝');
   // 生效预览页不动：无映射节
@@ -3209,24 +3267,24 @@ test('Preset 映射节：打开弹层拉 presetTaskMap.get＋presets.list 回填
   assert.deepEqual(rows.map((r) => r.p['data-preset']), ['reviewer', 'writer'], '一行一条映射（映射页全量列出，按名序）');
   assert.equal(texts(rows[0].c[0]).join(''), 'reviewer', '左边显示 agentPreset 名');
   const group = findNode(rows[0], (n) => n.p?.role === 'radiogroup');
-  assert.equal(group.p['aria-label'], 'reviewer 任务类型');
+  assert.equal(group.p['aria-label'], tz('preset.groupAria', { name: "reviewer" }));
   assert.deepEqual(group.c.map((b) => ({ label: texts(b).join(''), checked: b.p['aria-checked'], role: b.p.role })), [
-    { label: '逻辑型', checked: true, role: 'radio' },
-    { label: '普通', checked: false, role: 'radio' },
-    { label: '多模态', checked: false, role: 'radio' },
+    { label: tz('kind.logic'), checked: true, role: 'radio' },
+    { label: tz('kind.normal'), checked: false, role: 'radio' },
+    { label: tz('kind.multimodal'), checked: false, role: 'radio' },
   ], 'reviewer＝逻辑型：三个带 aria 的按钮，选中者 aria-checked');
   const group2 = findNode(rows[1], (n) => n.p?.role === 'radiogroup');
   assert.deepEqual(group2.c.map((b) => b.p['aria-checked']), [true, false, false], 'writer＝逻辑型');
-  assert.ok(findNode(rows[0], (n) => typeName(n.t) === 'button' && n.p?.['aria-label'] === '删除 reviewer 的映射'), '每行带删除按钮（aria-label）');
+  assert.ok(findNode(rows[0], (n) => typeName(n.t) === 'button' && n.p?.['aria-label'] === tz('preset.removeAria', { name: "reviewer" })), '每行带删除按钮（aria-label）');
   const input = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-name-input');
   const picker = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-picker');
   assert.ok(picker, 'source=host → 有候选下拉');
   const opts = picker.c.filter((n) => typeName(n.t) === 'option');
   assert.deepEqual(opts.map((o) => o.p.value), ['', 'reviewer', 'builder'], '候选列全部已注册 preset（含已映射的，首项为占位）');
-  assert.equal(texts(opts[0]).join(''), '— 选 agentPreset —', '占位文案为短句（MP.select maxWidth 180px 内完整显示，不再截成「agentPre…」）');
+  assert.equal(texts(opts[0]).join(''), tz('preset.pickerPlaceholder'), '占位文案为短句（MP.select maxWidth 180px 内完整显示，不再截成「agentPre…」）');
   assert.equal(picker.p.style.maxWidth, '180px', '有候选时沿用 MP.select 的 maxWidth 180px 上限（占位短句自然宽度 141px 在限内）');
   assert.deepEqual(opts.slice(1).map((o) => o.p.disabled === true), [true, false], '已映射的 reviewer 禁选、未映射的 builder 可选');
-  assert.match(texts(opts[1]).join(''), /reviewer（已归逻辑型）/, '已映射项标注归属类型');
+  has(texts(opts[1]).join(''), tz('preset.mappedOption', { name: "reviewer", kind: tz('kind.logic') }), '已映射项标注归属类型');
 });
 
 test('Preset 映射节：添加——空名与重复名被拒并就地 role=alert 提示（全树只渲染一处，在添加行下方；map 不变、不算改动）；合法名 trim 后入表（类型＝类型下拉默认逻辑型）、提示与输入清空', () => {
@@ -3237,12 +3295,12 @@ test('Preset 映射节：添加——空名与重复名被拒并就地 role=aler
   harness.cells[index.presetAddName] = { value: '   ' };
   harness.cells[index.activeTab] = { value: 'mapping' };
   let tree = renderModelDialog(harness);
-  clickButton(tree, '添加映射');
+  clickButton(tree, tz('preset.addButton'));
   tree = renderModelDialog(harness);
   let notice = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-notice');
   assert.ok(notice, '空名 → 就地提示');
   assert.equal(notice.p.role, 'alert');
-  assert.match(texts(notice).join(''), /不能为空/);
+  assert.match(texts(notice).join(''), new RegExp(esc(tz('preset.error.nameRequired'))));
   // 提示只渲染一处（添加行下方原件）：页顶副本 preset-map-notice-top 已删，读屏不再把同一条 alert 播报两次
   const section = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map');
   const noticeText = texts(notice).join('');
@@ -3253,16 +3311,16 @@ test('Preset 映射节：添加——空名与重复名被拒并就地 role=aler
   // 重复名（带首尾空白也应识别为重复）
   harness.cells[index.presetAddName] = { value: '  reviewer  ' };
   tree = renderModelDialog(harness);
-  clickButton(tree, '添加映射');
+  clickButton(tree, tz('preset.addButton'));
   tree = renderModelDialog(harness);
   notice = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-notice');
-  assert.match(texts(notice).join(''), /「reviewer」已在映射中/, '重复名提示');
+  has(texts(notice).join(''), tz('preset.error.duplicate', { name: "reviewer" }), '重复名提示');
   assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic' }, '重复拒绝：map 不变');
   assert.equal(harness.cells[index.presetDirty].value, false, '被拒的添加不算改动');
   // 合法名：trim 后入表，类型取类型下拉（默认逻辑型）
   harness.cells[index.presetAddName] = { value: ' builder ' };
   tree = renderModelDialog(harness);
-  clickButton(tree, '添加映射');
+  clickButton(tree, tz('preset.addButton'));
   assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic', builder: 'logic' }, 'trim 后入表，类型＝类型下拉（默认逻辑型）');
   assert.equal(harness.cells[index.presetDirty].value, true, '添加算改动');
   assert.equal(harness.cells[index.presetAddName].value, '', '输入框清空');
@@ -3307,7 +3365,7 @@ test('映射页：添加行的类型下拉决定 onAddPreset 的 kind（不取 a
   let tree = renderModelDialog(harness);
   const kindSelect = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-add-kind');
   assert.equal(kindSelect.p.value, 'multimodal', '下拉受控值＝presetAddKind');
-  clickButton(tree, '添加映射');
+  clickButton(tree, tz('preset.addButton'));
   assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic', builder: 'multimodal' }, 'onAddPreset 收到下拉值 multimodal（若仍取 activeTab 会得到 "mapping" 而被拒）');
   assert.equal(harness.cells[index.presetAddName].value, '', '添加后输入清空');
   assert.equal(harness.cells[index.presetAddKind].value, 'multimodal', '添加后下拉选择保留');
@@ -3319,10 +3377,10 @@ test('映射页：添加行的类型下拉决定 onAddPreset 的 kind（不取 a
   assert.equal(harness.cells[index.presetAddKind].value, 'normal', '下拉 onChange 写回 presetAddKind');
   harness.cells[index.presetAddName] = { value: 'planner' };
   tree = renderModelDialog(harness);
-  clickButton(tree, '添加映射');
+  clickButton(tree, tz('preset.addButton'));
   assert.deepEqual(harness.cells[index.presetMap].value, { reviewer: 'logic', builder: 'multimodal', planner: 'normal' }, '第二条按新选的「普通」归入');
   // 下拉回传非法值（防御）→ 回落逻辑型而非写入非法 kind；改下拉顺带清就地提示
-  harness.cells[index.presetNotice] = { value: '「x」已在映射中' };
+  harness.cells[index.presetNotice] = { value: { key: 'preset.error.duplicate', params: { name: 'x' } } }; // 消息描述符：state 只存 key＋params，渲染时经 t 取文
   findNode(renderModelDialog(harness), (n) => n.p?.['data-dsh-model-pool'] === 'preset-add-kind').p.onChange({ target: { value: 'mapping' } });
   assert.equal(harness.cells[index.presetAddKind].value, 'logic', '非法值回落 POOL_KINDS[0]');
   assert.equal(harness.cells[index.presetNotice].value, null, '改下拉即清提示');
@@ -3366,7 +3424,7 @@ test('Preset 映射节：三选一变更后保存 → 并行调用 presetTaskMap
   assert.equal(box.calls[2].url, '/api/api-master/api');
   tree = renderModelDialog(harness);
   const toast = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'toast');
-  assert.match(texts(toast).join(' '), /Preset 任务类型映射已保存/, 'toast 带映射已保存');
+  has(texts(toast).join(' '), tz('save.presetNote'), 'toast 带映射已保存');
   assert.equal(harness.cells[index.presetDirty].value, false, '保存成功后 dirty 复位');
   // 对照：未加载且未改动 → 不发 presetTaskMap.set（避免用空表覆盖服务端映射）
   const harness2 = createHookHarness();
@@ -3394,7 +3452,7 @@ test('Preset 映射节：删除一行后保存，presetTaskMap.set 的 map 不�
   harness.cells[index.activeTab] = { value: 'mapping' };
   let tree = renderModelDialog(harness);
   const rows = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-row');
-  const deleteB = findNode(rows[1], (n) => typeName(n.t) === 'button' && n.p?.['aria-label'] === '删除 b 的映射');
+  const deleteB = findNode(rows[1], (n) => typeName(n.t) === 'button' && n.p?.['aria-label'] === tz('preset.removeAria', { name: "b" }));
   assert.ok(deleteB, '第二行（b）的删除按钮');
   deleteB.p.onClick();
   assert.deepEqual(harness.cells[index.presetMap].value, { a: 'logic', c: 'logic' }, '仅移除 b');
@@ -3431,7 +3489,7 @@ test('Preset 映射节：服务端 presetTaskMap.set 返回 400 → 弹层 role=
   const alert = findNode(after, (n) => n.p?.role === 'alert');
   assert.ok(alert, '弹层内必须有 role=alert 错误提示');
   const alertText = texts(alert).join(' ');
-  assert.match(alertText, /Preset 任务类型映射未保存/, '点明是映射未保存');
+  has(alertText, tz('save.presetMapFailed', { error: 'invalid preset task map: presetTaskMap[reviewer] must be one of logic/normal/multimodal' }), '点明是映射未保存');
   assert.match(alertText, /invalid preset task map/, '带服务端错误原文');
   assert.equal(findNode(after, (n) => n.p?.['data-dsh-model-pool'] === 'toast'), undefined, '不得静默报已保存');
   assert.equal(harness.cells[index.busy].value, false, 'busy 复位');
@@ -3454,7 +3512,7 @@ test('Preset 映射节：presetTaskMap.get 失败 → 弹层 alert 显示加载�
   harness.cells[index.activeTab] = { value: 'mapping' }; // 「未加载」提示只在映射页渲染
   let tree = renderModelDialog(harness);
   const alert = findNode(tree, (n) => n.p?.role === 'alert');
-  assert.match(texts(alert).join(' '), /Preset 任务类型映射加载失败：preset task map store unavailable/, '加载错误不静默');
+  has(texts(alert).join(' '), tz('preset.loadFailed', { error: "preset task map store unavailable" }), '加载错误不静默');
   assert.ok(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-unloaded'), '节内「未加载」提示');
   assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preset-map-empty'), undefined, '未加载不冒充空态');
   const save = makeFetchRaw({
@@ -3468,7 +3526,7 @@ test('Preset 映射节：presetTaskMap.get 失败 → 弹层 alert 显示加载�
   // 覆盖服务端全量映射），但模型池与普通池照常保存，错误提示讲清出路（重开面板待加载成功后再改映射）。
   harness.cells[index.presetAddName] = { value: 'builder' };
   tree = renderModelDialog(harness);
-  clickButton(tree, '添加映射');
+  clickButton(tree, tz('preset.addButton'));
   const save2 = makeFetchRaw({
     'modelPool.set': { ok: true, data: { saved: true, updatedAt: 2 } },
     'allowedModels.set': { ok: true, data: { written: true } },
@@ -3478,14 +3536,14 @@ test('Preset 映射节：presetTaskMap.get 失败 → 弹层 alert 显示加载�
   const setCall = save2.calls.find((c) => c.method === 'presetTaskMap.set');
   assert.equal(setCall, undefined, 'get 失败＋用户改过 → 不发 set（拒存映射防覆盖）');
   assert.ok(save2.calls.some((c) => c.method === 'modelPool.set'), '模型池照常保存');
-  const errNode = findNode(renderModelDialog(harness), (n) => n.p?.role === 'alert' && /覆盖服务端全量映射/.test(texts(n).join('')));
+  const errNode = findNode(renderModelDialog(harness), (n) => n.p?.role === 'alert' && new RegExp(esc(tz('save.presetUnsafe'))).test(texts(n).join('')));
   assert.ok(errNode, '拒存时有 alert 提示');
-  assert.match(texts(errNode).join(''), /覆盖服务端全量映射/, '提示讲清为什么拒存');
+  has(texts(errNode).join(''), tz('save.presetUnsafe'), '提示讲清为什么拒存');
   await new Promise((resolve) => setTimeout(resolve, 7100)); // 等 toast 定时器，避免悬挂
 });
 
 test('Preset 映射纯函数：addPresetMapping/setPresetMappingKind/removePresetMapping/buildPresetTaskMapPayload/initPresetCandidates 边界', () => {
-  assert.deepEqual(api.PRESET_KIND_LABELS, { logic: '逻辑型', normal: '普通', multimodal: '多模态' });
+  assert.deepEqual(api.PRESET_KIND_LABELS, { logic: tz('kind.logic'), normal: tz('kind.normal'), multimodal: tz('kind.multimodal') });
   assert.deepEqual(api.addPresetMapping({}, 'x', 'logic'), { ok: true, map: { x: 'logic' } });
   assert.equal(api.addPresetMapping({}, '', 'logic').ok, false);
   assert.equal(api.addPresetMapping({}, '   ', 'logic').ok, false, '全空白＝空名');
@@ -3527,7 +3585,7 @@ test('生效预览：空开关表→全部可用（与服务端 computeCandidate
   const emptyAlert = findNode(cards[1], (n) => n.p?.['data-dsh-model-pool'] === 'preview-empty');
   assert.ok(emptyAlert, '普通池为空→告警');
   assert.equal(emptyAlert.p.role, 'alert');
-  assert.match(texts(emptyAlert).join(''), /无可用 API/);
+  has(texts(emptyAlert).join(''), tz('preview.emptyGlobal'), '空池告警文案');
   assert.equal(findAll(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row').length, 1, '空表→多模态一条可用');
   // 乙态：表内 p2 关闭、p3 未登记 → 逻辑型只剩 p1；表外 p3 自动可用（2026-12-03 设计决定），多模态仍一条
   harness.cells[index.apiSwitches] = { value: [
@@ -3554,10 +3612,10 @@ test('生效预览：空开关表→全部可用（与服务端 computeCandidate
   const excluded = findAll(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row-excluded');
   assert.equal(excluded.length, 1, '多模态出现一条排除行（p3 左档）');
   assert.equal(excluded[0].p['data-provider'], 'p3', '排除行是 p3');
-  assert.match(texts(excluded[0]).join(' '), /彻底禁用/, '排除行徽标「彻底禁用」（左档在预览页可见不可用）');
+  has(texts(excluded[0]).join(' '), tz('badge.blocked'), '排除行徽标「彻底禁用」（左档在预览页可见不可用）');
   assert.equal(excluded[0].p.style.opacity, 0.5, '排除行灰显');
   const countText = texts(findNode(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-count')).join('');
-  assert.match(countText, /可用 0 \/ 共 1/, '计数文案照旧（可用 0 / 共 1；差值原因由排除行表达）');
+  has(countText, tz('preview.count', { usable: "0", total: "1" }), '计数文案照旧（可用 0 / 共 1；差值原因由排除行表达）');
 });
 
 test('生效预览（缺陷3 修复，2026-12-10 复验 b8-confirm.json 回归）：API 级左档进 excludedRows 带「彻底禁用」；API 级中档/右档口径', () => {
@@ -3586,10 +3644,10 @@ test('生效预览（缺陷3 修复，2026-12-10 复验 b8-confirm.json 回归�
   const excluded = findAll(cards[0], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row-excluded');
   assert.deepEqual(excluded.map((r) => r.p['data-provider']), ['test-x', 'test-y', 'test-z'], '三行全进排除区（保池序）');
   const yRow = excluded.find((r) => r.p['data-provider'] === 'test-y');
-  assert.match(texts(yRow).join(' '), /彻底禁用/, 'API 级左档徽标「彻底禁用」（修复前按 provider 级误判可用）');
+  has(texts(yRow).join(' '), tz('badge.blocked'), 'API 级左档徽标「彻底禁用」（修复前按 provider 级误判可用）');
   assert.equal(yRow.p.style.opacity, 0.5, '排除行灰显');
   const countText = texts(findNode(cards[0], (n) => n.p?.['data-dsh-model-pool'] === 'preview-count')).join('');
-  assert.match(countText, /可用 0 \/ 共 3/, '计数「可用 0 / 共 3」');
+  has(countText, tz('preview.count', { usable: "0", total: "3" }), '计数「可用 0 / 共 3」');
   // 第二形态：API 级中档带独立全天生效时段 → 徽标「非时段」（与服务端 outside-window 手选不可救同口径）；
   // API 级右档（inherit:false, true）→ 可用；字段缺省＝时段继承 provider（总闸已过＝无段可挡）。
   harness.cells[index.pools] = { value: { logic: [{ provider: 'test-y', model: 'm' }, { provider: 'test-y', model: 'm2' }], normal: [], multimodal: [] } };
@@ -3606,7 +3664,7 @@ test('生效预览（缺陷3 修复，2026-12-10 复验 b8-confirm.json 回归�
   assert.match(texts(usable2[0]).join(' '), /test-y · m2/, '可用的那条是 m2');
   const excluded2 = findAll(cards[0], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row-excluded');
   assert.equal(excluded2.length, 1, 'API 级中档 m 进排除区');
-  assert.match(texts(excluded2[0]).join(' '), /非时段/, 'API 级中档带独立生效时段 → 徽标「非时段」');
+  has(texts(excluded2[0]).join(' '), tz('badge.window'), 'API 级中档带独立生效时段 → 徽标「非时段」');
 });
 
 test('易用性：改动后底部出现未保存提示；有脏改动时取消需确认；保存成功后 dirty 复位', async () => {
@@ -3624,15 +3682,15 @@ test('易用性：改动后底部出现未保存提示；有脏改动时取消�
     assert.equal(harness.cells[index.dirty].value, true, '池页勾选后置脏');
     tree = renderModelDialog(harness);
     const hint = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'dirty-hint');
-    assert.equal(hint.p.children, '有未保存的改动', '底部提示可见');
+    assert.equal(hint.p.children, tz('common.dirty'), '底部提示可见');
     assert.equal(hint.p.role, 'status', '提示为 role=status');
     // 有脏改动时点取消 → 触发确认；用户取消 → 弹层不关
     globalThis.window = { confirm: () => false };
-    clickButton(tree, '取消');
+    clickButton(tree, tz('common.cancel'));
     assert.equal(harness.cells[index.open].value, true, '确认被拒 → 不关闭');
     // 用户确认 → 关闭
     globalThis.window = { confirm: () => true };
-    clickButton(tree, '取消');
+    clickButton(tree, tz('common.cancel'));
     assert.equal(harness.cells[index.open].value, false, '确认后关闭');
     // 保存成功后 dirty 复位
     harness.cells[index.open] = { value: true };
@@ -3887,7 +3945,7 @@ test('继承链：useSystem=true 时主对话列按 provider::model 镜像全局
   // 每行 3 个勾选框，顺序 main/team/task
   assert.deepEqual(checks.slice(0, 3).map((c) => c.p.checked), [true, true, true], 'a::m1 在全局普通池：三列全勾（继承链逐级传递）');
   assert.deepEqual(checks.slice(3, 6).map((c) => c.p.checked), [false, false, false], 'b::m2 不在全局普通池：主对话不勾，团队/任务席跟着不勾（粒度=API，b 的 provider 名相撞也不勾）');
-  assert.match(checks[0].p.title, /继承全局普通池/, '主对话勾选框 title 标注继承来源');
+  has(checks[0].p.title, tz('perm.inheritSuffix'), '主对话勾选框 title 标注继承来源');
 });
 
 test('继承链：configureTeam=true 时团队席取行内值（不再镜像主对话）；任务席仍继承团队席有效值', () => {
@@ -3970,14 +4028,14 @@ test('分组渲染：provider 名做组头，组内每 model 一行显示 provid
   const m1Name = findNode(apiRows[0], (n) => n.p?.style?.fontSize === '13px');
   assert.match(texts(apiRows[0]).join(' '), /P One · m1/, 'API 行显示 provider · model');
   // 勾选写键：点 p1::m1 主对话 → 保存体 main=p1::m1、name=显示标签
-  const m1Main = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'P One · m1 主对话');
+  const m1Main = findNode(tree, (n) => typeName(n.t) === 'Checkbox' && n.p.title === tz('identity.roleKind', { role: "P One", kind: tz('perm.colTitle', { name: "m1", seat: tz('seat.main') }) }));
   m1Main.p.onChange(true);
   tree = renderDialogOnce(harness, 'session-abcd1234'); // 重渲染取新闭包（onChange 后 rows 已更新）
   const fetchBox = makeFetch({ 'pool.set': { updatedAt: 123 } });
   const originalFetch = globalThis.fetch;
   globalThis.fetch = fetchBox.fetchImpl;
   try {
-    const saveButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存');
+    const saveButton = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === tz('common.save'));
     saveButton.p.onClick();
     await flush();
   } finally {
@@ -4005,9 +4063,9 @@ test('旧 provider 级行：组头三列勾选框（值=裸 provider）＋旧版
   ] };
   let tree = renderDialogOnce(harness, 'session-abcd1234');
   const head = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'group-head');
-  assert.match(texts(head).join(' '), /旧版 provider 级，勾选任一列即转换：该 provider 旧勾选全部保留为逐 API 勾选/, '组头标注旧版提示（G-1 口径：转换保留数据）');
-  const headMain = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 主对话（旧版 provider 级：该 provider 全部模型）');
-  const headTask = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 任务席（旧版 provider 级：该 provider 全部模型）');
+  has(texts(head).join(' '), tz('perm.legacyTag'), '组头标注旧版提示（G-1 口径：转换保留数据）');
+  const headMain = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === tz('perm.legacyTitle', { provider: "p1", seat: tz('seat.main') }));
+  const headTask = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === tz('perm.legacyTitle', { provider: "p1", seat: tz('seat.task') }));
   assert.ok(headMain && headTask, '组头三列勾选框（值=裸 provider，语义=该 provider 全部 model）');
   assert.equal(headMain.p.checked, true, '旧行 main=p1 → 组头框勾选');
   assert.equal(headTask.p.disabled, false, '任务席单独配置已勾 → 组头任务席框可编辑');
@@ -4017,7 +4075,7 @@ test('旧 provider 级行：组头三列勾选框（值=裸 provider）＋旧版
   const originalFetch = globalThis.fetch;
   globalThis.fetch = fetchBox1.fetchImpl;
   try {
-    findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存').p.onClick();
+    findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === tz('common.save')).p.onClick();
     await flush();
   } finally {
     globalThis.fetch = originalFetch;
@@ -4027,7 +4085,7 @@ test('旧 provider 级行：组头三列勾选框（值=裸 provider）＋旧版
   // ② 点组头 main 勾选框 → 组内两行 main 同步固化、touched=true；再保存不再写旧行
   tree = renderDialogOnce(harness, 'session-abcd1234');
   const headAgain = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'group-head');
-  findNode(headAgain, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 主对话（旧版 provider 级：该 provider 全部模型）').p.onChange(false);
+  findNode(headAgain, (n) => typeName(n.t) === 'Checkbox' && n.p.title === tz('perm.legacyTitle', { provider: "p1", seat: tz('seat.main') })).p.onChange(false);
   const rowsState = harness.cells[index.rows].value;
   assert.deepEqual(rowsState.map((r) => r.main), [false, false], '组内逐 API 行随组头固化（取消勾选）');
   assert.equal(harness.cells[index.groups].value[0].touched, true, '触碰后 touched=true（保存不再写旧 provider 级行）');
@@ -4035,7 +4093,7 @@ test('旧 provider 级行：组头三列勾选框（值=裸 provider）＋旧版
   const fetchBox2 = makeFetch({ 'pool.set': { updatedAt: 456 } });
   globalThis.fetch = fetchBox2.fetchImpl;
   try {
-    findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存').p.onClick();
+    findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === tz('common.save')).p.onClick();
     await flush();
   } finally {
     globalThis.fetch = originalFetch;
@@ -4058,7 +4116,7 @@ test('G-1 转换保留数据：旧 {main:p1} 点组头 team → 组内每行 mai
   ] };
   let tree = renderDialogOnce(harness, 'session-abcd1234');
   const head = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'group-head');
-  const headTeam = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 团队席（旧版 provider 级：该 provider 全部模型）');
+  const headTeam = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === tz('perm.legacyTitle', { provider: "p1", seat: tz('seat.team') }));
   headTeam.p.onChange(true);
   const rowsState = harness.cells[index.rows].value;
   assert.deepEqual(rowsState.map((r) => [r.main, r.team]), [[true, true], [true, true]], '点 team 前：旧行 main=true 先全列固化到每行（G-1：main 不丢失），再叠加点击列 team=true');
@@ -4068,7 +4126,7 @@ test('G-1 转换保留数据：旧 {main:p1} 点组头 team → 组内每行 mai
   const originalFetch = globalThis.fetch;
   globalThis.fetch = fetchBox.fetchImpl;
   try {
-    findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存').p.onClick();
+    findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === tz('common.save')).p.onClick();
     await flush();
   } finally {
     globalThis.fetch = originalFetch;
@@ -4107,10 +4165,10 @@ test('G-2 全空旧行 UI 入口：pool.get 全空旧行 → 组头三列框出�
   const loaded = renderDialogOnce(harness, 'session-abcd1234');
   const head = findNode(loaded, (n) => n.p?.['data-dsh-api-master'] === 'group-head');
   assert.ok(head, '全空旧行 → 组头出现（修复前无框无标注隐身）');
-  assert.match(texts(head).join(' '), /旧版 provider 级，勾选任一列即转换/, '组头带旧版标注（同修复一文案）');
-  const headMain = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 主对话（旧版 provider 级：该 provider 全部模型）');
-  const headTeam = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 团队席（旧版 provider 级：该 provider 全部模型）');
-  const headTask = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === 'p1 任务席（旧版 provider 级：该 provider 全部模型）');
+  has(texts(head).join(' '), tz('perm.legacyTag'), '组头带旧版标注（同修复一文案）');
+  const headMain = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === tz('perm.legacyTitle', { provider: "p1", seat: tz('seat.main') }));
+  const headTeam = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === tz('perm.legacyTitle', { provider: "p1", seat: tz('seat.team') }));
+  const headTask = findNode(head, (n) => typeName(n.t) === 'Checkbox' && n.p.title === tz('perm.legacyTitle', { provider: "p1", seat: tz('seat.task') }));
   assert.ok(headMain && headTeam && headTask, '组头三列勾选框齐全');
   assert.deepEqual([headMain.p.checked, headTeam.p.checked, headTask.p.checked], [false, false, false], '初始全不勾（语义等价保留：不勾＝无权限）');
   headTeam.p.onChange(true); // 勾任一列＝按修复一的固化语义写入
@@ -4120,7 +4178,7 @@ test('G-2 全空旧行 UI 入口：pool.get 全空旧行 → 组头三列框出�
   const fetchBox2 = makeFetch({ 'pool.set': { updatedAt: 2 } });
   globalThis.fetch = fetchBox2.fetchImpl;
   try {
-    findNode(savedTree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === '保存').p.onClick();
+    findNode(savedTree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === tz('common.save')).p.onClick();
     await flush();
   } finally {
     globalThis.fetch = originalFetch;
@@ -4273,7 +4331,7 @@ test('模型库跟随（模型池）dirty 守卫：有未保存改动时版本�
     const tree = renderModelDialog(harness, { open: true });
     const hint = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'catalog-stale-hint');
     assert.ok(hint, 'footer 渲染 catalog-stale-hint');
-    assert.match(texts(hint).join(''), /模型库已变化，保存或放弃当前编辑后刷新/, '提示文案');
+    has(texts(hint).join(''), tz('common.catalogStale'), '提示文案');
     assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'dirty-hint') !== undefined, true, 'dirty-hint 同屏共存');
     // 手动「刷新模型清单」（用户显式动作，不受 dirty 守卫限制）→ 重拉 providers.list ＋ config.version ＋ 清 stale
     const refreshBtn = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'refresh-providers');
@@ -4528,7 +4586,7 @@ test('T24-C1 三档滑块渲染（task-24）：三档刻度全可见（×／空�
   assert.ok(s1 && s2 && s3, '每个 provider 行都有三档滑块（不再有布尔 checkbox）');
   assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'switch-checkbox').length, 0, '布尔勾选框已被三档滑块取代');
   // 三档刻度全可见；当前档 data-current；档位图形 ×/空/✓
-  for (const [s, value, now, vtext] of [[s1, 'on', 2, '可用'], [s2, 'off', 1, '不可用'], [s3, 'blocked', 0, '彻底禁用']]) {
+  for (const [s, value, now, vtext] of [[s1, 'on', 2, tz('avail.on')], [s2, 'off', 1, tz('avail.off')], [s3, 'blocked', 0, tz('avail.blocked')]]) {
     assert.equal(s.p['data-value'], value, `滑块 data-value=${value}`);
     assert.equal(s.p.role, 'slider', 'role=slider（键盘可达）');
     assert.equal(s.p['aria-valuemin'], 0);
@@ -4554,7 +4612,7 @@ test('T24-C1 三档滑块渲染（task-24）：三档刻度全可见（×／空�
   const poolTree = renderModelDialog(harness);
   const badgeRow = poolRowSummaries(poolTree)[0];
   assert.equal(api.apiSwitchState(harness.cells[index.apiSwitches].value, 'p3'), 'blocked', 'apiSwitchState 返回 blocked');
-  assert.match(badgeRow.badge, /彻底禁用/, '池页徽标显示「彻底禁用」');
+  has(badgeRow.badge, tz('badge.blocked'), '池页徽标显示「彻底禁用」');
   assert.equal(badgeRow.checked, true, '池页勾选不受影响（正交面）');
 });
 
@@ -4734,7 +4792,7 @@ test('task-25 池页行首圆点：红=最近 error（title=时间戳·HTTP·错
   assert.match(red.p.title, /12-10 09:41/, 'title 含时间戳（MM-DD HH:mm）');
   assert.match(red.p.title, /HTTP 500/, 'title 含 HTTP 状态');
   assert.match(red.p.title, /Rate limit exceeded/, 'title 含错误文本');
-  assert.ok(red.p['aria-label'].includes('失败'), 'aria-label 含状态（失败）');
+  assert.ok(red.p['aria-label'].includes(tz('status.error')), 'aria-label 含状态（失败）');
   assert.ok(red.p['aria-label'].includes('12-10 09:41'), 'aria-label 含时间');
   const green = statusDotOf(tree, 'p2', 'm2');
   assert.equal(green.p['data-status'], 'success', '绿点 data-status=success');
@@ -4874,4 +4932,440 @@ test('T24-C6 三态读写链路：initModelPoolState 载入 \'blocked\' 原样�
     availTick(availSliderOf(tree, 'p1'), 'blocked').p.onClick({ stopPropagation() {} });
     assert.deepEqual(harness.cells[index.apiSwitches].value[0].disabledWindows, [{ start: 120, end: 360, enabled: true }], '切左档不动时段数据（正交）');
   }
+});
+
+/* ---------- ⑬ 多语言（2026-12-11）：字典一致性、调用点核对、英文渲染与语言切换 ----------
+ * 判据来源：lib/locales/zh.mjs ＋ en.mjs（可读源）与 lib/client.js 内联字典块（浏览器端实际拿到的副本）。
+ * 本组只用字典取文案（tz/te），不写死任何一句界面文字；保留中文字面量的只有用例标题与说明文字。 */
+
+const HAN_RE = /[\u3400-\u9fff]/;
+const repoFile = (...parts) => path.join(path.dirname(fileURLToPath(import.meta.url)), '..', ...parts);
+const clientSourceNow = () => nodeFs.readFileSync(clientPath, 'utf8').replace(/\r\n/g, '\n');
+const localeZh = (await import('../lib/locales/zh.mjs')).zh;
+const localeEn = (await import('../lib/locales/en.mjs')).en;
+const placeholdersOf = (text) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
+
+/** 自 start（恰在反引号之后）起跳过一个模板串，返回收尾反引号的下标。 */
+function skipTemplate(source, start, to) {
+	let j = start;
+	while (j < to) {
+		const c = source[j];
+		if (c === '\\') { j += 2; continue; }
+		if (c === '`') return j;
+		if (c === '$' && source[j + 1] === '{') { j = matchBrace(source, j + 2, to) + 1; continue; }
+		j += 1;
+	}
+	return to - 1;
+}
+/** 自 start（恰在左花括号之后）起找到配对的右花括号下标；途中跳过字符串与嵌套模板。 */
+function matchBrace(source, start, to) {
+	let depth = 1;
+	let j = start;
+	while (j < to) {
+		const c = source[j];
+		if (c === '\\') { j += 2; continue; }
+		if (c === "'" || c === '"') { j += 1; while (j < to && source[j] !== c) j += source[j] === '\\' ? 2 : 1; j += 1; continue; }
+		if (c === '`') { j = skipTemplate(source, j + 1, to) + 1; continue; }
+		if (c === '{') depth += 1;
+		else if (c === '}') { depth -= 1; if (depth === 0) return j; }
+		j += 1;
+	}
+	return to - 1;
+}
+/** 记号化 JS 源码：切出注释、字符串、正则，以及模板串的「准静态文字段」（tpl）——模板插值里的表达式递归记号化，
+ *  所以 `${t("key")}` 里的键也是独立记号。「代码本体」类核对据此遮蔽，不用正则挖注释。 */
+function tokenizeJs(source, from = 0, to = source.length) {
+	const out = [];
+	let i = from;
+	let prev = '';
+	while (i < to) {
+		const c = source[i];
+		const d = source[i + 1];
+		if (c === '/' && d === '/') { let e = source.indexOf('\n', i); if (e < 0 || e > to) e = to; out.push({ type: 'comment', start: i, end: e }); i = e; continue; }
+		if (c === '/' && d === '*') { let e = source.indexOf('*/', i + 2); e = e < 0 || e + 2 > to ? to : e + 2; out.push({ type: 'comment', start: i, end: e }); i = e; continue; }
+		if (c === '"' || c === "'") { let j = i + 1; while (j < to && source[j] !== c && source[j] !== '\n') j += source[j] === '\\' ? 2 : 1; out.push({ type: 'str', start: i, end: j + 1 }); i = j + 1; continue; }
+		if (c === '`') {
+			const end = skipTemplate(source, i + 1, to);
+			let j = i + 1;
+			let quasiStart = j;
+			while (j < end) {
+				const e = source[j];
+				if (e === '\\') { j += 2; continue; }
+				if (e === '$' && source[j + 1] === '{') {
+					if (j > quasiStart) out.push({ type: 'tpl', start: quasiStart, end: j });
+					const close = matchBrace(source, j + 2, end);
+					out.push(...tokenizeJs(source, j + 2, close));
+					j = close + 1;
+					quasiStart = j;
+					continue;
+				}
+				j += 1;
+			}
+			if (end > quasiStart) out.push({ type: 'tpl', start: quasiStart, end });
+			i = end + 1;
+			prev = '`';
+			continue;
+		}
+		if (c === '/' && ((prev && !/[\w$)\]]/.test(prev)) || ['return', 'typeof', 'case', 'in', 'of', 'instanceof', 'new', 'do', 'else', 'yield', 'await'].includes(prev))) {
+			let j = i + 1;
+			let inClass = false;
+			while (j < to) {
+				const e = source[j];
+				if (e === '\\') { j += 2; continue; }
+				if (e === '[') inClass = true;
+				else if (e === ']') inClass = false;
+				else if (e === '/' && !inClass) break;
+				else if (e === '\n') break;
+				j += 1;
+			}
+			if (source[j] === '/') { out.push({ type: 'regex', start: i, end: j + 1 }); i = j + 1; continue; }
+		}
+		if (!/\s/.test(c)) prev = c;
+		i += 1;
+	}
+	return out;
+}
+/** 内联字典块在源码里的区间 [begin, end)；不在则返回 null。 */
+function inlineRangeOf(source) {
+	const block = INLINE_SOURCE_RE.exec(source);
+	return block ? [block.index, block.index + block[0].length] : null;
+}
+/** 把记号区间遮蔽成空格（保留换行）：用于得到「代码本体」。 */
+function blankTokens(source, tokens, pick) {
+	const masked = source.split('');
+	for (const t of tokens) {
+		if (!pick(t)) continue;
+		for (let k = t.start; k < t.end; k += 1) if (masked[k] !== '\n') masked[k] = ' ';
+	}
+	return masked.join('');
+}
+/** 元素树里「用户看得到的字符串」：子文本＋title/aria-label/label/placeholder 等属性。 */
+const USER_STRING_PROPS = ['title', 'aria-label', 'label', 'placeholder', 'alt', 'aria-description', 'aria-valuetext', 'aria-roledescription'];
+function userStringsOf(node, acc = []) {
+	if (typeof node === 'string') { acc.push(node); return acc; }
+	if (!node || typeof node !== 'object') return acc;
+	for (const [key, value] of Object.entries(node.p ?? {})) if (USER_STRING_PROPS.includes(key) && typeof value === 'string') acc.push(value);
+	for (const child of subTrees(node)) userStringsOf(child, acc);
+	return acc;
+}
+const hanOf = (strings) => strings.filter((s) => HAN_RE.test(s));
+
+test('i18n① zh/en 字典键集完全一致（任一边缺键即红）；值都是非空字符串', () => {
+	const zk = Object.keys(localeZh);
+	const ek = Object.keys(localeEn);
+	assert.deepEqual(ek.sort(), zk.slice().sort(), `zh/en 键集不一致：zh 独有 [${zk.filter((k) => !(k in localeEn))}]；en 独有 [${ek.filter((k) => !(k in localeZh))}]`);
+	for (const [k, v] of Object.entries(localeZh)) assert.equal(typeof v, 'string', `zh.${k} 不是字符串`);
+	for (const [k, v] of Object.entries(localeEn)) assert.ok(typeof v === 'string' && v.trim() !== '', `en.${k} 缺译或为空`);
+	assert.ok(zk.length > 0);
+});
+
+test('i18n② 每条插值句的占位符名在 zh/en 两边一致（多一个、少一个、改名即红）', () => {
+	const bad = Object.keys(localeZh).filter((k) => k in localeEn && placeholdersOf(localeZh[k]).join(',') !== placeholdersOf(localeEn[k]).join(','));
+	assert.deepEqual(bad, [], `占位符不一致的键：${bad.map((k) => `${k}（zh {${placeholdersOf(localeZh[k])}} / en {${placeholdersOf(localeEn[k])}}）`).join('；')}`);
+	// 占位名只含字母数字下划线（宿主插值正则 \{(\w+)\} 只认这种）
+	const odd = Object.entries(localeZh).filter(([, v]) => [...v.matchAll(/\{([^}]*)\}/g)].some((m) => !/^\w+$/.test(m[1]))).map(([k]) => k);
+	assert.deepEqual(odd, [], `占位符名含非 \\w 字符的键：${odd}`);
+});
+
+test('i18n③ 字典无零宽空格（U+200B）与 BOM（U+FEFF）：字典文件、内联块、导出的字典对象都查', () => {
+	const zhRaw = nodeFs.readFileSync(repoFile('lib', 'locales', 'zh.mjs'), 'utf8');
+	const enRaw = nodeFs.readFileSync(repoFile('lib', 'locales', 'en.mjs'), 'utf8');
+	const clientRaw = nodeFs.readFileSync(clientPath, 'utf8');
+	for (const [name, text] of [['zh.mjs', zhRaw], ['en.mjs', enRaw], ['client.js', clientRaw]]) {
+		assert.equal(/[\u200b\ufeff]/.test(text), false, `${name} 含 U+200B 或 U+FEFF`);
+	}
+	assert.notEqual(zhRaw.charCodeAt(0), 0xfeff, 'zh.mjs 以 BOM 开头');
+	assert.notEqual(enRaw.charCodeAt(0), 0xfeff, 'en.mjs 以 BOM 开头');
+	assert.deepEqual([...Object.values(api.zh), ...Object.values(api.en)].filter((s) => /[\u200b\ufeff]/.test(s)), []);
+});
+
+test('i18n④ data-dsh-* 探针属性值无中文（CDP 验收脚本按这些英文值定位）', () => {
+	const source = clientSourceNow();
+	const values = [];
+	for (const m of source.matchAll(/"(data-dsh[\w-]*)":\s*/g)) {
+		let j = m.index + m[0].length;
+		let depth = 0;
+		let quote = null;
+		const start = j;
+		for (; j < source.length; j += 1) {
+			const c = source[j];
+			if (quote) { if (c === '\\') { j += 1; continue; } if (c === quote) quote = null; continue; }
+			if (c === '"' || c === "'" || c === '`') { quote = c; continue; }
+			if ('([{'.includes(c)) depth += 1;
+			else if (')]}'.includes(c)) { if (depth === 0) break; depth -= 1; }
+			else if ((c === ',' || c === '\n') && depth === 0) break;
+		}
+		values.push({ name: m[1], value: source.slice(start, j).trim() });
+	}
+	assert.ok(values.length >= 100, `探针属性数异常：${values.length}（基线 103）`);
+	const withHan = values.filter((v) => HAN_RE.test(v.value));
+	assert.deepEqual(withHan, [], `data-dsh-* 属性值出现中文：${withHan.map((v) => `${v.name}=${v.value}`).join(' | ')}`);
+});
+
+test('i18n⑤ client.js 内联字典块与 lib/locales/*.mjs 逐键相等（浏览器端拿到的＝可读源）；块内纯 ASCII；同步入口幂等', () => {
+	const source = clientSourceNow();
+	const inline = readInlineLocales(source);
+	assert.equal(inline.NS, 'api-master');
+	assert.deepEqual(inline.zh, localeZh, '内联 zh 与 lib/locales/zh.mjs 不一致（改了字典后运行 node tests/client.test.mjs --sync-locales）');
+	assert.deepEqual(inline.en, localeEn, '内联 en 与 lib/locales/en.mjs 不一致（改了字典后运行 node tests/client.test.mjs --sync-locales）');
+	const range = inlineRangeOf(source);
+	const block = source.slice(range[0], range[1]);
+	assert.equal([...block].some((ch) => ch.charCodeAt(0) > 0x7e), false, '内联块应纯 ASCII（文案以 \\uXXXX 转义）');
+	// 同步入口幂等：按字典重新渲染一遍，与现有块逐字节相同
+	assert.equal(replaceInlineLocales(source, localeZh, localeEn), source, '--sync-locales 重跑应零改动（幂等）');
+});
+
+test('i18n⑥ client.js 渲染代码零中文：汉字只出现在注释与内联字典块（记号级判定，含模板插值内的字符串）', () => {
+	const source = clientSourceNow();
+	const tokens = tokenizeJs(source);
+	const range = inlineRangeOf(source);
+	const outside = tokens.filter((t) => t.type !== 'comment' && !(t.start >= range[0] && t.end <= range[1]) && HAN_RE.test(source.slice(t.start, t.end)));
+	assert.deepEqual(outside.map((t) => `${t.type}@${source.slice(0, t.start).split('\n').length}: ${source.slice(t.start, t.end).slice(0, 80)}`), [], 'client.js 注释与内联字典块之外出现汉字');
+	// 代码本体：注释、内联块、字符串/模板整体遮蔽后不应再有汉字（防把文案写进标识符）
+	const code = blankTokens(source, tokens, (t) => t.type !== 'regex');
+	assert.equal(HAN_RE.test(code.slice(0, range[0]) + code.slice(range[1])), false, 'client.js 代码本体（注释、内联块、字符串之外）出现汉字');
+});
+
+test('i18n⑦ 中文参照词表只作导出、不参与渲染（除「定义」与「exports 导出行」外不得出现；POOL_LABELS 已删）', () => {
+	const source = clientSourceNow();
+	const code = blankTokens(source, tokenizeJs(source), () => true).replace(/exports\.[A-Z_]+ = [A-Z_]+;/g, ''); // 注释与字符串全部遮蔽，导出行剔除，只看其余标识符
+	for (const name of ['PRESET_KIND_LABELS', 'SEAT_LABELS', 'IDENTITY_TYPE_UNSET', 'IDENTITY_TYPE_UNKNOWN']) {
+		assert.equal((code.match(new RegExp(`\\b${name}\\b`, 'g')) ?? []).length, 1, `${name} 应只剩定义一处（多出来的用处＝被拿来渲染，不会随语言切换）`);
+	}
+	assert.equal(/\bPOOL_LABELS\b/.test(code), false, 'POOL_LABELS 词表已由字典 pool.* 取代，不应残留');
+});
+
+test('i18n⑧ 调用点键都在字典里、字典键都有调用点（无缺键、无死键）', () => {
+	const source = clientSourceNow();
+	const tokens = tokenizeJs(source);
+	const range = inlineRangeOf(source);
+	const used = new Set();
+	for (const t of tokens) {
+		if (t.type !== 'str' && t.type !== 'tpl') continue;
+		if (t.start >= range[0] && t.end <= range[1]) continue;
+		const value = source.slice(t.start, t.end);
+		if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && Object.hasOwn(localeZh, value.slice(1, -1))) used.add(value.slice(1, -1));
+	}
+	const keys = new Set(Object.keys(localeZh));
+	const missing = [...used].filter((k) => !keys.has(k));
+	const dead = [...keys].filter((k) => !used.has(k));
+	assert.deepEqual(missing, [], `代码里用了字典没有的键：${missing}`);
+	assert.deepEqual(dead, [], `字典里有、代码从不使用的键：${dead}`);
+});
+
+test('i18n⑨ 每个带字面键的翻译调用（含模板插值里的）的实参名＝该键占位符名（多传、少传、拼错即红）', () => {
+	const source = clientSourceNow();
+	const tokens = tokenizeJs(source);
+	const masked = source.split('');
+	for (const t of tokens) for (let k = t.start; k < t.end; k += 1) if (masked[k] !== '\n') masked[k] = '·';
+	const strAt = (pos) => tokens.find((x) => x.type === 'str' && x.start === pos);
+	const skipWs = (pos) => { while (pos < source.length && /\s/.test(source[pos])) pos += 1; return pos; };
+	const calls = [];
+	for (const m of masked.join('').matchAll(/\b(t|defaultT|msg)\(\s*/g)) {
+		const tok = strAt(m.index + m[0].length);
+		if (!tok) continue;
+		const key = source.slice(tok.start + 1, tok.end - 1);
+		if (!Object.hasOwn(localeZh, key)) continue;
+		let params = null;
+		let j = skipWs(tok.end);
+		if (source[j] === ',') {
+			j = skipWs(j + 1);
+			if (source[j] === '{') {
+				const close = matchBrace(source, j + 1, source.length);
+				const body = source.slice(j + 1, close);
+				const parts = [];
+				let d = 0;
+				let quote = null;
+				let start = 0;
+				for (let x = 0; x <= body.length; x += 1) {
+					const c = body[x];
+					if (quote) { if (c === '\\') { x += 1; continue; } if (c === quote) quote = null; continue; }
+					if (c === '"' || c === "'" || c === '`') { quote = c; continue; }
+					if ('([{'.includes(c)) d += 1;
+					else if (')]}'.includes(c)) d -= 1;
+					if ((c === ',' && d === 0) || x === body.length) { if (body.slice(start, x).trim() !== '') parts.push(body.slice(start, x).trim()); start = x + 1; }
+				}
+				params = parts.map((part) => /^([A-Za-z_$][\w$]*)\s*(?::|$)/.exec(part)?.[1] ?? `<展开或计算属性:${part.slice(0, 24)}>`);
+			}
+		}
+		calls.push({ key, params });
+	}
+	assert.ok(calls.length >= 150, `核对到的调用数异常：${calls.length}`);
+	const problems = [];
+	for (const call of calls) {
+		const expected = placeholdersOf(localeZh[call.key]);
+		if (call.params === null) { if (expected.length > 0) problems.push(`${call.key}：字典有占位符 {${expected}}，调用没传实参对象`); continue; }
+		if (expected.length === 0) problems.push(`${call.key}：字典无占位符，调用却传了 {${call.params}}`);
+		else if (call.params.slice().sort().join(',') !== expected.join(',')) problems.push(`${call.key}：调用实参 {${call.params}} ≠ 占位符 {${expected}}`);
+	}
+	assert.deepEqual(problems, [], `翻译调用与字典占位符不符：\n${problems.join('\n')}`);
+});
+
+test('i18n⑩ 本地翻译器（无 locale 服务时的回退）：其它语言回 en、缺键回原键、插值与未传占位符原样保留', () => {
+	assert.equal(api.NS, 'api-master');
+	assert.equal(api.t('en')('kind.logic'), localeEn['kind.logic']);
+	assert.equal(api.t('ja')('kind.logic'), localeEn['kind.logic'], '未注册语言按宿主机制回退 en');
+	assert.equal(api.t('zh')('not.a.key'), 'not.a.key', '缺键返回键名本身');
+	assert.equal(api.t('en')('preview.count', { usable: 1, total: 3 }), '1 available / 3 total');
+	assert.equal(api.t('zh')('preview.count'), '可用 {usable} / 共 {total}', '不传实参时占位符原样保留（与宿主一致）');
+	assert.equal(api.t('zh')('preview.count', { total: 3 }), '可用 {usable} / 共 3', '只传部分实参时未传的占位符保留');
+});
+
+test('i18n⑪ 英文渲染：组件拿到宿主给的英文 t 时，五个面板的文案全为英文（元素树内零汉字）', () => {
+	const sessionId = 'session-i18n-en';
+	// ① 入口按钮：类型标签按原始数据现算（含手动后缀）＋悬停提示
+	{
+		const surface = api.surfaceFor(sessionId);
+		const identity = { unknown: false, identityKind: 'lead', identityKey: 'ptc', taskKind: 'logic', source: 'preset', agentPreset: 'ptc', override: true, setting: 'manual', overrideRole: 'ptc' };
+		surface.setIdentityType(`${te('identity.roleKind', { role: 'ptc', kind: te('kind.logic') })}${te('identity.manualSuffix')}`, true, identity);
+		const harness = createHookHarness();
+		current = harness;
+		harness.beginRender();
+		const strings = userStringsOf(api.ApiPoolButton({ sessionId, t: te }));
+		assert.deepEqual(hanOf(strings), [], `入口按钮残留中文：${hanOf(strings).join(' | ')}`);
+		has(strings.join(' '), te('entry.typeLabel', { label: `${te('identity.roleKind', { role: 'ptc', kind: te('kind.logic') })}${te('identity.manualSuffix')}` }), '类型标签英文（角色 · 归类 · manual）');
+		has(strings.join(' '), te('entry.apiPool'), 'API 池按钮英文');
+		has(strings.join(' '), te('identity.hint.unset'), '悬停提示英文');
+	}
+	// ② 本对话 API 权限面板：标题、副标题、开关、选项行、表头、行（含无模型行与旧版组头）、底部三键、toast
+	{
+		const harness = createHookHarness();
+		const index = dialogCells(harness);
+		const edit = api.initEditState({ useSystem: false, configureTeam: true, configureTask: false, apis: [{ name: 'p-legacy', main: 'p-legacy', team: '', task: '' }] }, [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }] }, { id: 'p-legacy', name: 'legacy', models: [] }, { id: 'p2', name: 'P Two', models: [] }], te);
+		harness.cells[index.open] = { value: true };
+		harness.cells[index.useSystem] = { value: edit.useSystem };
+		harness.cells[index.configureTeam] = { value: edit.configureTeam };
+		harness.cells[index.configureTask] = { value: edit.configureTask };
+		harness.cells[index.rows] = { value: edit.rows };
+		harness.cells[index.groups] = { value: edit.groups };
+		harness.cells[index.toast] = { value: [{ key: 'save.cleaned', params: { count: 1 }, sep: 'none' }, { key: 'perm.save.done', params: { time: '10:00:00' }, sep: 'none' }] };
+		current = harness;
+		harness.beginRender();
+		const strings = userStringsOf(api.ApiPoolDialog({ sessionId, t: te }));
+		assert.deepEqual(hanOf(strings), [], `API 权限面板残留中文：${hanOf(strings).join(' | ')}`);
+		has(strings.join(' '), te('perm.title', { tail: sessionId.slice(-4) }), '标题英文');
+		has(strings.join(' '), te('perm.configureTeam'), '选项行英文');
+		has(strings.join(' '), te('perm.legacyTag'), '旧版组头标注英文');
+		has(strings.join(' '), `${te('save.cleaned', { count: 1 })}${te('perm.save.done', { time: '10:00:00' })}`, 'toast 英文（清理提示＋已保存）');
+	}
+	// ③ 当前席位类型面板
+	{
+		const harness = createHookHarness();
+		const index = seatTypeCells();
+		harness.cells[index.open] = { value: true };
+		harness.cells[index.identity] = { value: { unknown: false, identityKind: 'lead', identityKey: 'ptc', taskKind: 'logic', source: 'preset', agentPreset: 'ptc', override: false, setting: 'auto', overrideRole: null } };
+		harness.cells[index.candidates] = { value: { source: 'host', list: ['ptc'] } };
+		harness.cells[index.toast] = { value: { key: 'seatType.saved', params: { kind: te('kind.logic') } } };
+		current = harness;
+		harness.beginRender();
+		const strings = userStringsOf(api.SeatTypeDialog({ sessionId, t: te }));
+		assert.deepEqual(hanOf(strings), [], `席位类型面板残留中文：${hanOf(strings).join(' | ')}`);
+		has(strings.join(' '), te('seatType.title', { tail: sessionId.slice(-4) }), '标题英文');
+		has(strings.join(' '), te('seatType.currentSeat', { seat: te('seat.main') }), '当前席位英文');
+		has(strings.join(' '), te('seatType.hintKnown'), '说明英文');
+	}
+	// ④ 模型池面板：六个选项卡逐页渲染（含时段芯片、三档滑块、状态点、预览卡）
+	{
+		const harness = createHookHarness();
+		const index = modelDialogCells();
+		harness.cells[index.open] = { value: true };
+		harness.cells[index.apiSwitches] = { value: [
+			{ provider: 'p1', enabled: true, disabledWindows: [{ start: 120, end: 360, enabled: true }, { start: 600, end: 720, enabled: false }] },
+			{ provider: 'p2', enabled: 'blocked', disabledWindows: [] },
+			{ provider: 'p3', enabled: false, disabledWindows: [] }
+		] };
+		harness.cells[index.pools] = { value: { logic: [{ provider: 'p1', model: 'm1' }], normal: [], multimodal: [] } };
+		harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }] }, { id: 'p2', name: 'P Two', models: [{ id: 'm2' }] }, { id: 'p3', name: 'P Three', models: [] }] };
+		harness.cells[index.presetLoaded] = { value: true };
+		harness.cells[index.presetMap] = { value: { reviewer: 'logic' } };
+		harness.cells[index.presetCandidates] = { value: { source: 'host', list: ['reviewer', 'writer'] } };
+		harness.cells[index.apiStatus] = { value: { 'p1::m1': { lastOutcome: 'error', at: 1700000000000, error: 'HTTP 500' } } };
+		for (const tab of ['logic', 'normal', 'multimodal', 'mapping', 'switches', 'preview']) {
+			harness.cells[index.activeTab] = { value: tab };
+			current = harness;
+			harness.beginRender();
+			const strings = userStringsOf(api.ModelPoolDialog({ t: te }));
+			assert.deepEqual(hanOf(strings), [], `[${tab}] 页残留中文：${hanOf(strings).join(' | ')}`);
+			for (const label of [te('kind.logic'), te('kind.normal'), te('kind.multimodal'), te('tab.mapping'), te('switch.title'), te('tab.preview')]) has(strings.join(' '), label, `[${tab}] 选项卡栏含英文标签 ${label}`);
+			has(strings.join(' '), te('settings.title'), `[${tab}] 标题英文`);
+		}
+	}
+	// ⑤ 侧栏入口按钮（窄/宽两态）
+	for (const props of [{ t: te }, { wide: true, t: te }]) {
+		const harness = createHookHarness();
+		current = harness;
+		harness.beginRender();
+		const strings = userStringsOf(api.ModelPoolButton(props));
+		assert.deepEqual(hanOf(strings), [], `模型池入口按钮残留中文：${hanOf(strings).join(' | ')}`);
+		has(strings.join(' '), props.wide === true ? te('settings.title') : te('settings.entryNarrow'), '入口按钮文字英文');
+	}
+});
+
+test('i18n⑫ 语言切换实时跟随：state 里的提示/错误/校验文案存的是描述符——同一份状态换 t 重渲染即换语言（不重拉、不重开）', () => {
+	const harness = createHookHarness();
+	const index = modelDialogCells();
+	harness.cells[index.open] = { value: true };
+	harness.cells[index.activeTab] = { value: 'switches' };
+	harness.cells[index.apiSwitches] = { value: [{ provider: 'p1', enabled: true, disabledWindows: [{ start: 120, end: 360, enabled: true }] }] };
+	harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P1', models: [{ id: 'm1' }] }] };
+	// 四类「落进 state 的文案」：toast（多条拼接）、error、手输校验提示、普通池同步提示
+	harness.cells[index.toast] = { value: [{ key: 'save.cleaned', params: { count: 2 } }, { key: 'save.doneAt', params: { time: '09:30:00' }, sep: 'none' }] };
+	harness.cells[index.error] = { value: [{ key: 'kill.toggleFailed', params: { error: 'EACCES' } }] };
+	harness.cells[index.boundDrafts] = { value: { 'p1\u00000\u0000end': { errorKey: 'bound.format', at: '02:00-06:00' } } };
+	harness.cells[index.syncHint] = { value: 'sync.settings' };
+	const renderWith = (t) => { current = harness; harness.beginRender(); return userStringsOf(api.ModelPoolDialog({ t })).join(' '); };
+	const zhText = renderWith(tz);
+	has(zhText, `${tz('save.cleaned', { count: 2 })}${tz('save.doneAt', { time: '09:30:00' })}`, '中文 toast（清理提示＋保存时刻）');
+	has(zhText, tz('kill.toggleFailed', { error: 'EACCES' }), '中文错误行');
+	has(zhText, tz('bound.format'), '中文手输校验提示');
+	has(zhText, tz('switch.title'), '中文页标题');
+	const enText = renderWith(te);
+	assert.deepEqual(hanOf([enText]), [], `换成英文 t 后仍残留中文：${enText.match(/[\u3400-\u9fff]+/g)?.join(' | ')}`);
+	has(enText, `${te('save.cleaned', { count: 2 })}${te('save.doneAt', { time: '09:30:00' })}`, '同一份 toast 状态换成英文');
+	has(enText, te('kill.toggleFailed', { error: 'EACCES' }), '同一份错误状态换成英文');
+	has(enText, te('bound.format'), '同一份校验提示换成英文');
+	has(enText, te('switch.title'), '页标题英文');
+	// 切回中文：复原
+	has(renderWith(tz), tz('kill.toggleFailed', { error: 'EACCES' }), '切回中文后错误行复原');
+	// 映射页的就地提示（presetNotice）同样跟随
+	harness.cells[index.activeTab] = { value: 'mapping' };
+	harness.cells[index.presetLoaded] = { value: true };
+	harness.cells[index.presetNotice] = { value: { key: 'preset.error.duplicate', params: { name: 'x' } } };
+	has(renderWith(tz), tz('preset.error.duplicate', { name: 'x' }), '映射页提示中文');
+	has(renderWith(te), te('preset.error.duplicate', { name: 'x' }), '映射页提示英文');
+});
+
+test('i18n⑬ apply 接入：有 locale 服务时字典经 ctx.effect 注册（带注销函数）、槽位全带 locale、槽位外翻译换成宿主绑定；无 locale 服务时回本地 zh', () => {
+	const run = (localeRuntime) => {
+		const effects = [];
+		const slots = [];
+		const ctx = {
+			locale: localeRuntime,
+			effect(fn, label) { const dispose = fn(); effects.push({ dispose, label }); return dispose; },
+			slots: { inject(slotName, callback) { return callback(); }, register(options, component) { slots.push({ options, component }); return { dispose() {} }; } }
+		};
+		api.apply(ctx);
+		return { effects, slots };
+	};
+	const live = [];
+	const localeRuntime = {
+		register(ns, dicts) { live.push({ ns, dicts }); return () => { live.splice(0, 1); }; },
+		bind(ns) { return (key, params) => `host:${ns}:${key}:${Object.values(params ?? {}).join(',')}`; }
+	};
+	const first = run(localeRuntime);
+	assert.deepEqual(live.map((x) => x.ns), ['api-master'], '字典注册一次，命名空间 api-master');
+	assert.deepEqual(live[0].dicts.zh, api.zh, '注册进去的 zh＝导出的字典');
+	assert.deepEqual(live[0].dicts.en, api.en, '注册进去的 en＝导出的字典');
+	const dictEffect = first.effects.find((e) => e.label === 'api-master: dictionaries');
+	assert.equal(typeof dictEffect?.dispose, 'function', '字典注册挂在 ctx.effect 上（带注销函数）');
+	assert.deepEqual(first.slots.map((s) => s.options.locale), ['api-master', 'api-master', 'api-master', 'api-master', 'api-master'], '五处槽位登记都带 locale: api-master');
+	const settingsEntry = first.slots.find((s) => s.options.id === 'model-pool-entry');
+	assert.equal(typeof settingsEntry.options.label, 'function', '侧栏入口 label 是函数（渲染时取当下语言）');
+	assert.equal(settingsEntry.options.label(), 'host:api-master:settings.title:', '槽位外文案走宿主绑定的翻译');
+	dictEffect.dispose();
+	assert.equal(live.length, 0, '注销函数执行后宿主表清空（重载不再撞重复注册）');
+	const bare = run(undefined);
+	assert.equal(bare.slots.length, 5, '无 locale 服务时照常登记五个槽位');
+	assert.equal(bare.effects.some((e) => e.label === 'api-master: dictionaries'), false, '无 locale 服务时不注册字典');
+	assert.equal(bare.slots.find((s) => s.options.id === 'model-pool-entry').options.label(), tz('settings.title'), '无 locale 服务：回到本地 zh（不残留上一次的宿主绑定）');
 });

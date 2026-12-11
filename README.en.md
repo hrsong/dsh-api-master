@@ -28,6 +28,12 @@ dsh plugin --profile web add dsh-api-master
 
 It installs the package into DSH's web profile (a profile is one DSH runtime configuration) and registers it as a plugin layer. That is all the install does: it does not change DSH settings, your existing provider logins or keys, or DSH's own model picker. The plugin itself has zero dependencies.
 
+### Language
+
+The panel copy follows DSH's interface language and starts out in Chinese; for English, switch DSH to English under "Settings → General → Language" and the panels change immediately (no restart). The switch is live: open panels re-render once, and notices, validation messages and save results change with the rest. Identifiers (provider names, API names, agentPreset names, the `HH:MM` time notation, the `Home`/`End` key names) stay as they are and are not translated.
+
+The plugin ships complete copy for two languages (Chinese and English); in any other language DSH supports, missing entries fall back to English through DSH's own mechanism. Messages produced by the server (for example "the host settings service is unavailable") and the give-up ledger stay in Chinese — this release covers the panel display layer only.
+
 ### Start
 
 Start DSH the way you usually do; on the command line that is:
