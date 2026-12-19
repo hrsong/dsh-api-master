@@ -1,0 +1,10 @@
+{
+  "name": "@local/dsh-memory-guard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Host-side cold-session eviction plugin: caps SessionStore unbounded growth by detaching idle sessions (no live agent and idle beyond threshold) through the official detach path; later access resumes the session from disk.",
+  "main": "lib/index.js",
+  "exports": { ".": "./lib/index.js", "./package.json": "./package.json" },
+  "license": "MIT"
+}

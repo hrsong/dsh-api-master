@@ -1,0 +1,8 @@
+node_modules/
+state/
+*.log
+.tmp-*
+
+.test-home/
+*.tgz
+
