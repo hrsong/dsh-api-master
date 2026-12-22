@@ -25,7 +25,7 @@
 | 16 | `tests/compat-anchor.test.mjs` | 跨版本应用根锚点与自学习上限解析 |
 | 17 | `tests/weekend.test.mjs` | 周末/默认双配置判定（星期取法、两套可用性、时段继承与独立） |
 
-**计数基线（全绿口径）**：以 `npm test` 实跑为准——18 个套件全部通过，共 637 例（0 失败、0 跳过）。只增不减：新增行为必须带新用例，改口径先改测试。
+**计数基线（全绿口径）**：以 `npm test` 实跑为准——18 个套件全部通过，共 638 例（0 失败、0 跳过）。只增不减：新增行为必须带新用例，改口径先改测试。
 
 ## 2. test:core（钩子核心）
 
@@ -66,7 +66,7 @@ LLM 流、工具阶段、无人值守自动续写、子代理 checkpoint、目�
 
 - 现象：`node tests/adapter/hook-core.test.mjs` 用例执行完后进程可能不退出（node:test runner finalize 挂起；stdout 缓冲不刷尾部汇总）。kill 进程后按输出判读：以 `ℹ pass` / `ℹ fail` 计数为准（该套件当前实测有 17 例 `not ok`，属既有测试债，见 `npm run test:core` 实跑输出；不要据此判 `npm test` 失败）。
 - 「清理」测试之后的历史用例（图片放回宿主与手选直通组）在清理块还原隔离环境后定义，整文件运行不会执行；单跑会因隔离环境已还原而挂/红。
-- `npm test` 的套件集合为 18 个（共 637 例），不含 hook-core 大套件；hook-core 以 `npm run test:core` 单独运行。
+- `npm test` 的套件集合为 18 个（共 638 例），不含 hook-core 大套件；hook-core 以 `npm run test:core` 单独运行。
 - 复现：`node tests/adapter/hook-core.test.mjs > out.txt`（输出会停在清理测试附近；判读以 `ℹ pass` / `ℹ fail` 计数为准，该套件当前实测 17 例 `not ok`，属既有测试债，与 §5c 上条一致）。
 
 ## 6. 效果测试原则

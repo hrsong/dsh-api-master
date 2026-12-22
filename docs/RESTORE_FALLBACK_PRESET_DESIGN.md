@@ -63,4 +63,4 @@ api-master 侧没有队友分叉：`lib/adapter\active-comm.mjs` 全文对 `team
 
 - 改动面：`lib/adapter/active-comm.mjs`（前置检查与换预设）、`lib/adapter/api-pool.mjs`、`lib/index.js`（服务取用器传参）、对应测试、文档。
 - 验收：独立实例、假模型、真实浏览器；覆盖预设在册不动、查无换缺省、坏定义换缺省、缺省不可用不动、追加一条连续事件、重启后再恢复等。
-- 可逆：纯插件侧改动；整版回滚按 `ROLLBACK_1.0.13.md`。
+- 可逆：纯插件侧改动；整版回滚按 `ROLLBACK_1.0.14.md`。

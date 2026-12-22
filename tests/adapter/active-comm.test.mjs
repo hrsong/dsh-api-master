@@ -1519,6 +1519,25 @@ t('冷恢复换缺省预设 ⑤（集成）：换预设失败（写所有权被�
   assert.equal(r2.resumed.length, 1, '未注入时照常恢复（不查预设）');
 });
 
+t('启动点火空跑不刷屏：只有活进程在飞记录时不打「扫描到 N 条残留」；有死进程残留时把在飞与残留分开计数', async () => {
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  const now = new Date().toISOString();
+  // 1) 只有活进程在飞记录（本进程 pid）→ 无残留：不应打扫描日志，也不应尝试点火
+  fs.writeFileSync(path.join(ACTIVE_DIR, 'live-1.json'), JSON.stringify({ id: 'live-1', pid: process.pid, at: now, sessionId: 'sess-live', api: null, kind: 'tool', payload: {} }));
+  const asked1 = [];
+  const { value: r1, lines: l1 } = await captureInfo(() => ac.kickRecoveredSessions({ resolveAgent: async (sid) => { asked1.push(sid); return {}; }, resolveTimeoutMs: 300 }));
+  assert.equal(l1.filter((l) => l.includes('扫描到')).length, 0, `在飞不刷屏（实得 ${JSON.stringify(l1)}）`);
+  assert.equal(r1.kicked.length + r1.unresolved.length + r1.resumed.length, 0, '在飞记录不点火不下账');
+  assert.equal(asked1.length, 0, '在飞记录不调 resolveAgent');
+  assert.equal(fs.existsSync(path.join(ACTIVE_DIR, 'live-1.json')), true, '在飞记录原样保留（不动它）');
+  // 2) 一条死进程真残留 + 一条活进程在飞 → 日志分开计数「1 条残留（在飞 1 条跳过）」
+  fs.writeFileSync(path.join(ACTIVE_DIR, 'dead-1.json'), JSON.stringify({ id: 'dead-1', pid: DEAD_PID, at: now, sessionId: 'sess-dead', api: null, kind: 'llm', payload: {} }));
+  const { lines: l2 } = await captureInfo(() => ac.kickRecoveredSessions({ resolveAgent: async () => ({ agent: { status: 'idle', followup() {} } }), resolveTimeoutMs: 300 }));
+  assert.ok(l2.some((l) => l.includes('启动点火：扫描到 1 条残留（在飞 1 条跳过；')), `日志分开计数（实得 ${JSON.stringify(l2)}）`);
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+});
+
 t('清理: 删临时目录', () => {
   ac.setActiveLedgerPath('');
   fs.rmSync(TMP, { recursive: true, force: true });
