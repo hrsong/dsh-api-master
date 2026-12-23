@@ -1356,20 +1356,28 @@ t('【纯函数面】不放弃：子代理连续 25 轮被宿主拒 → 每轮�
 
 // ===== 冷恢复换缺省预设（设计稿 docs/RESTORE_FALLBACK_PRESET_DESIGN.md 第七节 7.2） =====
 /** 假宿主 sessionPersistence：open(id,'write') 返回写句柄（header/read/append/flush/close）；order 记调用序。 */
-function fakePersistence({ header = { agentPreset: 'pkg/ghost' }, events = [], openError = null, readError = null, appendError = null, flushError = null, closeError = null, order = [] } = {}) {
+function fakePersistence({ header = { agentPreset: 'pkg/ghost' }, events = [], openError = null, readError = null, appendError = null, flushError = null, closeError = null, order = [], childId = null, rootHeader = { agentPreset: 'standard' } } = {}) {
   const log = [...events];
   const state = { closes: 0 };
+  const rootLog = []; // 树根会话的日志（childId 给了才有用）
+  // 给了 childId 时，其他会话号（点火流程里的树根）按「预设正常的另一个会话」处理：独立日志、独立计数、调用记录带 :root 后缀。
+  // 不给 childId＝不认会话号（直调 retargetPresetToDefault 的用例）。
   return {
-    log, state,
+    log, state, rootLog,
     open: async (id, access) => {
+      const isRoot = childId !== null && id !== childId;
+      const tag = isRoot ? ':root' : '';
+      const targetLog = isRoot ? rootLog : log; // 树根：独立日志
+      const targetHeader = isRoot ? rootHeader : header;
       order.push('open');
+      if (isRoot) order[order.length - 1] = 'open' + tag;
       if (openError) throw openError;
       return {
-        id, access, header,
-        read: async () => { order.push('read'); if (readError) throw readError; return { events: [...log] }; },
-        append: async (batch) => { order.push('append'); if (appendError) throw appendError; log.push(...batch); },
-        flush: async () => { order.push('flush'); if (flushError) throw flushError; },
-        close: async () => { order.push('close'); state.closes++; if (closeError) throw closeError; },
+        id, access, header: targetHeader,
+        read: async () => { order.push('read' + tag); if (readError) throw readError; return { events: [...targetLog] }; },
+        append: async (batch) => { order.push('append' + tag); if (appendError) throw appendError; targetLog.push(...batch); },
+        flush: async () => { order.push('flush' + tag); if (flushError) throw flushError; },
+        close: async () => { order.push('close' + tag); if (!isRoot) state.closes++; if (closeError) throw closeError; },
       };
     },
   };
@@ -1399,13 +1407,14 @@ t('冷恢复换缺省预设 ①：预设查无 → 写句柄读日志 → 追加
   const deps = seedResidual('rt-1.json', 'child-rt-1');
   const order = [];
   const events = [{ type: 'user/message', seq: 0 }, { type: 'agent-preset/selected', seq: 1, time: 1, data: { agentPreset: 'pkg/ghost' } }, { type: 'assistant/message', seq: 2 }];
-  const sp = fakePersistence({ header: { agentPreset: 'pkg/ghost' }, events, order });
+  const sp = fakePersistence({ header: { agentPreset: 'pkg/ghost' }, events, order, childId: 'child-rt-1' });
   const presets = fakePresetRegistry({ rows: [{ id: 'standard' }, { id: 'other-preset' }], order });
   const prompted = [];
   const { value: r, lines } = await captureInfo(() => ac.kickRecoveredSessions({ ...deps, promptSubagent: async (id) => { order.push('prompt'); prompted.push(id); return { messageId: 'm' }; }, sessionPersistence: () => sp, agentPresets: () => presets }));
   assert.deepEqual(prompted, ['child-rt-1'], 'prompt 照常');
   assert.equal(r.resumed.length, 1, '恢复成功');
-  assert.deepEqual(order, ['open', 'read', 'list', 'remoteExportList', 'append', 'flush', 'close', 'prompt'], '追加→flush→close 完成之后才调 prompt（写所有权先释放）');
+  // 先查树根（预设在册 → 不动），再查子会话（查无 → 换缺省）→ 追加→flush→close 完成之后才调 prompt（写所有权先释放）
+  assert.deepEqual(order, ['open:root', 'read:root', 'list', 'close:root', 'open', 'read', 'list', 'remoteExportList', 'append', 'flush', 'close', 'prompt'], '树根先查；子会话追加→flush→close 之后才 prompt');
   const appended = sp.log[sp.log.length - 1];
   assert.equal(appended.type, 'agent-preset/selected');
   assert.equal(appended.seq, 3, 'seq＝最后事件 seq+1');
@@ -1424,11 +1433,11 @@ t('冷恢复换缺省预设 ②：预设在表里但坏了（broken）→ 同样
     { type: 'agent-preset/selected', seq: 1, data: { agentPreset: 'pkg/ghost' } },
     { type: 'assistant/message', seq: 2 },
   ];
-  const sp = fakePersistence({ header: { agentPreset: 'standard' }, events, order });
+  const sp = fakePersistence({ header: { agentPreset: 'standard' }, events, order, childId: 'child-rt-2' });
   const presets = fakePresetRegistry({ rows: [{ id: 'standard' }, { id: 'pkg/ghost', broken: 'mount failed: no such plugin' }], order });
   const { value: r, lines } = await captureInfo(() => ac.kickRecoveredSessions({ ...deps, promptSubagent: async () => { order.push('prompt'); return { messageId: 'm' }; }, sessionPersistence: () => sp, agentPresets: () => presets }));
   assert.equal(r.resumed.length, 1, '恢复成功');
-  assert.deepEqual(order, ['open', 'read', 'list', 'remoteExportList', 'append', 'flush', 'close', 'prompt']);
+  assert.deepEqual(order, ['open:root', 'read:root', 'list', 'close:root', 'open', 'read', 'list', 'remoteExportList', 'append', 'flush', 'close', 'prompt']);
   const appended = sp.log[sp.log.length - 1];
   assert.deepEqual([appended.type, appended.seq], ['agent-preset/selected', 3], '追加缺省预选事件（seq=3＝末事件 2 之后）');
   assert.deepEqual(appended.data, { agentPreset: 'standard' });
@@ -1536,6 +1545,163 @@ t('启动点火空跑不刷屏：只有活进程在飞记录时不打「扫描�
   const { lines: l2 } = await captureInfo(() => ac.kickRecoveredSessions({ resolveAgent: async () => ({ agent: { status: 'idle', followup() {} } }), resolveTimeoutMs: 300 }));
   assert.ok(l2.some((l) => l.includes('启动点火：扫描到 1 条残留（在飞 1 条跳过；')), `日志分开计数（实得 ${JSON.stringify(l2)}）`);
   resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+});
+
+/** 写一条主会话残留文件（无父会话）。 */
+function seedMainResidual(name, sessionId) {
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  fs.writeFileSync(path.join(ACTIVE_DIR, name), JSON.stringify({ id: name.replace('.json', ''), pid: 999_980, at: new Date().toISOString(), sessionId, parentSession: null, api: null, kind: 'llm', payload: {} }));
+}
+/** 捕获一次调用期间 console.warn 的全部行。 */
+async function captureWarn(fn) {
+  const lines = [];
+  const orig = console.warn;
+  console.warn = (...args) => { lines.push(args.map(String).join(' ')); };
+  try { return { value: await fn(), lines }; } finally { console.warn = orig; }
+}
+
+t('预设兜底扩面①：树根预设失效 → 先把树根换成缺省预设，再装配，子代理续跑成功', async () => {
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  const resolved = [];
+  const deps = { ...seedResidual('rt-root-dead.json', 'child-rd-1'), resolveAgent: async (sid) => { resolved.push(sid); return { agent: { status: 'idle', followup() {} } }; } };
+  const sp = fakePersistence({ header: { agentPreset: 'standard' }, events: [], childId: 'child-rd-1', rootHeader: { agentPreset: 'pkg/ghost' } });
+  const pr = fakePresetRegistry();
+  const { value: r, lines } = await captureInfo(() => ac.kickRecoveredSessions({ ...deps, promptSubagent: async () => ({ messageId: 'm' }), sessionPersistence: () => sp, agentPresets: () => pr }));
+  assert.equal(r.resumed.length, 1, '子代理续跑成功');
+  assert.equal(r.unresolved.length, 0);
+  assert.ok(lines.includes('[api-master] 启动点火：冷恢复把预设 pkg/ghost 换成缺省预设 standard，会话 root-rt'), `树根被换成缺省预设（实得 ${JSON.stringify(lines)}）`);
+  assert.deepEqual(sp.rootLog.map((e) => [e.type, e.seq, e.data.agentPreset]), [['agent-preset/selected', 0, 'standard']], '树根日志只多一条切换事件');
+  assert.equal(sp.log.length, 0, '子代理预设正常 → 不动');
+  assert.ok(lines.some((l) => l.includes('树根 root-rt 已是活 Agent')), '树根装配成功');
+  assert.equal(resolved[0], 'root-rt', '换完预设后才去装配树根');
+});
+
+t('预设兜底扩面②：主会话残留自身预设失效 → 换成缺省预设后点火续跑（此前这条分支没有预设检查）', async () => {
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  const followed = [];
+  const deps = { ...seedMainResidual('rt-main-dead.json', 'sess-main-dead'), resolveAgent: async () => ({ agent: { status: 'idle', followup: (m) => followed.push(m) } }) };
+  const sp = fakePersistence({ header: { agentPreset: 'pkg/ghost' }, events: [{ type: 'turn/start', seq: 0 }], childId: 'sess-main-dead' });
+  const pr = fakePresetRegistry();
+  const { value: r, lines } = await captureInfo(() => ac.kickRecoveredSessions({ ...deps, promptSubagent: async () => { throw new Error('主会话不该走子代理分支'); }, sessionPersistence: () => sp, agentPresets: () => pr }));
+  assert.deepEqual(r.kicked.map((k) => k.sessionId), ['sess-main-dead'], '主会话点火成功');
+  assert.equal(r.unresolved.length, 0);
+  assert.ok(lines.includes('[api-master] 启动点火：冷恢复把预设 pkg/ghost 换成缺省预设 standard，会话 sess-main-dead'), `主会话被换成缺省预设（实得 ${JSON.stringify(lines)}）`);
+  assert.deepEqual(sp.log.at(-1).data, { agentPreset: 'standard' }, '追加一条切换事件');
+  assert.equal(sp.log.at(-1).seq, 1, 'seq＝末事件+1');
+  assert.equal(followed.length, 1, '点火一次');
+  // 幂等：同一会话再次中断留下残留（清幂等表模拟）→ 预设已在册，不再追加事件
+  ac.resetKicked(); ac.resetUnresolvedResiduals();
+  const { lines: lines2 } = await captureInfo(() => ac.kickRecoveredSessions({ ...deps, promptSubagent: async () => {}, sessionPersistence: () => sp, agentPresets: () => pr }));
+  assert.equal(sp.log.filter((e) => e.type === 'agent-preset/selected').length, 1, '重复执行不再追加第二条切换事件');
+  assert.ok(lines2.some((l) => l.includes('会话 sess-main-dead 的预设 standard 在表里且正常，不动')), '第二遍判为在册不动');
+});
+
+t('预设兜底扩面③：子代理被换了预设 → 恢复消息明说原预设的工具不再可用；没换 → 用原消息', async () => {
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  const texts = [];
+  const deps = seedResidual('rt-swapmsg-1.json', 'child-sw-1');
+  const sp = fakePersistence({ header: { agentPreset: 'pkg/ghost' }, events: [], childId: 'child-sw-1' });
+  const pr = fakePresetRegistry();
+  await captureInfo(() => ac.kickRecoveredSessions({ ...deps, promptSubagent: async (id, m) => { texts.push(m.content?.[0]?.text); return { messageId: 'm' }; }, sessionPersistence: () => sp, agentPresets: () => pr }));
+  assert.match(texts[0], /\[api-master 恢复\]/, '仍是恢复提示');
+  assert.ok(texts[0].includes('预设已失效') && texts[0].includes('不要再调用'), `换过预设：带工具面变化提示（实得 ${texts[0]}）`);
+  assert.equal(texts[0], ac.SUBAGENT_RESUME_MESSAGE_PRESET_SWAPPED, '与导出常量一致');
+  // 没换预设（子代理预设在册）→ 原消息
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  const deps2 = seedResidual('rt-swapmsg-2.json', 'child-sw-2');
+  const sp2 = fakePersistence({ header: { agentPreset: 'standard' }, events: [], childId: 'child-sw-2' });
+  await captureInfo(() => ac.kickRecoveredSessions({ ...deps2, promptSubagent: async (id, m) => { texts.push(m.content?.[0]?.text); return { messageId: 'm' }; }, sessionPersistence: () => sp2, agentPresets: () => pr }));
+  assert.equal(texts[1], ac.SUBAGENT_RESUME_MESSAGE, '没换预设：原恢复消息，不带工具面提示');
+});
+
+t('预设兜底扩面④：续跑失败只在首次打一行 warn（带原因），后续重试不刷屏', async () => {
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  const deps = { ...seedMainResidual('rt-failvis.json', 'sess-failvis'), resolveAgent: async () => ({ error: Object.assign(new Error('resume failed for session "sess-failvis": agent-preset/not-found: Unknown agent preset: pkg/ghost'), { code: 'gateway/internal' }) }) };
+  const { lines } = await captureWarn(() => ac.kickRecoveredSessions({ ...deps, promptSubagent: async () => {}, resolveTimeoutMs: 300 }));
+  const hits = () => lines.filter((l) => l.includes('续跑失败：会话 sess-failvis')).length;
+  assert.equal(hits(), 1, `首次失败恰一行（实得 ${JSON.stringify(lines)}）`);
+  assert.ok(lines.some((l) => l.includes('续跑失败') && l.includes('agent-preset/not-found') && l.includes('Unknown agent preset: pkg/ghost')), 'warn 行带宿主原话');
+  await captureWarn(() => ac.kickRecoveredSessions({ ...deps, promptSubagent: async () => {}, resolveTimeoutMs: 300 }));
+  assert.equal(hits(), 1, '第二次重试不再打');
+  assert.equal(ac.unresolvedResiduals()[0]?.attempts, 2, '重试台账仍在累加');
+  ac.resetKicked(); ac.resetUnresolvedResiduals();
+});
+
+t('发消息入口的预设兜底①：预设正常 → 原样调用一次、不读会话日志（零额外开销）', async () => {
+  const order = [];
+  const sp = fakePersistence({ order });
+  const pr = fakePresetRegistry({ order });
+  let calls = 0;
+  const controller = { agents: { resolveAgent: async () => { calls++; return { agent: { id: 'a' } }; } } };
+  ac.installPresetFallbackOnResolveAgent(controller, { sessionPersistence: () => sp, agentPresets: () => pr });
+  const found = await controller.agents.resolveAgent('sess-ok');
+  assert.deepEqual(found, { agent: { id: 'a' } });
+  assert.equal(calls, 1, '原方法只调一次');
+  assert.equal(order.length, 0, '不读会话日志、不查登记表');
+});
+
+t('发消息入口的预设兜底②：宿主恢复失败（错误文本不带错误码——真实宿主形态）→ 核对预设确已失效 → 换缺省预设 → 重试一次成功；非预设错误且预设正常 → 原样交回、之后不再核对', async () => {
+  const order = [];
+  const sp = fakePersistence({ header: { agentPreset: 'pkg/ghost' }, events: [{ type: 'turn/start', seq: 0 }], order });
+  const pr = fakePresetRegistry({ order });
+  // 真实宿主给的错误（隔离实例实测）：外层 gateway/internal，文本里没有 agent-preset/not-found 这个码
+  const notFound = { error: Object.assign(new Error('resume failed for session "sess-dead": RemoteError: Unknown agent preset: pkg/ghost'), { code: 'gateway/internal' }) };
+  const calls = [];
+  const controller = { agents: { resolveAgent: async (sid) => { calls.push(sid); return calls.length === 1 ? notFound : { agent: { id: sid } }; } } };
+  ac.installPresetFallbackOnResolveAgent(controller, { sessionPersistence: () => sp, agentPresets: () => pr });
+  const { value: found, lines } = await captureInfo(() => controller.agents.resolveAgent('sess-dead', 'extra'));
+  assert.deepEqual(found, { agent: { id: 'sess-dead' } }, '重试后拿到活 Agent');
+  assert.deepEqual(calls, ['sess-dead', 'sess-dead'], '原方法共两次：失败一次、重试一次');
+  assert.deepEqual(sp.log.at(-1).data, { agentPreset: 'standard' }, '会话被换成缺省预设');
+  assert.ok(lines.some((l) => l.includes('发消息时发现会话 sess-dead 的预设已失效，已换成缺省预设 standard')), `有一行说明（实得 ${JSON.stringify(lines)}）`);
+  assert.equal(sp.state.closes, 1, '写句柄已释放');
+  // 预设「坏了」（broken）同样算失效：错误文本任意也拦得到
+  const spB = fakePersistence({ header: { agentPreset: 'pkg/ghost' }, events: [] });
+  const prB = fakePresetRegistry({ rows: [{ id: 'standard' }, { id: 'pkg/ghost', broken: 'mount failed: no such plugin' }] });
+  let n = 0;
+  const cB = { agents: { resolveAgent: async () => { n++; return n === 1 ? { error: new Error('resume failed for session "s-b": RemoteError: mount failed: no such plugin') } : { agent: { id: 's-b' } }; } } };
+  ac.installPresetFallbackOnResolveAgent(cB, { sessionPersistence: () => spB, agentPresets: () => prB });
+  assert.deepEqual(await cB.agents.resolveAgent('s-b'), { agent: { id: 's-b' } }, '坏预设：换缺省后重试成功');
+  assert.deepEqual(spB.log.at(-1).data, { agentPreset: 'standard' });
+  // 非预设失效的错误 + 预设正常：原样交回，不追加事件；之后再失败不重复核对（本进程内记住预设正常）
+  const other = { error: Object.assign(new Error('session "x" not found'), { code: 'session/not-found' }) };
+  const order2 = [];
+  const spC = fakePersistence({ header: { agentPreset: 'standard' }, events: [{ type: 'turn/start', seq: 0 }], order: order2 });
+  const c2 = { agents: { resolveAgent: async () => other } };
+  ac.installPresetFallbackOnResolveAgent(c2, { sessionPersistence: () => spC, agentPresets: () => fakePresetRegistry({ order: order2 }) });
+  assert.equal(await c2.agents.resolveAgent('x'), other, '同一个错误对象原样交回');
+  assert.deepEqual(order2, ['open', 'read', 'list', 'close'], '失败一次核对一次：读日志、查登记表、不动会话');
+  assert.equal(spC.log.length, 1, '不追加任何事件');
+  await c2.agents.resolveAgent('x'); await c2.agents.resolveAgent('x');
+  assert.equal(order2.length, 4, '预设已确认正常：之后失败不再读会话日志');
+});
+
+t('发消息入口的预设兜底③：不叠包、并发同一会话只换一次、撤销后恢复原方法、形状不符与服务未初始化不抛且带原因', async () => {
+  const sp = fakePersistence({ header: { agentPreset: 'pkg/ghost' }, events: [] });
+  const pr = fakePresetRegistry();
+  const notFound = { error: new Error('resume failed for session "s-c": RemoteError: Unknown agent preset: pkg/ghost') };
+  let calls = 0;
+  const original = async () => { calls++; return notFound; };
+  const controller = { agents: { resolveAgent: original } };
+  const restore1 = ac.installPresetFallbackOnResolveAgent(controller, { sessionPersistence: () => sp, agentPresets: () => pr });
+  const restore2 = ac.installPresetFallbackOnResolveAgent(controller, { sessionPersistence: () => sp, agentPresets: () => pr });
+  assert.equal(restore1, restore2, '二次安装返回同一个撤销函数（不叠包）');
+  assert.notEqual(controller.agents.resolveAgent, original, '方法已被包');
+  // 并发两次同会话：预设换成在册后第二次重试仍返回 notFound（假宿主恒失败），但切换事件只追加一条
+  await Promise.all([controller.agents.resolveAgent('s-c'), controller.agents.resolveAgent('s-c')]);
+  assert.equal(calls, 4, '每个调用：失败一次+重试一次');
+  assert.equal(sp.log.filter((e) => e.type === 'agent-preset/selected').length, 1, '并发只追加一条切换事件');
+  restore1();
+  assert.equal(controller.agents.resolveAgent, original, '撤销后恢复原方法');
+  // 形状不符 / 服务缺席 / agents 未初始化：不抛，返回带原因的空函数（未初始化的不算形状不符、不打警告，调用方下一拍再试）
+  const { lines } = await captureWarn(() => ac.installPresetFallbackOnResolveAgent({ agents: { resolveAgent: 'not-a-function' } }, {}));
+  const r1 = ac.installPresetFallbackOnResolveAgent(undefined);
+  const r2 = ac.installPresetFallbackOnResolveAgent({ agents: undefined });
+  assert.equal(typeof r1, 'function', '返回空函数');
+  assert.equal(r1.installed, false); assert.equal(r1.reason, 'sessionController 服务缺席');
+  assert.equal(r2.installed, false); assert.equal(r2.reason, 'sessionController.agents 尚未初始化');
+  assert.equal(restore1.installed, true, '真装上的撤销函数带 installed=true');
+  assert.ok(lines.some((l) => l.includes('发消息入口的预设兜底未装')), `形状不符有一行 warn（实得 ${JSON.stringify(lines)}）`);
 });
 
 t('清理: 删临时目录', () => {

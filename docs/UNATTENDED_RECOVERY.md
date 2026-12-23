@@ -63,25 +63,28 @@ sessionId 与已恢复的同会话 → merged，不重复注入
 ### 3.4 目标续轮
 宿主 `dsh-goal/lib/index.js:600-602`：`agent/created` 时强制 `setActivation(disarmed)`——续轮授权不跨进程（`:623` human-authorized resume）。恢复会话后若目标 `phase=active` 则调服务层 `goals.resume(agent, {id, revision})`（服务层无「人 turn」门；该门在 `dsh-tool-goal` 工具层）。只动 active：complete/paused/blocked 不动，already-armed 跳过，exhausted 不动。
 
-### 3.5 冷恢复时把预设缺失或损坏的子会话换成缺省预设
-宿主恢复一个子代理时，按会话记录里的预设名去登记表（`agentPresets`）查；查无或预设「坏了」（`broken`／`agent-preset/invalid`）即拒（`subagent "<id>" is unavailable`），没有回落路径。api-master 自己的冷恢复借的同一条宿主通道，所以声明该预设的插件没装回来时，子代理/队友一直卡在「待重试」。
+### 3.5 预设缺失或损坏的会话自动换成缺省预设（1.0.15 起三个时机全覆盖）
+宿主恢复一个会话时，按会话记录里的预设名去登记表（`agentPresets`）查；查无或预设「坏了」（`broken`／`agent-preset/invalid`）即拒，没有回落路径。api-master 自己的冷恢复借的同一条宿主通道，所以声明该预设的插件没装回来时，中断的对话一直卡住。
 
-处置（只改 api-master，不改宿主；设计稿见 `RESTORE_FALLBACK_PRESET_DESIGN.md` 第七节）：`kickRecoveredSessions` 在调宿主 `subagents.prompt` **之前**，对每条待恢复子会话（子代理与队友同一段代码）：
-1. 经宿主 `sessionPersistence.open(sid, 'write')` 拿写句柄（只占写所有权，不启动会话、不触发恢复），`handle.read()` 取全部事件；
-2. 按宿主同规则算「恢复时会用的预设名」：最后一条 `agent-preset/selected` 的 `data.agentPreset` 胜出，没有这类事件取会话头 `agentPreset`；
-3. 该名字为空 → 不动（宿主本来走缺省）；`agentPresets.list()` 里有该名字且无 `broken` → 不动；
-4. **查无或 `broken` → 把会话换成缺省预设**：取缺省预设名（`remoteExportList()` 里 `isDefault` 那一行的 id），确认它在 `list()` 里且无 `broken`；往会话日志追加 `{ type: 'agent-preset/selected', seq: 最后事件 seq+1（无事件则 0）, time: Date.now(), data: { agentPreset: <缺省名> } }`，`flush()`，`close()`；
-5. 写句柄在 `finally` 里确保 `close()`（写所有权释放后才调 `subagents.prompt`，否则宿主恢复撞 `SessionAlreadyOwnedError`）；
-6. 任一环节失败（服务缺席、写所有权被占、缺省预设读不到或本身坏了、`append`/`flush` 抛错）→ 记一行日志说明原因，按现状继续（宿主会拒，残留留待下轮重试）。
+处置（只改 api-master，不改宿主；设计稿见 `RESTORE_FALLBACK_PRESET_DESIGN.md`）。**三个时机**：
 
-会话被换成缺省预设后，`isPresetUnregistered` 见到的是在册的缺省预设名，此后按普通子代理走默认判定（不再走「查无→逻辑型池」）；这是换预设的自然结果，不做特判。
+1. **重启后自动续跑子代理/队友之前**：对每条待恢复子会话——经宿主 `sessionPersistence.open(sid, 'write')` 拿写句柄（只占写所有权，不启动会话、不触发恢复），`handle.read()` 取全部事件；按宿主同规则算「恢复时会用的预设名」（最后一条 `agent-preset/selected` 胜出，没有则取会话头 `agentPreset`）；名字为空不动、`list()` 里有且无 `broken` 不动；**查无或 `broken` → 换成缺省预设**（取 `remoteExportList()` 里 `isDefault` 行，确认在表且无 `broken`，往会话日志追加 `{ type: 'agent-preset/selected', seq: 最后事件 seq+1（无事件则 0）, time: Date.now(), data: { agentPreset: <缺省名> } }`，`flush()`，`close()`）。写句柄在 `finally` 里确保 `close()`（写所有权释放后才调 `subagents.prompt`，否则宿主恢复撞 `SessionAlreadyOwnedError`）；任一环节失败 → 记一行日志说明原因，按现状继续（宿主会拒，残留留待下轮重试）。
+2. **重启后自动续跑主对话残留、以及子代理的顶层父对话（树根）之前**：同一套检查。此前这两处没有预设检查——树根失效时子代理必然续不上，主对话残留会一直重试失败。
+3. **在旧对话里发消息、宿主恢复失败之后**（1.0.15）：宿主恢复失败的对外错误不带可判别的错误码，所以 api-master 包装 `sessionController.agents.resolveAgent`（查找器、对外接口、内部恢复三条路共用这一个方法）：先原样调用，失败且该会话尚未核对过预设 → 跑同一套检查；换成了 → 重试一次（消息正常发出，宿主日志有「发消息时发现会话 … 的预设已失效」）；预设正常 → 原错误照旧返回，并在本进程内记住不再重复核对（健康对话零额外开销）。插件启动后若宿主服务还没就绪，会以短周期重试安装（最多 15 秒），之后随每次巡检兜底；插件卸载时还原原方法。
 
-**日志**（前缀与启动点火一致，可在宿主日志里按 `冷恢复` 检索）：
+会话被换成缺省预设后，`isPresetUnregistered` 见到的是在册的缺省预设名，此后按普通判定走默认路由（不再走「查无→逻辑型池」）；这是换预设的自然结果，不做特判。子代理被换预设时，恢复提示会注明原预设的工具不再可用。**换预设不回退**：默认预设本身不可用时不换；原预设名留在历史里，将来该预设恢复安装也不会自动切回。
+
+**失败可见**（1.0.15）：自动续跑失败时在宿主日志打一行失败原因（含宿主原话）；同一对话首次失败及之后每第 20 次尝试各一行，不刷屏。
+
+**日志**（前缀与启动点火一致，可在宿主日志里按 `冷恢复` / `发消息时发现` / `续跑失败` 检索）：
 ```
 [api-master] 启动点火：冷恢复把预设 <原名> 换成缺省预设 <新名>，会话 <sid>
 [api-master] 启动点火：冷恢复预设检查：会话 <sid> 的预设 <名> 在表里且正常，不动
 [api-master] 启动点火：冷恢复预设检查：会话 <sid> 未记录预设名（恢复时宿主走缺省预设），不动
 [api-master] 启动点火：冷恢复预设检查：会话 <sid> 跳过（<原因>）；按现状继续（宿主会拒，残留留待下轮重试）
+[api-master] 启动点火：发消息时发现会话 <sid> 的预设已失效，已换成缺省预设 <新名>，重试恢复
+[api-master] 发消息入口的预设兜底已装（预设失效的会话在发消息时自动换成缺省预设并重试）
+[api-master] 启动点火：续跑失败：会话 <sid>（主会话|子代理）第 <N> 次——<原因>；残留保留待重试
 ```
 
 ## 4. 关键宿主签名（零静态宿主依赖，运行时解析）
