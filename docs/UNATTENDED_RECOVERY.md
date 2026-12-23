@@ -33,7 +33,7 @@ stale（mtime>24h 且 pid≠当前） → unlink，不恢复
 JSON 不可解析 → unlink，unrecoverable(unparseable)
 pid 存活且≠当前（另一实例在飞） → skipped，原地保留
 带 recoveredAt（上次已 followup 但归档失败） → 直接算 recovered，不重复注入
-purpose 非空（compaction/标题等辅助请求） → auxiliary，不 followup
+purpose 非空（标题等后台请求；compaction 的残留亦按此归档） → auxiliary，不 followup
 sessionId 与已恢复的同会话 → merged，不重复注入
 ── 以下进入恢复 ──
 有 parentSession（子代理残留） → resolveAgent(父) → 父 idle:followup / running:steer

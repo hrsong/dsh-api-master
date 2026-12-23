@@ -31,3 +31,9 @@ lastWinners[子代理 sid]（自己上次胜出）        ← 默认
 - `lastWinners[sid]` 只由 **该 sid 自身** 胜出写入（主对话 sid 不写；子代理写自己的）。
 - `mainApis[<主对话会话 id>]` 槽由主对话请求写入 current（供子代理兜底与等待段跟随）。
 - `lastFailureByApi`：**仅用于 UI 展示标注**，不参与任何路由判定。
+
+## 压缩请求（purpose: 'compaction'）
+
+上下文压缩的摘要调用是一次普通 LLM 调用：它带 `purpose: 'compaction'` 和发起压缩的会话 `sessionId`，走上面同一套路由链——身份随会话解析（主对话会话 → 主对话队列；子代理会话 → 子代理队列），任务类型按该会话的预设/角色映射判定，同享模型池、API 切换与重试。
+
+其余带 `purpose` 的后台请求（`session-title`、`auto-review`）不进路由：直接放行宿主原生调用。

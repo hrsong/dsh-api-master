@@ -44,7 +44,7 @@ api-master 侧没有队友分叉：`lib/adapter\active-comm.mjs` 全文对 `team
 
 ### 2.3 与「查无预设→逻辑型池」判定的关系
 
-`resolveTaskKindOf` 的规则：子代理/队友的预设名在登记表查无 → 逻辑型池（`api-pool.mjs:346-356`）。会话被换成缺省预设后，`isPresetUnregistered` 见到的是在册的缺省预设名，此后按普通子代理走默认判定（不再走「查无→逻辑型池」）；这是换预设的自然结果，不做特判。
+`resolveTaskKindOf` 的规则：子代理/队友的预设名在登记表查无 → 逻辑型池（`api-pool.mjs:344-346`）。会话被换成缺省预设后，当前预设名（`identity.agentPreset`）是在册的缺省预设名，但创建头原预设名仍留在 `identity.presetAtCreation`（`hook-core.mjs` `classifySessionEntry`）；`presetRegistryFacts` 据此给出 `creationUnregistered`——创建头预设非空且在登记表里**失效**（查无**或损坏**：健康判据与 `retargetPresetToDefault` 对齐——同名行存在且是字符串行或 `broken === undefined` 才算在册健康；带 `broken` 字段视同失效，`api-pool.mjs` `presetRegistryFacts`；当前预设的 `unregistered` 仍只判查无），异步入口挂到 `reqCtx.presetCreationUnregistered`。路由 `queuePlanOf` 在「子代理/队友 ＋ 创建头预设非空且与当前预设不同 ＋ 创建头预设查无**或损坏** ＋ 无手选覆盖 ＋ payload 无身份标记 ＋ 身份键本来会落到预设名（`identityKeyOf(identity) === identity.agentPreset`，即无角色名）」时，改用创建头原预设名作身份标识并按查无处理：用户给原预设设的映射仍先命中（`map`），否则走「查无→逻辑型池」（`logic` / `unknown-fallback`）。即仅身份键取预设名的子代理（无角色名）或队友（无角色名）改判，有角色名的队友仍按角色名（其角色名用户映射照常生效）；主对话不兜底，手选覆盖与 payload 身份标记的优先级不变。
 
 ### 2.4 日志
 
