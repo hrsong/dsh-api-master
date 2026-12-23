@@ -402,7 +402,9 @@ test('身份解析五路: 主对话/队友/子代理/auto-review/注册表不可
   assert.equal(h.isMainDialogueRequest({ sessionId: 's-main' }, rtLead), true, 'leader 会话 → 主对话');
   assert.equal(h.isMainDialogueRequest({ sessionId: 's-ghost' }, rtLead), false, '会话查无 → 非主对话');
   assert.equal(h.isMainDialogueRequest({}, rtLead), false, '无 sessionId → 非主对话');
-  assert.equal(h.isMainDialogueRequest({ sessionId: 's-main', purpose: 'compaction' }, rtLead), false, '辅助/后台请求 → 非主对话');
+  // 压缩（purpose='compaction'）＝普通 LLM 调用，不再按辅助请求特判：身份随会话（lead 会话 → 主对话）
+  assert.equal(h.isMainDialogueRequest({ sessionId: 's-main', purpose: 'compaction' }, rtLead), true, '压缩请求走同一条路：leader 会话 → 主对话');
+  assert.equal(h.isMainDialogueRequest({ sessionId: 's-main', purpose: 'session-title' }, rtLead), false, '辅助/后台请求 → 非主对话');
 });
 
 test('身份只解析一次: 队外多轮循环内不重复解析（tryMembership 计数桩）', async () => {
@@ -1692,11 +1694,14 @@ test('辅助/后台请求不排队: purpose 非空一律不进循环、不等门
   ac.abort();
   await leaderP.catch(() => {});
   assert.equal(h.runningLoops.size, 0, 'leader 中止后登记表清空');
-  // C：放行失败不重试、不落台账：next 抛错 → 钩子放弃（undefined），仅一次调用
+  // C：compaction 现走主链路（不再是辅助直通）：next 抛错 → 按队重试（首发队内 5 次机会），进循环后由 abort 收口
+  //   → 钩子放弃（undefined），不写 mainAPI 分槽（子代理身份、无成功）
   let auxCalls = 0;
-  const resC = await h.intercept({ provider: 'aux-c', model: 'am', sessionId: 's-sf5c', purpose: 'compaction' }, async () => { auxCalls += 1; throw new Error('aux boom'); }, rtSub('s-sf5c'));
+  const acC = new AbortController();
+  setTimeout(() => acC.abort(), 300).unref();
+  const resC = await h.intercept({ provider: 'aux-c', model: 'am', sessionId: 's-sf5c', purpose: 'compaction' }, async () => { auxCalls += 1; throw new Error('aux boom'); }, rtSub('s-sf5c'), acC.signal, { loopWaitMs: 20, firstChunkTimeoutMs: 100, ledgerFile: ledger, preLoopDelayMs: 0 });
   assert.equal(resC, undefined, 'next 抛错形态＝钩子放弃（宿主原生派发，失败由宿主报错）');
-  assert.equal(auxCalls, 1, '不重试');
+  assert.ok(auxCalls >= 5, `走主链路：按队重试（首发 5 次机会，实际 ${auxCalls}；辅助直通形态恒为 1）`);
   assert.equal(h.readState().mainApis, undefined, '辅助请求不写 mainAPI 分槽');
   fs.rmSync(ledger, { force: true });
   writeFixture([{ provider: 'fake-alpha', model: 'm1' }, { provider: 'fake-beta', model: 'm2' }]);

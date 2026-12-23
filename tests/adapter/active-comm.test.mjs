@@ -338,8 +338,10 @@ t('流未消费完＝仍在活跃；流 throw → error；调用方提前 return
   assert.equal(tail.outcome, 'error', '流内 error finish 记 error（native 被修正）');
   assert.equal(tail.note, 'stream-finished-with-error');
   // b2) finish{kind:'aborted'} → aborted
+  //     用例意图＝「原生流以 finish{kind:'aborted'} 收尾 → 包装层记 aborted」，经辅助请求直通的原生流来测。
+  //     compaction 已改为普通 LLM 调用走主链路（不再辅助直通），故改用仍为辅助请求的 session-title 承载同一判据。
   const abFinish = { type: 'finish', reason: { kind: 'aborted', failure: { code: 'ABORTED', message: 'aborted by caller' } } };
-  const res2b = await h.intercept({ provider: 'aux', model: 'am', sessionId: 's-ab', purpose: 'compaction' }, async () => iterOf([abFinish]), rtSub('s-ab'), null, { ledgerFile: LEDGER });
+  const res2b = await h.intercept({ provider: 'aux', model: 'am', sessionId: 's-ab', purpose: 'session-title' }, async () => iterOf([abFinish]), rtSub('s-ab'), null, { ledgerFile: LEDGER });
   await drain(res2b);
   assert.equal(exitRows().at(-1).outcome, 'aborted');
   assert.equal(exitRows().at(-1).note, 'stream-finished-aborted');
