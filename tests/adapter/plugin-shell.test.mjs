@@ -771,7 +771,7 @@ test('子代理 checkpoint 登记记父：makeParentOf 经 ctx.get(agents) 查 h
   } finally { ac.setActiveLedgerPath(''); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('事件订阅（原①）leader 会话的 model/selection 写入对应槽：source/writer 正确，他槽与旧单键保留，不 append 会话', () => {
+test('事件订阅（原①）leader 会话的 model/selection 写入对应槽：source/writer 正确，槽值带 reasoningEffort，他槽与旧单键保留，不 append 会话', () => {
   const { adapter } = makeAdapter('s1b');
   const { state, ledger } = sigEnv();
   fs.writeFileSync(state, JSON.stringify({
@@ -790,12 +790,13 @@ test('事件订阅（原①）leader 会话的 model/selection 写入对应槽�
     assert.equal(slot.model, 'glm-5.3');
     assert.equal(slot.source, 'model-selection-event');
     assert.equal(slot.writerSessionId, 'lead-1');
-    assert.ok(!('reasoningEffort' in slot), 'reasoningEffort 必须剥离');
+    assert.equal(slot.reasoningEffort, 'high', '槽值带 reasoningEffort（手动改强度同样要触发 mainAPI 更新）');
     assert.equal(st.mainApis['other-lead'].provider, 'op');
     assert.equal(st.mainApi.provider, 'legacy-p');
     const lines = ledgerLines(ledger);
     assert.equal(lines.length, 1);
-    assert.deepEqual(Object.keys(lines[0]).sort(), ['at', 'model', 'provider', 'sessionId', 'source']);
+    assert.deepEqual(Object.keys(lines[0]).sort(), ['at', 'model', 'provider', 'reasoningEffort', 'sessionId', 'source']);
+    assert.equal(lines[0].reasoningEffort, 'high', '台账行带 effort');
     assert.deepEqual(appends, [], '约束：不得向会话日志 append 任何事件');
   } finally { att.dispose(); }
 });

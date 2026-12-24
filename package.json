@@ -1,6 +1,6 @@
 {
   "name": "dsh-api-master",
-  "version": "1.0.17",
+  "version": "1.0.18",
   "private": false,
   "type": "module",
   "description": "DSH 插件：每对话专属 API 权限池＋全局模型池（三任务池/总开关两层/时段禁用/拖动排序）＋agent 类型映射。面板文案随宿主语言切换（中文/英文）。零外部依赖（Node ≥ 20，仅 node: 内置模块）。",
@@ -38,7 +38,7 @@
     }
   },
   "scripts": {
-    "test": "node tests/state-path.test.mjs && node tests/pool.test.mjs && node tests/model-pool.test.mjs && node --import ./tests/state-env.prelude.mjs tests/api.test.mjs && node tests/config-signal.test.mjs && node tests/client.test.mjs && node tests/client-activation.test.mjs && node tests/adapter/api-pool.test.mjs && node tests/adapter/plugin-shell.test.mjs && node tests/adapter/no-retry-append.test.mjs && node tests/adapter/memory-guard.test.mjs && node tests/adapter/active-comm.test.mjs && node tests/adapter/kick-schedule.test.mjs && node tests/adapter/parent-chain.attach.test.mjs && node tests/adapter/seat-role.test.mjs && node tests/adaptive-services.test.mjs && node tests/compat-anchor.test.mjs && node tests/weekend.test.mjs && node tests/adapter/aux-route.test.mjs && node tests/adapter/preset-fallback-kind.test.mjs",
+    "test": "node tests/state-path.test.mjs && node tests/pool.test.mjs && node tests/model-pool.test.mjs && node --import ./tests/state-env.prelude.mjs tests/api.test.mjs && node tests/config-signal.test.mjs && node tests/client.test.mjs && node tests/client-activation.test.mjs && node tests/adapter/api-pool.test.mjs && node tests/adapter/plugin-shell.test.mjs && node tests/adapter/no-retry-append.test.mjs && node tests/adapter/memory-guard.test.mjs && node tests/adapter/active-comm.test.mjs && node tests/adapter/kick-schedule.test.mjs && node tests/adapter/parent-chain.attach.test.mjs && node tests/adapter/seat-role.test.mjs && node tests/adaptive-services.test.mjs && node tests/compat-anchor.test.mjs && node tests/weekend.test.mjs && node tests/adapter/aux-route.test.mjs && node tests/adapter/preset-fallback-kind.test.mjs && node tests/adapter/effort-adapt.test.mjs",
     "test:core": "node tests/adapter/hook-core.test.mjs",
     "test:isolated": "pwsh -NoProfile -File scripts/test-isolated.ps1"
   },

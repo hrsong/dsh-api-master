@@ -141,21 +141,23 @@ test('adaptForApi: 切换 provider/model + maxTokens 按上限收敛（种子/�
   assert.equal(p3.maxTokens, undefined, '无 maxTokens 不造值');
 });
 
-test('reasoningEffort 收敛（约定）: bedrock 目标删除字段、zai 保留、原 payload 不变、缓存其他条目不受影响', () => {
+test('reasoningEffort 自适应下调: 能力已知则降档/不支持则删字段、能力未知不动、原 payload 不变、缓存其他条目不受影响', () => {
   h.saveRegistry([]);
-  const bedrock = { provider: 'amazon-bedrock', model: 'amazon.nova-2-lite-v1:0' };
   const zai = { provider: 'zai-coding-cn', model: 'glm-5.3' };
   const origin = { provider: 'out', model: 'x', reasoningEffort: 'max', sessionId: 's' };
-  const sent = h.adaptForApi(origin, bedrock);
-  assert.equal(sent.reasoningEffort, undefined, 'bedrock 不支持任何档位 → 发送拷贝无该字段');
-  assert.equal(sent.provider, 'amazon-bedrock');
+  const caps = (...ids) => ({ efforts: ids.map((id) => ({ id, name: id })) });
+  const sent = h.adaptForApi(origin, zai, { effortCaps: new Map([['zai-coding-cn::glm-5.3', caps('low', 'medium', 'high')]]) });
+  assert.equal(sent.reasoningEffort, 'high', '⑪ 能力已知且请求档位不在表内 → 按通用强度序下调到 ≤ 的最高档');
+  assert.equal(sent.provider, 'zai-coding-cn');
   assert.equal(origin.reasoningEffort, 'max', '原 payload 不被改');
+  const dropped = h.adaptForApi(origin, zai, { effortCaps: new Map([['zai-coding-cn::glm-5.3', { efforts: [] }]]) });
+  assert.equal('reasoningEffort' in dropped, false, '⑫ 能力已知不支持任何档位 → 发送拷贝无该字段');
   const kept = h.adaptForApi(origin, zai);
-  assert.equal(kept.reasoningEffort, 'max', 'zai 不在表内 → 字段保留');
-  // 缓存语义确认：content 缓存每 API 一份 adaptForApi 返回的独立拷贝，bedrock 拷贝删除字段不影响 zai 拷贝
+  assert.equal(kept.reasoningEffort, 'max', '⑬ 能力未知（effortCaps 无键/无 reqCtx）→ 字段不动');
+  // 缓存语义确认：content 缓存每 API 一份 adaptForApi 返回的独立拷贝，删字段的拷贝不影响其他拷贝
   assert.notEqual(sent, kept);
-  assert.equal(kept.reasoningEffort, 'max', '缓存内其他 API 条目不受 bedrock 处理影响');
-  const noEffort = h.adaptForApi({ provider: 'out', model: 'x' }, bedrock);
+  assert.equal(kept.reasoningEffort, 'max', '缓存内其他 API 条目不受影响');
+  const noEffort = h.adaptForApi({ provider: 'out', model: 'x' }, zai, { effortCaps: new Map([['zai-coding-cn::glm-5.3', { efforts: [] }]]) });
   assert.equal(noEffort.reasoningEffort, undefined, '本就无字段时无操作');
 });
 
@@ -1241,7 +1243,7 @@ test('次级正源正路径（请求不在场的维护时机）: model.current()
   h.saveRegistry([]);
   h.writeState({ mainApi: null });
   const rt = rtAgentFault('s-q8', () => ({ provider: 'sess-p', model: 'spm', reasoningEffort: 'high' }), { id: 's-q8', isSeeded: false });
-  assert.deepEqual(h.sessionModelCurrentOf({ identity: { sessionId: 's-q8' }, rt }), { provider: 'sess-p', model: 'spm' }, '宿主返回形状归一：reasoningEffort 剥离、provider/model 保留');
+  assert.deepEqual(h.sessionModelCurrentOf({ identity: { sessionId: 's-q8' }, rt }), { provider: 'sess-p', model: 'spm', reasoningEffort: 'high' }, '宿主返回形状归一：provider/model 保留，reasoningEffort 非空字符串时带上（改强度同样重置循环）');
   const q = h.maintainQueue({ isMainDialogue: true, identity: { kind: 'lead', sessionId: 's-q8' }, rt }); // 无 requestApi：请求不在场的维护时机
   const avail = q.filter((e) => e.available);
   assert.equal(avail.length, 1, 'leader 队列可用项唯一');
@@ -1939,7 +1941,7 @@ const rtLeadModel = (sid, currentImpl) => ({ ctx: { get: (n) => {
 } } });
 
 
-test('leaderSlotKeyOf 非空且随切换变化: leader 返回本会话当前路由键（此前恒空串→等待期判据③失效），切换后键变化；服务不可得回落 payload 键', () => {
+test('leaderSlotKeyOf 非空且随切换变化: leader 返回本会话当前路由键（routeKeyOf＝provider::model::强度，此前恒空串→等待期判据③失效），切换后键变化；服务不可得回落 payload 键', () => {
   h.saveRegistry([]);
   h.writeState({ mainApi: null });
   let current = { provider: 'old-p', model: 'old-m' };
@@ -1947,12 +1949,14 @@ test('leaderSlotKeyOf 非空且随切换变化: leader 返回本会话当前路�
   const reqCtx = { identity: { kind: 'lead', sessionId: 's-x2' }, isMainDialogue: true, payload: { provider: 'old-p', model: 'old-m', sessionId: 's-x2' }, rt };
   const k1 = h.leaderSlotKeyOf(reqCtx);
   assert.notEqual(k1, '', 'leader 返回非空键（此前返回空串，等待期键签名恒等）');
-  assert.equal(k1, 'old-p::old-m', '键＝本会话当前路由');
+  assert.equal(k1, 'old-p::old-m::', '键＝本会话当前路由（路由键尾段＝强度，无强度为空）');
   current = { provider: 'new-p', model: 'new-m' };
   const k2 = h.leaderSlotKeyOf(reqCtx);
-  assert.equal(k2, 'new-p::new-m', '切换后键变化（惰性求值：同一 reqCtx 两次访问拿不同值）');
+  assert.equal(k2, 'new-p::new-m::', '切换后键变化（惰性求值：同一 reqCtx 两次访问拿不同值）');
+  current = { provider: 'new-p', model: 'new-m', reasoningEffort: 'low' };
+  assert.equal(h.leaderSlotKeyOf(reqCtx), 'new-p::new-m::low', '仅改强度键也变化（手动改强度同样唤醒等待）');
   const reqCtxNoSvc = { identity: { kind: 'lead', sessionId: 's-x2b' }, payload: { provider: 'pay-p', model: 'pm', sessionId: 's-x2b' }, rt: { ctx: { get: () => undefined } } };
-  assert.equal(h.leaderSlotKeyOf(reqCtxNoSvc), 'pay-p::pm', '服务不可得：回落本请求 payload 键（仍非空）');
+  assert.equal(h.leaderSlotKeyOf(reqCtxNoSvc), 'pay-p::pm::', '服务不可得：回落本请求 payload 键（仍非空）');
   assert.equal(h.leaderSlotKeyOf({ identity: { kind: 'subagent', sessionId: 's-x2c' } }), '', '子代理无分槽时仍空（现行为不回归）');
 });
 
