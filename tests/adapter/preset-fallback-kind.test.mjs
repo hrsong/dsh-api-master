@@ -3,7 +3,7 @@
  *
  * 问题：预设兜底把子代理/队友的预设换成在册的缺省预设（standard）后，类型判定的身份键从原预设名变成
  * `standard`，`resolveTaskKindOf` 得 normal/default——原角色（如 expert-team-reviewer → logic）的映射丢了。
- * 修法（docs/RESTORE_FALLBACK_PRESET_DESIGN.md 2.3 节，选项 C 创建头）：会话创建头 header.agentPreset 不随
+ * 修法（按创建头原预设判定）：会话创建头 header.agentPreset 不随
  * 切换变；身份对象带 presetAtCreation＝创建头预设名，注册表事实带 creationUnregistered＝创建头预设在册否；
  * 子代理/队友「创建头预设非空且 ≠ 当前预设 且 创建头预设查无」时，类型判定改用创建头原预设名并按查无处理
  * → 用户给原预设的映射仍优先（map），否则逻辑型 unknown-fallback。主对话不兜底；手选与 payload 标记不动。

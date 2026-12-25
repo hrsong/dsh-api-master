@@ -1167,8 +1167,8 @@ test('多槽去重: 隔位重放被拦（单槽拦不住的形态），带轮号
 });
 
 // —— mainAPI 两级正源（mainAPI＝leader 会话实际采用的 API；所有 agent 任何情况下
-//    必须拿到可用 mainAPI，取不到不可接受）——Q1-Q6 六组故障注入（次级正源 model.current() 三故障形态
-//    × leader/子代理身份）＋Q7 死锁回归（payload 与全局默认分叉）＋Q8 次级正源正路径与来源标注 ——
+//    必须拿到可用 mainAPI，取不到不可接受）——六组故障注入（次级正源 model.current() 三故障形态
+//    × leader/子代理身份）＋一组死锁回归（payload 与全局默认分叉）＋次级正源正路径与来源标注 ——
 const rtAgentFault = (sid, currentImpl, header) => ({ ctx: { get: (n) => {
   if (n === 'agents') return { get: (id) => (id === sid ? { id, model: { current: currentImpl } } : undefined) };
   if (n === 'sessions') return { list: () => [{ id: sid, header }] };

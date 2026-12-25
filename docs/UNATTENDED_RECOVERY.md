@@ -66,7 +66,7 @@ sessionId 与已恢复的同会话 → merged，不重复注入
 ### 3.5 预设缺失或损坏的会话自动换成缺省预设（1.0.15 起三个时机全覆盖）
 宿主恢复一个会话时，按会话记录里的预设名去登记表（`agentPresets`）查；查无或预设「坏了」（`broken`／`agent-preset/invalid`）即拒，没有回落路径。api-master 自己的冷恢复借的同一条宿主通道，所以声明该预设的插件没装回来时，中断的对话一直卡住。
 
-处置（只改 api-master，不改宿主；设计稿见 `RESTORE_FALLBACK_PRESET_DESIGN.md`）。**三个时机**：
+处置（只改 api-master，不改宿主）。**三个时机**：
 
 1. **重启后自动续跑子代理/队友之前**：对每条待恢复子会话——经宿主 `sessionPersistence.open(sid, 'write')` 拿写句柄（只占写所有权，不启动会话、不触发恢复），`handle.read()` 取全部事件；按宿主同规则算「恢复时会用的预设名」（最后一条 `agent-preset/selected` 胜出，没有则取会话头 `agentPreset`）；名字为空不动、`list()` 里有且无 `broken` 不动；**查无或 `broken` → 换成缺省预设**（取 `remoteExportList()` 里 `isDefault` 行，确认在表且无 `broken`，往会话日志追加 `{ type: 'agent-preset/selected', seq: 最后事件 seq+1（无事件则 0）, time: Date.now(), data: { agentPreset: <缺省名> } }`，`flush()`，`close()`）。写句柄在 `finally` 里确保 `close()`（写所有权释放后才调 `subagents.prompt`，否则宿主恢复撞 `SessionAlreadyOwnedError`）；任一环节失败 → 记一行日志说明原因，按现状继续（宿主会拒，残留留待下轮重试）。
 2. **重启后自动续跑主对话残留、以及子代理的顶层父对话（树根）之前**：同一套检查。此前这两处没有预设检查——树根失效时子代理必然续不上，主对话残留会一直重试失败。

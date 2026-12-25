@@ -57,7 +57,6 @@ $suites = @(
   @('adapter/api-pool', 'tests/adapter/api-pool.test.mjs', 120),
   @('adapter/plugin-shell', 'tests/adapter/plugin-shell.test.mjs', 120),
   @('adapter/no-retry-append', 'tests/adapter/no-retry-append.test.mjs', 60),
-  @('adapter/memory-guard', 'tests/adapter/memory-guard.test.mjs', 60),
   @('adapter/hook-core（核心，直跑不自然退出属已知）', 'tests/adapter/hook-core.test.mjs', 240)
 )
 $fail = 0

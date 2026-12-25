@@ -1356,7 +1356,7 @@ t('【纯函数面】不放弃：子代理连续 25 轮被宿主拒 → 每轮�
   assert.deepEqual(ac.unresolvedResiduals(), [], '台账出清');
 });
 
-// ===== 冷恢复换缺省预设（设计稿 docs/RESTORE_FALLBACK_PRESET_DESIGN.md 第七节 7.2） =====
+// ===== 冷恢复换缺省预设 =====
 /** 假宿主 sessionPersistence：open(id,'write') 返回写句柄（header/read/append/flush/close）；order 记调用序。 */
 function fakePersistence({ header = { agentPreset: 'pkg/ghost' }, events = [], openError = null, readError = null, appendError = null, flushError = null, closeError = null, order = [], childId = null, rootHeader = { agentPreset: 'standard' } } = {}) {
   const log = [...events];
