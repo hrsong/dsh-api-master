@@ -35,7 +35,7 @@ function renderInlineLocales(zhDict, enDict) {
 		'\t\t});'
 	];
 	return [
-		`\t\t${INLINE_BEGIN_MARK} - generated from lib/locales/zh.mjs + lib/locales/en.mjs (ASCII-escaped); do not edit by hand; regenerate: node tests/client.test.mjs --sync-locales */`,
+		`\t\t${INLINE_BEGIN_MARK} - generated from lib/locales/zh.mjs + lib/locales/en.mjs (ASCII-escaped); do not edit by hand; regenerate via the repo locale sync script */`,
 		'\t\tconst NS = "api-master";',
 		...dictLines('zh', zhDict),
 		...dictLines('en', enDict),
