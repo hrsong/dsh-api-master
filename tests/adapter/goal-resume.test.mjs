@@ -135,3 +135,39 @@ test('⑧ 端点列表：pendingView() 返回 pending 与 scannedAt', async () =
   assert.equal(v.pending.some((p) => p.sessionId === 's8'), true);
   assert.equal(typeof v.scannedAt, 'number');
 });
+
+test('⑨ 端点 goals.pending 经 createApiHandler 可达（回归：曾 ReferenceError→HTTP 500）', async () => {
+  const h = await import('../../lib/index.js');
+  const st = h.makeStores ? null : null;
+  const handler = h.createApiHandler({ store: { get: () => ({}), set: () => {} }, gate: { isDisabled: () => false }, getService: () => null, goalLedgerRef: () => null });
+  const res = await handler(new Request('http://x/api/api-master/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ method: 'goals.pending' }) }));
+  assert.equal(res.status, 200, '端点不应 500');
+  const j = await res.json();
+  assert.equal(j.ok, true, JSON.stringify(j).slice(0, 200));
+  assert.ok(Array.isArray(j.result?.pending ?? j.data?.pending ?? j.pending), '应返回 pending 数组：' + JSON.stringify(j).slice(0, 200));
+});
+
+test('⑩ X1：resume 内部同步重登记（新进程 pid 新 revision）时保留新记录，下一次重启仍能捡到', async () => {
+  // 旧进程 pid 900 登记过 → 新进程 pid 901 从台账文件载入 → resume → 宿主同步写 goal/change(resume) 触发本进程重登记
+  const X1LEDGER = path.join(TMP, 'api-master-goals-x1.jsonl');
+  const old = g.createGoalLedger({ ledgerPath: X1LEDGER, pid: 900 });
+  old.onSessionEvent({ id: 'sx', header: { id: 'sx' } }, goalChange('resume', 'active'));
+  const led = g.createGoalLedger({ ledgerPath: X1LEDGER, pid: 901 });
+  led.loadFromLedger();
+  assert.equal(led.pending().some((p) => p.sessionId === 'sx' && p.pid === 900), true, '新进程应载入旧进程的记录');
+  const agent = { id: 'a-sx', session: { id: 'sx' } };
+  const st = { view: { id: 'g1', revision: 3, phase: 'active', activation: 'disarmed', roundsStarted: 5, maxGoalRounds: 256 } };
+  const goals = {
+    get: () => ({ ...st.view }),
+    resume: () => { st.view.activation = 'armed'; st.view.revision = 4; led.onSessionEvent({ id: 'sx', header: { id: 'sx' } }, goalChange('resume', 'active', { roundsStarted: 6, goal: { id: 'g1', revision: 4, objective: 'do x', phase: 'active', maxGoalRounds: 256 } })); },
+  };
+  const r = await g.resumePendingGoals({ ledger: led, goals, resolveAgent: async () => agent, pid: 901 });
+  assert.equal(r.resumed, 1);
+  const still = led.pending().find((p) => p.sessionId === 'sx');
+  assert.ok(still, '重登记后的记录应保留（下一次重启还要用）');
+  assert.equal(still.revision, 4);
+  assert.equal(still.pid, 901);
+  const next = g.createGoalLedger({ ledgerPath: X1LEDGER, pid: 902 });
+  next.loadFromLedger();
+  assert.equal(next.pending().some((p) => p.sessionId === 'sx' && p.revision === 4), true, '下一次重启仍可捡到');
+});

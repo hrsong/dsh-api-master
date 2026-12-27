@@ -15,7 +15,7 @@
 
 `dsh-goal/lib/index.js:602-604`：`ctx.on("agent/created", ({agent}) => this.setActivation(agent.session, "disarmed"))`——每次宿主重启、每个 agent 被重建时都强制解除武装。要重新续轮必须有人调 `goals.resume(agent, {id, revision})`。
 
-api-master 1.0.19 及之前的 resume **只有一条路**：挂在「活跃通信残留」恢复的尾巴上（`active-comm.mjs:685 tryResumeGoal`，由 `index.js:1526 resumeGoalForRecovery` 注入）。**没有在飞请求的会话进不了残留台账 → 不恢复 → 不点火 → 目标永远 disarmed**。这就是用户报的「目标执行状态没有 resume」。
+api-master 1.0.19 及之前的 resume **只有一条路**：挂在「活跃通信残留」恢复的尾巴上（`active-comm.mjs:685 tryResumeGoal`，由 `index.js:1526 resumeGoalForRecovery` 注入）。**没有在飞请求的会话进不了残留台账 → 不恢复 → 不点火 → 目标永远 disarmed**。
 
 宿主不提供「列出所有 active 目标」的接口：`goals` 服务只有 `get(agent)`（要求传 live agent）、`resume(agent, ref)`，状态经 `goalProjectionHandle.stateOf(session)` 读取——没有跨会话枚举面。
 
@@ -44,7 +44,7 @@ api-master 1.0.19 及之前的 resume **只有一条路**：挂在「活跃通�
 5. **否则 `goals.resume(agent, {id, revision})`** → 记一行 `goal-resumed`（含 `resumed:true/false` 与原因）；成功即出清该条。
 6. 子代理会话（有 parentSession）**不单独 resume**：其 agent 由父链冷恢复重建，重建时 `agent/created` 会再 disarmed 一次，由父恢复后的钩子注入路径 `tryResumeGoal` 处理（现有机制）。
 
-**不发用户消息**：resume 只恢复宿主的续轮授权，由宿主目标机制自己拉起下一轮——不走 followup/steer，不碰「不冒充用户」红线。
+**不向会话注入消息**：resume 只恢复宿主的续轮授权，由宿主目标机制自己拉起下一轮——不调用 followup/steer，也不 append 任何消息。
 
 **错误不抛**：任何一步失败只记台账行，不影响同批其它条目；下一拍重试。
 
@@ -54,7 +54,7 @@ api-master 1.0.19 及之前的 resume **只有一条路**：挂在「活跃通�
 
 ### D. 测试
 
-新文件 `tests/adapter/goal-resume.test.mjs`（8 条）：
+新增 10 条自动化测试（目标台账与启动 resume 套件）：
 
 | # | 场景 |
 |---|---|
@@ -66,21 +66,22 @@ api-master 1.0.19 及之前的 resume **只有一条路**：挂在「活跃通�
 | ⑥ | 有 parentSession 的子代理记录 → 不单独 resume |
 | ⑦ | resolveAgent 拿不到 → 不 resume、记录保留给下一拍 |
 | ⑧ | 端点 `goals.pending` 返回 pending 列表与 scannedAt |
+| ⑨ | 端点 `goals.pending` 经 `createApiHandler` 可达（回归：曾因引用未绑定变量返回 HTTP 500） |
+| ⑩ | resume 内部同步重登记（宿主在 `goals.resume` 里同步 append `goal/change` 并广播 `session/event`）→ 新进程那条记录保留，下一次重启仍能捡到 |
 
 说明：1.0.19 中没有 `lib/adapter/goal-ledger.mjs`——本套件在 1.0.19 上加载即报模块不存在（新功能的「旧版本无此行为」证据）；③ 是行为级断言（mock goals 服务的 activation 由 disarmed 变 armed）。
 
 ### E. 文档
 
-- 本文件 `docs/DESIGN_1.0.20_GOAL_RESUME.md`（进包，files allowlist 已含 `docs/ROUTE_RESOLUTION.md`，需追加本文件）。
+- 本文件 `docs/DESIGN_1.0.20_GOAL_RESUME.md`。
 - `CHANGELOG.md` 1.0.20 条目（用户视角：重启后 active 目标自动续轮）。
-- `README.md` / `README.en.md`「它能帮你做什么」加一行 + 「怎么确认它在工作」加一条（启动日志 `[api-master] 目标续轮：会话 X 已重新武装 goal Y`）。
+- `README.md` / `README.en.md`：「它能帮你做什么」加一行；「怎么确认它在工作」加一条（启动日志 `[api-master] 目标续轮：N 个 active 目标已重新武装`，与 `lib/index.js` 实际输出一致）；「数据存在哪」「更多」与 config 示例同步。
 
 ## 3. 边界 / 不做
 
 - 不改宿主 `dsh-goal`；不发用户消息；不碰压缩（compaction）逻辑。
 - 目标台账只增不删历史行（出清=追加 cleared 行）。
 - 不存 objective 正文。
-- 现役 3080 换到 1.0.20 须走四闸 + 用户许可重启（本档不含上役）。
 
 ## 4. 涉及文件
 
@@ -89,6 +90,6 @@ api-master 1.0.19 及之前的 resume **只有一条路**：挂在「活跃通�
 | `lib/adapter/goal-ledger.mjs` | **新增**：台账读写 + `resumePendingGoals(deps)` 纯函数 |
 | `lib/index.js` | 订阅 `session/event` 登记；`kickScheduler.run` 加 resume 步；端点 `goals.pending`；dispose 清理 |
 | `package.json` | `files` 加 `docs/DESIGN_1.0.20_GOAL_RESUME.md`；`scripts.test` 加新测试；version 1.0.20 |
-| `tests/adapter/goal-resume.test.mjs` | **新增** |
+| `tests/`（新增一条测试套件） | **新增**：目标台账与启动 resume 的 10 条测试 |
 | `docs/DESIGN_1.0.20_GOAL_RESUME.md` | **新增**（本文件） |
 | `CHANGELOG.md`、`README.md`、`README.en.md` | 1.0.20 条目 |

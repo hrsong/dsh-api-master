@@ -113,6 +113,7 @@ To place the files by hand, override the config keys (all optional) in your prof
     presetTaskMapStatePath: '<custom>/api-master-preset-task-map.json' # agent type mapping
     disableMarkerPath: '<custom>/api-master.disabled'         # disable marker file
     activeLedgerPath: '<custom>/api-master-active-llm'         # ledger of in-flight requests
+    goalLedgerPath: '<custom>/api-master-goals.jsonl'         # ledger of in-progress goals (used to re-arm them after a restart)
 ```
 
 ## How to verify it works
@@ -122,7 +123,8 @@ To place the files by hand, override the config keys (all optional) in your prof
 3. Switch to 「生效预览」, pick a conversation and the main-conversation seat; the order shown should match what you dragged.
 4. Start a new conversation and send a message; the request is tried in candidate-list order.
 5. Click 停用插件 in the top-right corner; a red banner 插件已停用——请求直通原生流 appears. Click again to re-enable.
-6. Look at the type label next to the "API 池" button to the right of the input box: it shows this conversation's role name and the task type it maps to (Logic / General / Multimodal). A brand-new conversation that has not sent any message yet shows the type derived from its current agent preset (the mapped type if the preset has a mapping, otherwise General), and the label follows within seconds when the preset is switched mid-conversation. Click the label to assign a type or role to this conversation directly, with no need to send a message first; once saved, the label immediately reads "<type> · 手动" (manual) and applies to the first request this conversation sends. If you leave it unset, the label shows the actual determination after the first message. (In the rare case where the conversation's seat cannot be determined, the panel says so and setting is unavailable; try sending a message and clicking "类型" again.)
+6. Create a goal in a conversation, then restart DSH: the process output shows `[api-master] 目标续轮：N 个 active 目标已重新武装`, and the goal carries on in that conversation without clicking resume by hand.
+7. Look at the type label next to the "API 池" button to the right of the input box: it shows this conversation's role name and the task type it maps to (Logic / General / Multimodal). A brand-new conversation that has not sent any message yet shows the type derived from its current agent preset (the mapped type if the preset has a mapping, otherwise General), and the label follows within seconds when the preset is switched mid-conversation. Click the label to assign a type or role to this conversation directly, with no need to send a message first; once saved, the label immediately reads "<type> · 手动" (manual) and applies to the first request this conversation sends. If you leave it unset, the label shows the actual determination after the first message. (In the rare case where the conversation's seat cannot be determined, the panel says so and setting is unavailable; try sending a message and clicking "类型" again.)
 
 The plugin also exposes one HTTP endpoint, `POST /api/api-master/api`, with a body such as `{"method": "...", "params": {...}}`; the panel reads and writes its configuration through it.
 
