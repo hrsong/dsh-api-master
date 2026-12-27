@@ -15,6 +15,7 @@ DSH's own model picker selects one provider (the company or platform offering a 
 | Give long-running subagents a cheap model while you chat with an expensive one | Each conversation picks which APIs it may use, independently |
 | Use a certain API only when its quota is cheap at night | Add a disabled time window; it is skipped during those hours. The window can be paused without deleting it; its start/end times are remembered per slot, so adding a new window fills in the previous values |
 | Have running subagents continue after DSH restarts | On startup the plugin sends a short resume message to interrupted conversations, which carry on from where they stopped |
+| Keep in-progress goals going after DSH restarts without resuming them by hand | On startup each in-progress goal is checked and re-armed, so the goal loop carries on by itself |
 
 ## How to use it
 
@@ -147,6 +148,7 @@ Everything is stored in local files, by default under `$DSH_HOME/data/plugins/ap
 | `api-master-model-pools.json` | The three task candidate lists, the API master switches, disabled time windows |
 | `api-master-preset-task-map.json` | The agent type mapping |
 | `api-master-pools-active-llm/` | Ledger of in-flight requests, used to resume after a restart |
+| `api-master-goals.jsonl` | Ledger of in-progress goals (goal id, round count and process id only — never the objective text), used to re-arm goals after a restart |
 | `.dsh_rule_hook_state.json` | Which API the main conversation used (decides what to reuse next time) |
 | `.dsh_api_master_registry.json` | Registry of APIs that have been used (per-API availability record) |
 | `.dsh_api_master_limits.json` | Self-learned per-API limits |
@@ -173,6 +175,7 @@ When you run several DSH instances with different `DSH_HOME` values, each instan
 | Document | Contents |
 | --- | --- |
 | [Route resolution](./docs/ROUTE_RESOLUTION.md) | The main conversation chooses candidates fresh each time; subagents keep the API that last worked |
+| [Goal re-arm design](./docs/DESIGN_1.0.20_GOAL_RESUME.md) | How in-progress goals are tracked and re-armed after a restart |
 | [Changelog](./CHANGELOG.md) | Changes per version |
 
 ## How it was built
