@@ -319,7 +319,7 @@ test('callApi 把 {ok:false,error} 折成失败结果；ok:true 归一 data；�
 
 /* ---------- ④ initEditState 纯函数（粒度改 API：行＝provider×model，键 name=`provider::model`） ---------- */
 
-test('initEditState：null 槽位走全默认（useSystem 勾、席位不勾、行全不勾）；providers.models 建全量 API 行；无 models 的 provider 退「（无模型）」行', () => {
+test('initEditState：null 槽位走全默认（useSystem 勾、席位不勾、行三列默认勾选——1.0.23 新增即默认选中）；providers.models 建全量 API 行；无 models 的 provider 退「（无模型）」行', () => {
   const state = api.initEditState(null, [
     { id: 'p1', name: 'P One', models: [{ id: 'm1' }, { id: 'm2' }] },
     { id: 'p2', name: 'P Two' },
@@ -329,7 +329,7 @@ test('initEditState：null 槽位走全默认（useSystem 勾、席位不勾、�
     { useSystem: true, configureTeam: false, configureTask: false, groups: [] }
   );
   assert.equal(state.rows.length, 3, 'p1 两个 model ＋ p2 无模型退一行');
-  assert.deepEqual(state.rows[0], { name: 'p1::m1', label: 'P One · m1', provider: 'p1', providerLabel: 'P One', model: 'm1', main: false, team: false, task: false, stale: false }, '行键=provider::model、行名=显示标签');
+  assert.deepEqual(state.rows[0], { name: 'p1::m1', label: 'P One · m1', provider: 'p1', providerLabel: 'P One', model: 'm1', main: true, team: true, task: true, stale: false }, '行键=provider::model、行名=显示标签、三列默认勾选（未配置行＝全选起点）');
   assert.equal(state.rows[2].noModel, true, '无模型 provider → noModel 行（不可勾、不落盘）');
 });
 
@@ -1304,10 +1304,10 @@ test('模型池：initModelPoolState——无存储无 allowed → 空默认；�
   );
   assert.deepEqual(expanded.pools.logic, [
     { provider: 'pa', model: 'ma2', enabled: true },
-    { provider: 'pb', model: 'mb1', enabled: false },
-    { provider: 'pb', model: 'mb2', enabled: false },
-    { provider: 'pa', model: 'ma1', enabled: false },
-  ], '存储在前；缺失组合按 providers 序追加（pb 先于 pa），组内按 models 序，未入池组合标 enabled:false 不参与路由与预览');
+    { provider: 'pb', model: 'mb1', enabled: true },
+    { provider: 'pb', model: 'mb2', enabled: true },
+    { provider: 'pa', model: 'ma1', enabled: true },
+  ], '存储在前；缺失组合按 providers 序追加（pb 先于 pa），组内按 models 序——1.0.23 新增即默认选中：未入池组合默认勾选');
 });
 
 test('模型池：一打开就能用——从未保存过（stored=null）时三池的宿主目录组合默认全勾；已保存过的沿用存储 enabled（用户取消的不翻回）', () => {
@@ -1329,27 +1329,27 @@ test('模型池：一打开就能用——从未保存过（stored=null）时三
     { provider: 'ustc-llm', model: 'deepseek-flash', enabled: true },
     { provider: 'ustc-llm', model: 'glm-5.3-flash', enabled: true },
   ], '普通池：宿主 allowedModels 在前，清单外组合追加且默认勾选');
-  // ③ 已保存过：用户取消的行不被翻回；新出现的组合仍为未勾（已保存的池不替用户做决定）
+  // ③ 已保存过：用户显式取消的行（enabled:false）不被翻回；存储没出现的新组合默认勾（1.0.23 新增即默认选中）
   const saved = api.initModelPoolState(
     { apiSwitches: [], pools: { logic: [{ provider: 'ustc-llm', model: 'deepseek-flash', enabled: false }], normal: [], multimodal: [] }, updatedAt: 1 },
     allowedNone, providers,
   );
   assert.deepEqual(saved.pools.logic, [
     { provider: 'ustc-llm', model: 'deepseek-flash', enabled: false },
-    { provider: 'ustc-llm', model: 'glm-5.3-flash', enabled: false },
-    { provider: 'zai', model: 'glm-5.4', enabled: false },
-  ], '已保存的池：存储 enabled:false 原样保留，缺失组合仍 enabled:false');
+    { provider: 'ustc-llm', model: 'glm-5.3-flash', enabled: true },
+    { provider: 'zai', model: 'glm-5.4', enabled: true },
+  ], '已保存的池：存储 enabled:false 原样保留（显式取消不复活），缺失组合默认 enabled:true');
   // ④ expandPoolList 缺省行为不变（旧调用方）
   assert.deepEqual(api.expandPoolList([], providers).map((e) => e.enabled), [false, false, false], 'expandPoolList 不传 opts → 追加项仍 enabled:false（向后兼容）');
   assert.deepEqual(api.expandPoolList([], providers, { defaultEnabled: true }).map((e) => e.enabled), [true, true, true], 'expandPoolList 传 defaultEnabled:true → 全勾');
-  // ⑤ 服务端 modelPool.get 未保存时返回的是空默认对象（无 updatedAt），不是 null → 同样触发默认全勾
+  // ⑤ 服务端 modelPool.get 未保存时返回的是空默认对象（无 updatedAt），不是 null → 同样默认全勾
   const emptyServerDefault = { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } };
   const fromEmpty = api.initModelPoolState(emptyServerDefault, allowedNone, providers);
   assert.deepEqual(fromEmpty.pools.logic.map((e) => e.enabled), [true, true, true], '服务端空默认对象（无 updatedAt）→ 默认全勾');
-  // ⑥ 已保存过（有 updatedAt）但某池为空 → 该池追加项不默认勾（用户已做过决定）
+  // ⑥ 已保存过（有 updatedAt）但某池为空 → 该池追加项默认勾（1.0.23：新增组合默认可用；显式取消才排除）
   const savedWithStamp = { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] }, updatedAt: 123 };
   const fromSaved = api.initModelPoolState(savedWithStamp, allowedNone, providers);
-  assert.deepEqual(fromSaved.pools.logic.map((e) => e.enabled), [false, false, false], '有 updatedAt 的空池（已保存过）→ 不默认勾');
+  assert.deepEqual(fromSaved.pools.logic.map((e) => e.enabled), [true, true, true], '有 updatedAt 的空池 → 目录组合默认勾（新增即默认选中）');
   // ⑦ 场景 A2：未保存但服务端用宿主 allowedModels 补齐了普通池（无 updatedAt，带 defaults.normal）→ 仍属「首次打开」，三池全勾
   const serverFilled = { apiSwitches: [], pools: { logic: [], normal: [{ provider: 'ustc-llm', model: 'deepseek-flash' }], multimodal: [] }, defaults: { normal: 'allowedModels' } };
   const fromServerFilled = api.initModelPoolState(serverFilled, { source: 'settings', enabled: true, allowedModels: [{ provider: 'ustc-llm', model: 'deepseek-flash' }], revision: 1 }, providers);
@@ -2695,8 +2695,10 @@ test('消费端：modelPool.get 的缺省补齐（defaults.normal=allowedModels�
   }
   const tree = renderDialogOnce(harness, 'session-abcd1234');
   const checks = findAll(tree, (n) => typeName(n.t) === 'Checkbox' && typeof n.p?.title === 'string' && n.p.title !== '');
-  assert.deepEqual(checks.slice(0, 3).map((c) => c.p.checked), [true, true, true], 'p1::m1 在补齐后的全局普通池 → 主对话勾（此前是 checked:0 的缺陷形态）');
-  assert.deepEqual(checks.slice(3, 6).map((c) => c.p.checked), [false, false, false], 'p2::m2 不在普通池 → 不勾');
+  // 1.0.23：modelPool.get 无 updatedAt（含 defaults.normal 补齐视图）＝全局池从未保存 → 主对话列镜像宿主目录全量，
+  // 目录里的每一行都勾（此前只按普通池条目勾、p2::m2 全不勾误导用户存出空候选）。
+  assert.deepEqual(checks.slice(0, 3).map((c) => c.p.checked), [true, true, true], 'p1::m1 勾（普通池条目 ∪ 目录全量缺省）');
+  assert.deepEqual(checks.slice(3, 6).map((c) => c.p.checked), [true, true, true], 'p2::m2 也勾：未保存全局池＝镜像全目录（新增即默认选中）');
   has(checks[0].p.title, tz('perm.inheritSuffix'), 'title 仍标继承来源（既有回归锚）');
   has(checks[0].p.title, tz('perm.inheritSuffix'), 'title 写明空池缺省语义（与提示行同口径）');
   const dialogNode = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'dialog');
@@ -4283,7 +4285,7 @@ test('旧 provider 级行：组头三列勾选框（值=裸 provider）＋旧版
   }
   assert.deepEqual(fetchBox1.calls[0].params.pool.apis.find((r) => r.name === 'p1'), { name: 'p1', main: 'p1', team: '', task: '' }, '未触碰旧行原样保留（值=裸 provider）');
 
-  // ② 点组头 main 勾选框 → 组内两行 main 同步固化、touched=true；再保存不再写旧行
+  // ② 点组头 main 勾选框 → 组内两行 main 同步固化、touched=true；此后三列全空＝零候选死会话形态 → 保存被禁用（1.0.23 保存守卫），不再产生「空候选槽位」
   tree = renderDialogOnce(harness, 'session-abcd1234');
   const headAgain = findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'group-head');
   findNode(headAgain, (n) => typeName(n.t) === 'Checkbox' && n.p.title === tz('perm.legacyTitle', { provider: "p1", seat: tz('seat.main') })).p.onChange(false);
@@ -4291,16 +4293,18 @@ test('旧 provider 级行：组头三列勾选框（值=裸 provider）＋旧版
   assert.deepEqual(rowsState.map((r) => r.main), [false, false], '组内逐 API 行随组头固化（取消勾选）');
   assert.equal(harness.cells[index.groups].value[0].touched, true, '触碰后 touched=true（保存不再写旧 provider 级行）');
   tree = renderDialogOnce(harness, 'session-abcd1234'); // 重渲染取新闭包
+  const saveBtn = findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === tz('common.save'));
+  assert.equal(saveBtn.p.disabled, true, '三列全空（零候选）→ 保存按钮禁用：不允许存出死会话槽位');
+  assert.ok(findNode(tree, (n) => n.p?.['data-dsh-api-master'] === 'save-blocked'), '面板出现「至少保留一个」提示');
   const fetchBox2 = makeFetch({ 'pool.set': { updatedAt: 456 } });
   globalThis.fetch = fetchBox2.fetchImpl;
   try {
-    findNode(tree, (n) => typeName(n.t) === 'Button' && texts(n).join('') === tz('common.save')).p.onClick();
+    saveBtn.p.onClick(); // disabled 态直调也不落盘（onSave 内再拦一道）
     await flush();
   } finally {
     globalThis.fetch = originalFetch;
   }
-  assert.equal(fetchBox2.calls[0].params.pool.apis.some((r) => r.name === 'p1' && !r.name.includes('·')), false, '固化后不再写旧 provider 级行');
-  assert.deepEqual(fetchBox2.calls[0].params.pool.apis.map((r) => r.main), ['', ''], '组内行 main=空串（未勾）');
+  assert.equal(fetchBox2.calls.length, 0, '守卫生效：零候选形态不发起 pool.set');
 });
 
 test('G-1 转换保留数据：旧 {main:p1} 点组头 team → 组内每行 main 固化为 p1::<model> 且 team=点击值；保存旧行消失、main 不丢失', async () => {
@@ -4413,7 +4417,7 @@ test('生效预览：会话池按 provider::model 精确过滤（同 provider �
     ['p1·m1', 'p2·m2'], 'p1::m1 精确命中、p1::m2 同 provider 不同 model 不命中、p2::m2 靠旧裸 provider 值命中');
 });
 
-test('生效预览口径（与服务端 planCandidates 一致）：未入池目录组合标 enabled:false 不参与预览；白名单仅含 L 时多模态池仅含 M → 多模态卡为空', () => {
+test('生效预览口径（1.0.23 新增即默认选中）：已保存池的未入池组合默认勾选参与预览；白名单仅含 L 时多模态卡仍有 L', () => {
   const providers = [
     { id: 'mock-hub', models: [{ id: 'L' }, { id: 'N' }, { id: 'M' }] },
   ];
@@ -4429,9 +4433,9 @@ test('生效预览口径（与服务端 planCandidates 一致）：未入池目�
   const init = api.initModelPoolState(stored, { source: 'none', enabled: false, allowedModels: [] }, providers);
   assert.deepEqual(init.pools.multimodal, [
     { provider: 'mock-hub', model: 'M', enabled: true },
-    { provider: 'mock-hub', model: 'L', enabled: false },
-    { provider: 'mock-hub', model: 'N', enabled: false },
-  ], 'expandPoolList 仅对存储条目保留 enabled:true，其余未入池组合标 enabled:false');
+    { provider: 'mock-hub', model: 'L', enabled: true },
+    { provider: 'mock-hub', model: 'N', enabled: true },
+  ], '1.0.23：存储条目保序保 enabled，缺失组合（L/N）追加默认 enabled:true');
 
   const harness = createHookHarness();
   const index = modelDialogCells();
@@ -4443,17 +4447,17 @@ test('生效预览口径（与服务端 planCandidates 一致）：未入池目�
       apis: [{ name: 'Mock · L', main: 'mock-hub::L', team: '', task: '' }] },
   ] };
 
-  // 未选对话：三卡各只统计已入池的 1 个模型（可用 1 / 共 1）
+  // 未选对话：三卡各展示池内 3 个模型（可用 3 / 共 3）
   harness.cells[index.previewSessionId] = { value: '' };
   let tree = renderModelDialog(harness);
   let cards = findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'preview-card');
   for (let i = 0; i < 3; i += 1) {
-    assert.equal(findAll(cards[i], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row').length, 1, `未选对话卡 ${i} 仅展示已入池的 1 条`);
+    assert.equal(findAll(cards[i], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row').length, 3, `未选对话卡 ${i} 展示池内 3 条`);
     const cnt = texts(findNode(cards[i], (n) => n.p?.['data-dsh-model-pool'] === 'preview-count')).join('');
-    has(cnt, tz('preview.count', { usable: '1', total: '1' }), `未选对话卡 ${i} 计数为 1 / 1`);
+    has(cnt, tz('preview.count', { usable: '3', total: '3' }), `未选对话卡 ${i} 计数为 3 / 3`);
   }
 
-  // 选白名单={L} 的对话：逻辑卡保留 L，多模态卡为空（不再把未入池的 L 算入多模态卡）
+  // 选白名单={L} 的对话：三卡都只剩 L（多模态池现在含 L，白名单精确命中）
   harness.cells[index.previewSessionId] = { value: 's-wl' };
   harness.cells[index.previewSeat] = { value: 'main' };
   tree = renderModelDialog(harness);
@@ -4462,12 +4466,10 @@ test('生效预览口径（与服务端 planCandidates 一致）：未入池目�
   assert.equal(logicRows.length, 1, '逻辑卡保留 L');
   assert.match(texts(logicRows[0]).join(' '), /mock-hub · L/);
   const mmRows = findAll(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-row');
-  assert.equal(mmRows.length, 0, '多模态卡仅存 M，过白名单 {L} 后必须为空');
+  assert.equal(mmRows.length, 1, '多模态卡含 L（1.0.23 新增即默认选中后 L 入池），过白名单 {L} 保留 1 条');
+  assert.match(texts(mmRows[0]).join(' '), /mock-hub · L/);
   const mmCount = texts(findNode(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-count')).join('');
-  has(mmCount, tz('preview.countFiltered', { base: '1', usable: '0' }), '多模态卡计数：池内可用 1 → 过会话池后 0');
-  const mmEmpty = findNode(cards[2], (n) => n.p?.['data-dsh-model-pool'] === 'preview-empty');
-  assert.ok(mmEmpty, '多模态卡出现对话下空告警');
-  has(texts(mmEmpty).join(''), tz('preview.emptyChat'));
+  has(mmCount, tz('preview.countFiltered', { base: '3', usable: '1' }), '多模态卡计数：池内可用 3 → 过会话池后 1');
 });
 
 /* ---------- ⑪ 模型库跟随（约定「系统模型库变化后模型池第一时间获悉并跟随」） ---------- */
@@ -4685,8 +4687,8 @@ test('模型库跟随（会话池）：打开取基线 1 次；轮询 3000ms；�
     const rows = harness.cells[dialog.rows].value;
     assert.equal(rows.find((r) => r.name === 'p1::m1').main, true, '既有行勾选态保留');
     const added = rows.find((r) => r.name === 'p1::m2');
-    assert.ok(added, '新模型 m2 追加为未勾选行');
-    assert.equal(added.main, false, '新行默认未勾');
+    assert.ok(added, '新模型 m2 追加');
+    assert.equal(added.main, true, '新行默认勾选（1.0.23 新增即默认选中）');
     assert.equal(harness.cells[dialog.catalogVersionRef].current, 6, 'ref 更新');
     assert.deepEqual(harness.cells[dialog.runtimeProviders].value[0].models.map((m) => m.id), ['m1', 'm2'], 'runtimeProviders 跟随（保存滤 stale 键依据同步）');
   } finally {
@@ -5957,5 +5959,147 @@ test('总开关页不变量：只浏览不保存——含失效 provider 整块�
     assert.deepEqual(store.get().apiSwitches.map((s) => s.provider), ['gone-provider', 'live'], 'store 内存态仍含失效 provider');
   } finally {
     nodeFs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/* ---------- 1.0.23 新增即默认选中（全选缺省）：纯函数面 ---------- */
+
+test('initEditState 1.0.23：null 槽位行三列默认勾选；已保存槽位里「从不在存储记录中的行（新增 API）」默认勾选、「存储有记录但全空（明确取消）」保持未勾', () => {
+  const providers = [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }, { id: 'm2' }] }, { id: 'p2', name: 'P Two', models: [{ id: 'm3' }] }];
+  // ① null 槽位：行初值三列全勾（新增对话的全选起点）
+  const fresh = api.initEditState(null, providers);
+  for (const row of fresh.rows) {
+    assert.deepEqual({ main: row.main, team: row.team, task: row.task }, { main: true, team: true, task: true }, `null 槽位行 ${row.name} 三列默认 true`);
+  }
+  // ② 已保存槽位：m2 是用户明确取消（全空行，name=显示标签）→ 保持未勾；m3 是存储里从没出现的新 API → 默认勾
+  const stored = {
+    useSystem: false, configureTeam: true, configureTask: true,
+    apis: [
+      { name: 'P One · m1', main: 'p1::m1', team: '', task: 'p1::m1' }, // 部分勾
+      { name: 'P One · m2', main: '', team: '', task: '' },             // 明确取消（全空）
+    ]
+  };
+  const state = api.initEditState(stored, providers);
+  const m1 = state.rows.find((r) => r.name === 'p1::m1');
+  const m2 = state.rows.find((r) => r.name === 'p1::m2');
+  const m3 = state.rows.find((r) => r.name === 'p2::m3');
+  assert.deepEqual({ main: m1.main, team: m1.team, task: m1.task }, { main: true, team: false, task: true }, 'm1 精确命中按存储覆盖');
+  assert.deepEqual({ main: m2.main, team: m2.team, task: m2.task }, { main: false, team: false, task: false }, 'm2 全空记录＝明确取消 → 保持未勾（绝不翻回）');
+  assert.deepEqual({ main: m3.main, team: m3.team, task: m3.task }, { main: true, team: true, task: true }, 'm3 从不在存储记录 → 新增 API 默认勾');
+});
+
+test('initEditState 1.0.23：旧 provider 级全空行（name=裸 provider id）不翻组内行默认值——组语义「该 provider 全不勾」保留', () => {
+  const providers = [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }] }];
+  const stored = {
+    useSystem: false, configureTeam: false, configureTask: false,
+    apis: [{ name: 'p1', main: '', team: '', task: '' }] // 旧 provider 级全空行
+  };
+  const state = api.initEditState(stored, providers);
+  const row = state.rows.find((r) => r.name === 'p1::m1');
+  assert.deepEqual({ main: row.main, team: row.team, task: row.task }, { main: false, team: false, task: false }, '旧全空行（provider id 形态）也是明确取消 → 组内行保持未勾');
+  assert.deepEqual(state.groups, [{ provider: 'p1', main: false, team: false, task: false, touched: false, stale: false }], '组头入口保留');
+});
+
+test('mergeRowsWithProviders 1.0.23：打开期间新出现的 API 行默认三列勾选；既有行勾选态不动；noModel 行不受影响', () => {
+  const existing = [
+    { name: 'p1::m1', label: 'P One · m1', provider: 'p1', providerLabel: 'P One', model: 'm1', main: true, team: false, task: false, stale: false },
+    { name: 'p0::', label: 'P Zero（无模型）', provider: 'p0', providerLabel: 'P Zero', model: '', noModel: true, main: false, team: false, task: false, stale: false },
+  ];
+  const out = api.mergeRowsWithProviders(existing, [
+    { id: 'p1', name: 'P One', models: [{ id: 'm1' }, { id: 'm2' }] }, // m2 是新增
+    { id: 'p0', name: 'P Zero' },                                      // 仍无模型
+  ]);
+  const m2 = out.find((r) => r.name === 'p1::m2');
+  assert.ok(m2, '新行 m2 追加');
+  assert.deepEqual({ main: m2.main, team: m2.team, task: m2.task }, { main: true, team: true, task: true }, '新增 API 行默认勾选');
+  assert.equal(out.find((r) => r.name === 'p1::m1').main, true, '既有行勾选态不动');
+});
+
+test('initModelPoolState 1.0.23：已保存池的新增组合默认 enabled:true、显式 enabled:false 不复活；normal 的宿主 allowedModels 路径按 stored 普通池取消名单保留未勾', () => {
+  const providers = [
+    { id: 'p1', models: [{ id: 'm1' }, { id: 'm2' }] },
+    { id: 'p2', models: [{ id: 'm3' }] },
+  ];
+  const allowedNone = { source: 'none', enabled: false, allowedModels: [] };
+  // ① logic：存储里 m1 显式 false 保留；m2 是新增 → 默认 true
+  const savedLogic = api.initModelPoolState(
+    { apiSwitches: [], pools: { logic: [{ provider: 'p1', model: 'm1', enabled: false }], normal: [], multimodal: [] }, updatedAt: 1 },
+    allowedNone, providers,
+  );
+  assert.deepEqual(savedLogic.pools.logic.map((e) => e.enabled), [false, true, true], '已保存逻辑池：显式 false 不复活，新增组合默认 true（追加按目录序：p1::m2 先于 p2::m3）');
+  // ② normal 走宿主 allowedModels：stored 普通池里 enabled:false 的（p2::m3）保留未勾；allowedModels 之外的新组合（p1::m2）默认勾
+  const savedNormal = api.initModelPoolState(
+    { apiSwitches: [], pools: { logic: [], normal: [{ provider: 'p1', model: 'm1', enabled: true }, { provider: 'p2', model: 'm3', enabled: false }], multimodal: [] }, updatedAt: 1 },
+    { source: 'settings', enabled: true, allowedModels: [{ provider: 'p1', model: 'm1' }], revision: 1 }, providers,
+  );
+  const normalByKey = new Map(savedNormal.pools.normal.map((e) => [`${e.provider}::${e.model}`, e]));
+  assert.equal(normalByKey.get('p2::m3').enabled, false, 'stored 普通池显式 false（不在 allowedModels 但在取消名单）→ 保留未勾');
+  assert.equal(normalByKey.get('p1::m2').enabled, true, 'allowedModels 与 stored 都没出现的新组合 → 默认勾');
+  assert.equal(normalByKey.get('p1::m1').enabled, true, 'allowedModels 条目照旧勾');
+  // ③ 首次打开（无 updatedAt）行为不变：全勾（含 defaults.normal 补齐形态）
+  const firstOpen = api.initModelPoolState(
+    { apiSwitches: [], pools: { logic: [], normal: [{ provider: 'p1', model: 'm1' }], multimodal: [] }, defaults: { normal: 'allowedModels' } },
+    { source: 'settings', enabled: true, allowedModels: [{ provider: 'p1', model: 'm1' }], revision: 1 }, providers,
+  );
+  assert.deepEqual(firstOpen.pools.logic.map((e) => e.enabled), [true, true, true], '首次打开逻辑池全勾');
+  assert.deepEqual(firstOpen.pools.normal.map((e) => e.enabled), [true, true, true], '首次打开普通池全勾');
+});
+
+/* ---------- 1.0.23 新增即默认选中（全选缺省）：面板消费面 ---------- */
+
+test('面板消费面 1.0.23：全局池从未保存（modelPool.get 无 updatedAt）→ useSystem=true 镜像全目录三列全勾；已保存池仍忠实镜像普通池', async () => {
+  const providersList = [
+    { id: 'p1', name: 'P One', models: [{ id: 'm1' }, { id: 'm2' }] },
+    { id: 'p2', name: 'P Two', models: [{ id: 'm3' }] },
+  ];
+  // ① 从未保存（无 updatedAt）→ 镜像全目录：三行三列全勾
+  {
+    const harness = createHookHarness();
+    renderDialogOnce(harness, 'session-abcd1234', { open: false });
+    const effects = activeEffects(harness);
+    const surface = api.surfaceFor('session-abcd1234');
+    const fetchBox = makeFetch({
+      'pool.get': null,
+      'providers.list': providersList,
+      'modelPool.get': { apiSwitches: [], pools: { logic: [], normal: [], multimodal: [] } }, // 无 updatedAt
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = fetchBox.fetchImpl;
+    try {
+      effects[1]();
+      surface.setOpen(true);
+      await flush();
+      activeEffects(harness)[2]();
+      await flush();
+    } finally { globalThis.fetch = originalFetch; }
+    const tree = renderDialogOnce(harness, 'session-abcd1234');
+    const checks = findAll(tree, (n) => typeName(n.t) === 'Checkbox' && typeof n.p?.title === 'string' && n.p.title !== '');
+    assert.equal(checks.length, 9, '三行 × 三列');
+    assert.deepEqual(checks.map((c) => c.p.checked), Array.from({ length: 9 }, () => true), '未保存全局池 → 三列全勾（镜像全目录）');
+  }
+  // ② 已保存（有 updatedAt）→ 仍按存储普通池镜像：p1::m1 勾、p1::m2/p2::m3 不勾
+  {
+    const harness = createHookHarness();
+    renderDialogOnce(harness, 'session-abcd1234', { open: false });
+    const effects = activeEffects(harness);
+    const surface = api.surfaceFor('session-abcd1234');
+    const fetchBox = makeFetch({
+      'pool.get': null,
+      'providers.list': providersList,
+      'modelPool.get': { apiSwitches: [], pools: { logic: [], normal: [{ provider: 'p1', model: 'm1' }], multimodal: [] }, updatedAt: 99 },
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = fetchBox.fetchImpl;
+    try {
+      effects[1]();
+      surface.setOpen(true);
+      await flush();
+      activeEffects(harness)[2]();
+      await flush();
+    } finally { globalThis.fetch = originalFetch; }
+    const tree = renderDialogOnce(harness, 'session-abcd1234');
+    const checks = findAll(tree, (n) => typeName(n.t) === 'Checkbox' && typeof n.p?.title === 'string' && n.p.title !== '');
+    assert.deepEqual(checks.slice(0, 3).map((c) => c.p.checked), [true, true, true], 'p1::m1 在普通池 → 勾');
+    assert.deepEqual(checks.slice(3, 9).map((c) => c.p.checked), Array.from({ length: 6 }, () => false), '普通池外的行仍忠实镜像为不勾');
   }
 });

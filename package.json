@@ -1,6 +1,6 @@
 {
   "name": "dsh-api-master",
-  "version": "1.0.22",
+  "version": "1.0.23",
   "private": false,
   "type": "module",
   "description": "DSH 插件：每对话专属 API 权限池＋全局模型池（三任务池/总开关两层/时段禁用/拖动排序）＋agent 类型映射。面板文案随宿主语言切换（中文/英文）。零外部依赖（Node ≥ 20，仅 node: 内置模块）。",
@@ -16,6 +16,7 @@
     "docs/DESIGN_1.0.20_GOAL_RESUME.md",
     "docs/DESIGN_1.0.21_GOAL_RESUME_FIXES.md",
     "docs/DESIGN_1.0.22_GOAL_RESUME_FIXES.md",
+    "docs/DESIGN_1.0.23_DEFAULT_ALL_SELECTED.md",
     "README.md",
     "README.en.md",
     "CHANGELOG.md",

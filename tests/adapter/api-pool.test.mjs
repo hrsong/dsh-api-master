@@ -138,13 +138,15 @@ test('继承镜像（task 同构）: configureTask=false → subagent 取 main �
   assert.deepEqual([...api.resolvePoolAllowSet('s1', 'subagent')], ['beta'], '单独配置→task 列独立值');
 });
 
-test('列全不勾 → 空 Set（限制语义：自动候选全剔除）', async () => {
+test('列全不勾 / apis 空数组 → null（1.0.23 存量保护：空候选槽位＝未配置口径 fail-open，不判显式全禁）', async () => {
   await writePool({ s1: slotOf({ configureTask: true, apis: [
     { name: 'alpha', main: 'alpha', team: '', task: '' },
     { name: 'beta', main: '', team: '', task: '' },
   ] }) });
   const set = api.resolvePoolAllowSet('s1', 'subagent');
-  assert.ok(set instanceof Set && set.size === 0, '空 Set≠null：全不勾＝明确配置全关（可依约定反转）');
+  assert.equal(set, null, '有效列收集不到行值 → null：面板「全不勾」错误继承被照实保存后不得把会话打成零候选死会话');
+  await writePool({ s1: slotOf({ configureTask: true, apis: [] }) });
+  assert.equal(api.resolvePoolAllowSet('s1', 'subagent'), null, '空 apis 数组 → null（同口径）');
 });
 
 test('坏档/reader 缺席 → null（fail-open，不抛错）——合并后口径：store 槽位非法时 load 期即被丢弃，钩子读到 null', async () => {
@@ -156,7 +158,7 @@ test('坏档/reader 缺席 → null（fail-open，不抛错）——合并后口
     assert.equal(api.resolvePoolAllowSet('s1', 'subagent'), null, '槽缺失→不限制');
     assert.equal(api.sessionAllowSetOf(null, 'subagent'), null, 'pool=null → null');
     assert.equal(api.sessionAllowSetOf([], 'subagent'), null, 'pool 非对象 → null');
-    assert.equal(api.sessionAllowSetOf({ useSystem: 'yes' }, 'subagent') instanceof Set, true, 'useSystem 非 true 按配置处理（空 Set）');
+    assert.equal(api.sessionAllowSetOf({ useSystem: 'yes' }, 'subagent'), null, 'useSystem 非 true 按配置处理；无 apis 行值 → 空候选槽位归 null（fail-open）');
   } finally {
     api.setPoolReader(prev);
   }
@@ -672,28 +674,28 @@ test('useSystem:true 时不限制（走原有 leader 逻辑）: poolSet=null →
   assert.deepEqual(eq.filter((e) => e.available).map((e) => h.keyOf(e)), ['hand-picked::hp1', 'alpha::m1', 'beta::m2'], '空开关表：主对话队列含池内候选');
 });
 
-test('池空不崩溃: apis 为空数组 / main 列全不勾（显式全禁）→ 空 Set，leader 建队不抛、无兜底候选', async () => {
+test('池空不崩溃: apis 为空数组 / main 列全不勾（空候选槽位）→ null，leader 建队不抛、会话池不限制（1.0.23 存量保护口径）', async () => {
   h.writeState({ mainApis: {} });
   h.saveRegistry([]);
   const rt = { ctx: { get: () => undefined } };
-  await writeModelPool(modelPoolOf()); // 任务池有候选，但会话池空集 → 全剔除
+  await writeModelPool(modelPoolOf()); // 任务池有候选；会话池空槽位归 null → 不限制
   // 形态①：apis 空数组
   await writePool({ 's-p27': { useSystem: false, configureTeam: false, configureTask: false, apis: [] } });
   let set = api.resolvePoolAllowSet('s-p27', 'lead');
-  assert.ok(set instanceof Set && set.size === 0, '空数组→空 Set（不限制≠空集语义：显式全禁）');
+  assert.equal(set, null, '空数组→null（未配置口径，fail-open）');
   let plan = h.queuePlanOf({ identity: { kind: 'lead', sessionId: 's-p27' }, isMainDialogue: true,
     requestApi: { provider: 'hand-picked', model: 'hp1' }, rt });
-  assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand-picked'], '不崩溃、无兜底候选');
-  // 形态②：main 列全不勾
+  assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand-picked', 'alpha', 'beta'], '不崩溃；会话池不限制 → 任务池候选照常入队');
+  // 形态②：main 列全不勾（旧行全空记录）
   await writePool({ 's-p27': { useSystem: false, configureTeam: false, configureTask: false, apis: [
     { name: 'alpha', main: '', team: '', task: '' },
     { name: 'beta', main: '', team: '', task: '' },
   ] } });
   set = api.resolvePoolAllowSet('s-p27', 'lead');
-  assert.ok(set instanceof Set && set.size === 0, '全不勾→空 Set');
+  assert.equal(set, null, '全不勾→null（空候选槽位＝未配置口径）');
   plan = h.queuePlanOf({ identity: { kind: 'lead', sessionId: 's-p27' }, isMainDialogue: true,
     requestApi: { provider: 'hand-picked', model: 'hp1' }, rt });
-  assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand-picked'], '空集同口径不崩溃');
+  assert.deepEqual(plan.items.map((it) => it.api.provider), ['hand-picked', 'alpha', 'beta'], '同口径不崩溃且不误禁');
 });
 
 // ===== 池路径契约 → 改写为 store 直读契约（用例保留） =====
@@ -710,15 +712,13 @@ test('（改写）reader 注入链: createHookAdapter 把 poolStore 包成 poolR
   assert.equal('POOLS_FILE_ENV' in api, false, 'env API_MASTER_POOLS_FILE 常量已删除');
 });
 
-test('（改写）空白/非法输入穿透: sessionAllowSetOf 对 null/数组/缺字段 pool 均归 null 或空集，不抛错', () => {
+test('（改写）空白/非法输入穿透: sessionAllowSetOf 对 null/数组/缺字段 pool 均归 null（含空候选槽位），不抛错', () => {
   assert.equal(api.sessionAllowSetOf(null, 'subagent'), null);
   assert.equal(api.sessionAllowSetOf(undefined, 'subagent'), null);
   assert.equal(api.sessionAllowSetOf([], 'subagent'), null);
   assert.equal(api.sessionAllowSetOf({ useSystem: true }, 'lead'), null);
-  const s = api.sessionAllowSetOf({ useSystem: false, apis: 'not-array' }, 'subagent');
-  assert.ok(s instanceof Set && s.size === 0, 'apis 非数组按空处理 → 空 Set');
-  const s2 = api.sessionAllowSetOf({ useSystem: false, apis: [null, 42, { name: '', main: 'x' }, { name: 'ok', main: '' }] }, 'subagent');
-  assert.deepEqual([...s2], [], '非法行跳过；勾选为空串不算勾');
+  assert.equal(api.sessionAllowSetOf({ useSystem: false, apis: 'not-array' }, 'subagent'), null, 'apis 非数组按空处理 → 空候选槽位归 null');
+  assert.equal(api.sessionAllowSetOf({ useSystem: false, apis: [null, 42, { name: '', main: 'x' }, { name: 'ok', main: '' }] }, 'subagent'), null, '非法行跳过；勾选为空串不算勾 → 收集不到行值归 null');
 });
 
 test('（改写）面板写的池经 store 被钩子读到（原缺陷「面板写的文件从未被钩子读到」的回归锁——现在是同一 store）', async () => {
