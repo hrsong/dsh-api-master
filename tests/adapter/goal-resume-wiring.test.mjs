@@ -33,6 +33,7 @@ for (const k of ['API_MASTER_DISABLE', 'LLM_PRE_SEND_DISABLE', 'API_MASTER_STATE
 }
 
 const ac = await import('../../lib/adapter/active-comm.mjs');
+const g = await import('../../lib/adapter/goal-ledger.mjs');
 const { apply } = await import('../../lib/index.js');
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -61,6 +62,13 @@ function seedLedger(file, pid, sessionId, extra = {}) {
 
 function readRows(file) {
   return fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+}
+
+/** 经 apply 返回的公开 HTTP handler 读 goals.pending 端点（与 test ⑨ 同一调用形态）。 */
+async function pendingVia(handle) {
+  const res = await handle.handler(new Request('http://x/api/api-master/api', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ method: 'goals.pending' }) }));
+  const j = await res.json();
+  return j.result?.pending ?? j.data?.pending ?? j.pending ?? [];
 }
 
 function captureConsole() {
@@ -264,6 +272,140 @@ test('C 残留点火接线：apply 的 kickRecoveredSessions 收到 resumeGoal�
     assert.deepEqual(state.resumes[0].ref, { id: 'goal-c1', revision: 2 }, 'ref 取 goals.get 当前 id/revision');
     assert.equal(state.armed, true, '目标 activation 由 disarmed 变 armed');
   } finally {
+    cleanup(handle, home, cap);
+  }
+});
+
+test('D2 运行态（apply）：台账仅有一条旧 pid 子代理记录（parentSession 非空）→ 立即出清 goal-cleared reason=subagent-owned、goals.pending 空、resolveAgent/goals.* 零调用、不写失败行', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'goal-wiring-d2-'));
+  const ledgerPath = path.join(home, 'goals.jsonl');
+  seedLedger(ledgerPath, OLD_PID, 'child-d2', { parentSession: 'root-x' });
+  const cap = captureConsole();
+  let resolveCalls = 0;
+  let getCalls = 0;
+  let resumeCalls = 0;
+  const services = {
+    sessionController: { resolveAgent: async () => { resolveCalls += 1; return undefined; } },
+    goals: { get: () => { getCalls += 1; return undefined; }, resume: () => { resumeCalls += 1; } },
+  };
+  let handle;
+  try {
+    handle = apply({ on: () => () => {}, get: (n) => services[n], effect: (e) => e() }, baseConfig(home, ledgerPath));
+    const clearedOk = await waitFor(() => readRows(ledgerPath).some((r) => r.event === 'goal-cleared' && r.sessionId === 'child-d2'), 2500);
+    if (!clearedOk) assert.fail(`apply 运行态应清掉仅剩的子代理旧记录；rows=${JSON.stringify(readRows(ledgerPath))} logs=${JSON.stringify(cap.logs)}`);
+    const cleared = readRows(ledgerPath).find((r) => r.event === 'goal-cleared' && r.sessionId === 'child-d2');
+    assert.equal(cleared.reason, 'subagent-owned');
+    assert.deepEqual(await pendingVia(handle), [], 'goals.pending 端点应为空');
+    assert.equal(resolveCalls, 0, '不调 resolveAgent');
+    assert.equal(getCalls, 0, '不调 goals.get');
+    assert.equal(resumeCalls, 0, '不调 goals.resume');
+    const rowsBefore = readRows(ledgerPath).length;
+    await sleep(700);
+    assert.equal(readRows(ledgerPath).length, rowsBefore, '出清后不再重复写行');
+    assert.equal(readRows(ledgerPath).filter((r) => r.event === 'goal-resumed' && r.resumed === false).length, 0, '不写失败行');
+  } finally {
+    cleanup(handle, home, cap);
+  }
+});
+
+test('B5 运行态（apply）：唯一旧记录已耗尽 → 出清 goal-cleared exhausted、不 resume、不写「待重试（exhausted）」误导警告', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'goal-wiring-b5-'));
+  const ledgerPath = path.join(home, 'goals.jsonl');
+  seedLedger(ledgerPath, OLD_PID, 'sess-b5');
+  const cap = captureConsole();
+  const real = { id: 'sess-b5', session: { id: 'sess-b5' } };
+  let getCalls = 0;
+  let resumeCalls = 0;
+  const goals = {
+    get: (a) => { getCalls += 1; return (a === real ? { id: 'goal-sess-b5', revision: 1, phase: 'active', activation: 'disarmed', roundsStarted: 5, maxGoalRounds: 5 } : undefined); },
+    resume: () => { resumeCalls += 1; },
+  };
+  const services = {
+    sessionController: { resolveAgent: async (sid) => (sid === 'sess-b5' ? { agent: real } : undefined) },
+    goals,
+  };
+  let handle;
+  try {
+    handle = apply({ on: () => () => {}, get: (n) => services[n], effect: (e) => e() }, baseConfig(home, ledgerPath));
+    const clearedOk = await waitFor(() => readRows(ledgerPath).some((r) => r.event === 'goal-cleared' && r.sessionId === 'sess-b5' && r.reason === 'exhausted'), 3000);
+    if (!clearedOk) assert.fail(`已耗尽旧记录应出清 exhausted；rows=${JSON.stringify(readRows(ledgerPath))} logs=${JSON.stringify(cap.logs)}`);
+    await sleep(300);
+    assert.equal(resumeCalls, 0, '已耗尽不得 resume');
+    assert.ok(getCalls >= 1, '前置：确实走了 goals.get');
+    const bad = cap.logs.filter((l) => /待重试/.test(l) && /exhausted/.test(l));
+    assert.deepEqual(bad, [], `exhausted 已出清不得打「待重试（exhausted）」：${JSON.stringify(bad)}`);
+    assert.deepEqual(await pendingVia(handle), [], '出清后 pending 为空');
+  } finally {
+    cleanup(handle, home, cap);
+  }
+});
+
+test('R1 竞争窗口（apply 级）：台账旧记录 + 同会话残留恢复并存 → 残留恢复的 resumeGoal 先武装并同步重登记（当前 pid、rev4）；目标续轮的 already-armed 分支不得清掉新记录；重启凭据仍在、只 resume 1 次、无失败行', async () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'goal-wiring-r1-'));
+  const ledgerPath = path.join(home, 'goals.jsonl');
+  seedLedger(ledgerPath, OLD_PID, 'sess-r1', { revision: 3, roundsStarted: 5 });
+  const activeDir = path.join(home, 'active', 'active-llm');
+  fs.mkdirSync(activeDir, { recursive: true });
+  fs.writeFileSync(path.join(activeDir, 'r1.json'), JSON.stringify({ id: 'r1', pid: DEAD_PID, at: new Date().toISOString(), sessionId: 'sess-r1', parentSession: null, api: null, payload: {} }));
+  const cap = captureConsole();
+  const sessionListeners = [];
+  const real = { id: 'sess-r1', session: { id: 'sess-r1' }, status: 'idle' };
+  const followups = [];
+  real.followup = (m) => { followups.push(m); };
+  const state = { armed: false, revision: 3, resumeCalls: 0, getCalls: 0, resolveCalls: 0 };
+  let releaseFirst;
+  const firstGate = new Promise((resolve) => { releaseFirst = resolve; });
+  const goals = {
+    get: (a) => { state.getCalls += 1; return (a === real ? { id: 'goal-sess-r1', revision: state.revision, phase: 'active', activation: state.armed ? 'armed' : 'disarmed', roundsStarted: 5, maxGoalRounds: 200 } : undefined); },
+    resume: (a, ref) => {
+      state.resumeCalls += 1;
+      assert.equal(a, real);
+      state.armed = true;
+      state.revision += 1; // 3 → 4
+      // 宿主 goals.resume 内同步 append goal/change 并广播 session/event → 本插件台账监听器同步重登记（当前 pid、rev4）
+      const ev = { type: 'goal/change', data: { kind: 'goal/change', version: 1, operation: 'resume', goal: { id: 'goal-sess-r1', revision: state.revision, objective: 'do x', phase: 'active', maxGoalRounds: 200 }, roundsStarted: 5, createdAt: 1, updatedAt: 2 } };
+      for (const fn of sessionListeners) { try { fn({ id: 'sess-r1', header: { id: 'sess-r1' } }, ev); } catch { /* 伪监听器 */ } }
+    },
+  };
+  const services = {
+    sessionController: {
+      resolveAgent: async (sid) => {
+        if (sid !== 'sess-r1') return undefined;
+        state.resolveCalls += 1;
+        if (state.resolveCalls === 1) return firstGate; // 目标续轮路径的第一次调用挂在 await resolveAgent
+        return { agent: real }; // 同会话残留点火路径的调用立即返回活 agent
+      },
+    },
+    goals,
+  };
+  const ctx = { on: (n, fn) => { if (n === 'session/event') sessionListeners.push(fn); return () => {}; }, get: (n) => services[n], effect: (e) => e() };
+  let handle;
+  try {
+    handle = apply(ctx, baseConfig(home, ledgerPath));
+    const raced = await waitFor(() => state.resumeCalls === 1 && readRows(ledgerPath).some((r) => r.event === 'goal-registered' && r.sessionId === 'sess-r1' && r.pid === process.pid && r.revision === 4), 3000);
+    if (!raced) assert.fail(`前置：残留恢复应先调 resumeGoal 并同步重登记 rev4；resolveCalls=${state.resolveCalls} resumeCalls=${state.resumeCalls} rows=${JSON.stringify(readRows(ledgerPath))} logs=${JSON.stringify(cap.logs.filter((l) => /目标续轮|点火|重启延续/.test(l)))}`);
+    assert.equal(sessionListeners.length >= 1, true, '前置：apply 已挂 session/event 台账监听器');
+    assert.equal(followups.length, 1, '同会话残留点火 1 次');
+    assert.equal(followups[0].content[0].text, ac.KICK_MESSAGE, '点火消息为 KICK_MESSAGE');
+    // 放行目标续轮路径挂起的 resolveAgent：它随后 goals.get 看到 armed → 走 already-armed 分支
+    releaseFirst({ agent: real });
+    await sleep(500);
+    const rowsNow = readRows(ledgerPath);
+    const still = (await pendingVia(handle)).find((p) => p.sessionId === 'sess-r1');
+    assert.ok(still, `目标续轮 already-armed 分支不得清掉另一路径刚重登记的当前记录；rows=${JSON.stringify(rowsNow)}`);
+    assert.equal(still.pid, process.pid);
+    assert.equal(still.revision, 4);
+    assert.equal(rowsNow.filter((r) => r.event === 'goal-cleared' && r.sessionId === 'sess-r1' && r.reason === 'already-armed').length, 0, '不得写 goal-cleared already-armed');
+    assert.equal(rowsNow.filter((r) => r.event === 'goal-resumed' && r.resumed === false && r.sessionId === 'sess-r1').length, 0, '不得把被另一路径抢先武装记成失败');
+    assert.equal(state.resumeCalls, 1, '直接 resume 只 1 次（另一路径那次），目标续轮不再重复 resume');
+    await sleep(700);
+    assert.equal(state.resumeCalls, 1);
+    assert.equal(readRows(ledgerPath).filter((r) => r.event === 'goal-cleared' && r.sessionId === 'sess-r1').length, 0, '后续拍也不得清掉当前记录');
+    const next = g.createGoalLedger({ ledgerPath, pid: process.pid + 1 });
+    next.loadFromLedger();
+    assert.equal(next.pending().some((p) => p.sessionId === 'sess-r1' && p.revision === 4), true, '下次重启 loadFromLedger 仍能载入 rev4 凭据');
+  } finally {
+    try { releaseFirst({ agent: real }); } catch { /* 已释放 */ }
     cleanup(handle, home, cap);
   }
 });

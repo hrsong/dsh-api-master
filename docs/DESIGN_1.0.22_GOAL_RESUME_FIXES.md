@@ -43,16 +43,17 @@
 | 其它对象（兼容桩/旧实现直接返回裸 Agent） | `{ok:true, agent: found}` |
 
 - `resumePendingGoals` 改用该函数返回值：`ok:false` 时记 `out.failed += 1` 与台账失败行，失败原因原样写 `unwrapped.reason`（`agent-unreachable` 或 `resolve-error:<真实码>`）；`{error}` 包装绝不送进 `goals.get`。`resolveAgent` 调用本身抛错时归一为 `agent-unreachable`。
-- `resumePendingGoals` 的返回对象新增 `failures: [{sessionId, reason}]`（本轮各失败条目的原因，供上层按原因限量打日志；原 `scanned/resumed/exhausted/skipped/failed` 字段不变）。
+- `resumePendingGoals` 的返回对象新增 `failures: [{sessionId, reason}]`（本轮需要重试的失败条目的原因，供上层按原因限量打日志；原 `scanned/resumed/exhausted/skipped/failed` 字段不变）。`exhausted` 已出清、不需要重试，不计入 `failures`（`out.exhausted` 仍计数，台账仍写 `goal-resumed resumed:false reason:'exhausted'`）。
 
 ### B. 启动即武装（`lib/index.js`）
 
 - 目标续轮使用**独立的节拍器实例** `goalKickScheduler = createKickScheduler({ shortChainMax: 120, run })`，与残留点火的 `kickScheduler` 各自独立：各自的 `inFlight`、短链计时器、巡检计时器、`run`；残留恢复慢或抛错不影响目标续轮，反之亦然。`dispose` 同时停止两者。
 - `run()` 每拍：
-  1. `retryable = goalLedger.pending().filter(p => p.pid !== process.pid && !p.parentSession).length`；为 0 → 返回 0（不试探服务、不打日志）。
-  2. 现取 `goals`（`get`/`resume` 可调）与 `sessionController`（`resolveAgent` 可调）。任一未就绪 → 按 key `service-not-ready` 限量 `console.warn`，返回 `retryable`（>0 → 续短链）。
-  3. 就绪 → `await resumePendingGoals({ ledger: goalLedger, goals: gsvc, resolveAgent: resolveAgentForKick, pid: process.pid })`；`resumed > 0` 时打成功行 `[api-master] 目标续轮：N 个 active 目标已重新武装…`；对 `failures` 按 `failed:<reason>` 限量 `console.warn`；返回调用后的剩余 `retryable` 数（成功重登记为当前 pid / 已出清 / 无待办 → 0，短链停）。
-  4. 整批异常 → 按 `exception:<msg>` 限量 `console.warn`，返回剩余 `retryable`。
+  1. 先 `clearSubagentOwnedGoals(goalLedger, process.pid)`：把「非本进程 pid 且 `parentSession` 非空」的子代理旧记录无条件出清（`goal-cleared reason=subagent-owned`），不依赖宿主服务是否就绪（见 D 与 §3.E）。
+  2. `retryable = goalLedger.pending().filter(p => p.pid !== process.pid && !p.parentSession).length`；为 0 → 返回 0（不试探服务、不打日志）。
+  3. 现取 `goals`（`get`/`resume` 可调）与 `sessionController`（`resolveAgent` 可调）。任一未就绪 → 按 key `service-not-ready` 限量 `console.warn`，返回 `retryable`（>0 → 续短链）。
+  4. 就绪 → `await resumePendingGoals({ ledger: goalLedger, goals: gsvc, resolveAgent: resolveAgentForKick, pid: process.pid })`；`resumed > 0` 时打成功行 `[api-master] 目标续轮：N 个 active 目标已重新武装…`；对 `failures` 按 `failed:<reason>` 限量 `console.warn`；返回调用后的剩余 `retryable` 数（成功重登记为当前 pid / 已出清 / 无待办 → 0，短链停）。
+  5. 整批异常 → 按 `exception:<msg>` 限量 `console.warn`，返回剩余 `retryable`。
 - 上限：`shortChainMax = 120`、默认间隔 500ms → 首拍立即，之后 500ms 一拍直至第 120 拍（约 59.5 s）；之后由该调度器自带的 30 s 巡检接力。成功或没有可重试目标即停。
 - 日志限量：
   - `console.warn`（stdout/stderr）按 key（`service-not-ready`、`failed:<reason>`、`exception:<msg>`）60 s 内至多一行；
@@ -79,6 +80,12 @@
   - 下一拍不再扫到它（零新增行），`goals.pending` 端点不再永久挂起。原因常量导出为 `SUBAGENT_GOAL_CLEAR_REASON = 'subagent-owned'`（`lib/adapter/goal-ledger.mjs`）。
 - 边界：子代理自有的 active 目标在宿主重启后不经本插件的普通续轮路径武装；若需恢复，须宿主子代理路由提供自己的目标恢复入口（不在本版本范围）。
 
+### E. 复核补充修正（运行态 D、竞争窗口 R、exhausted 误报）
+
+1. **D 在 apply 运行态生效**：仅有子代理旧记录时，`goalRetryableCount()` 过滤掉 `parentSession` 记录会得 0，旧写法在调用 `resumePendingGoals` 前就 `return 0`，出清从未执行。现在 `goal-ledger.mjs` 导出 `clearSubagentOwnedGoals(ledger, pid)`：遍历 `ledger.pending()`，对 `p.pid !== pid && p.parentSession` 的记录执行 `_clear(p.sessionId, SUBAGENT_GOAL_CLEAR_REASON)`（`goal-cleared reason=subagent-owned`），幂等、不依赖 `goals`/`sessionController`；`goalKickScheduler.run` 开头无条件调用它，然后再用只含主记录的 `retryable` 决定是否探服务/返回 0。子代理记录出清时对 `resolveAgent`/`goals.get`/`goals.resume` 零调用。
+2. **R 竞争窗口不误清当前记录**：`resumePendingGoals` 在 `await resolveAgent` 挂起期间，另一路径（同会话残留恢复的 `tryResumeGoal`、外部 resume 等）可能已先 `goals.get → goals.resume` 并同步 `session/event` 把台账重登记为「当前 pid、新 revision」。恢复后 `goals.get` 看到 `activation==='armed'` 进入 `already-armed` 分支时，先 `const cur = ledger._peek(p.sessionId)`：仅当 `cur && cur.pid === p.pid && cur.revision === p.revision`（仍是本条旧记录）才 `_clear(p.sessionId,'already-armed')`；若索引已变成当前 pid 的新 revision，则**保留新记录**（不 clear、不写失败行、不刷屏，`out.skipped += 1`），下一次重启 `loadFromLedger` 仍能载入该目标凭据。
+3. **exhausted 不再触发「待重试」**：`exhausted` 分支不再向 `out.failures` 推送，`out.exhausted` 仍 +1、台账仍写 `goal-resumed resumed:false reason:'exhausted'` 结果行，上层不再对已出清目标打 `待重试（exhausted）` 警告。
+
 ## 4. 测试
 
 | 测试文件 | 新增用例 | 覆盖 |
@@ -86,13 +93,20 @@
 | `tests/adapter/goal-resume.test.mjs` | ⑬ | `unwrapResolvedAgent` 契约：`{agent}`/`{error}`/裸对象/非对象/空 agent/截 120/`agent` 键优先 |
 | 同上 | ⑭ | `resolveAgent` 返回 `{error: session/writer-held}`：`goals.get` 不被调、台账写 `resolve-error:session/writer-held`、记录保留、错误消失后可 resume |
 | 同上 | ⑮ | 子代理自有目标：不调 `resolveAgent`/`goals.resume`，出清 `goal-cleared reason=subagent-owned`，`pending` 不再含它，下一拍零新增行 |
+| 同上 | ⑯ | 竞争窗口 R（直接调用）：deferred `resolveAgent` 挂起期间另一路径 `goals.resume` 并同步重登记（pid 2000、rev4）→ `pending` 仍含 `{pid:2000,revision:4}`、无 `goal-cleared already-armed`、无失败行、直接 resume 只 1 次、下次重启可载入 rev4；对照：仍是旧记录时 `already-armed` 照旧出清 |
+| 同上 | ⑰ | `exhausted`：`out.exhausted=1`、`out.failed=0`、`out.failures=[]`、不 resume、记录出清、台账仍记 `reason:'exhausted'` |
 | `tests/adapter/goal-resume-wiring.test.mjs`（新增，apply 级，真时钟 500ms 短链） | B0 | 空台账 + 服务未就绪：不空转、不打「目标续轮」日志 |
 | 同上 | B1 | 首拍服务未就绪 → 500ms 级快速重试；服务就绪后秒级武装（< 6 s，30 s 巡检之前）；`service-not-ready` 日志同原因只 1 行；成功只 resume 一次、成功行 1 行 |
 | 同上 | B2 | 残留会话的 `resolveAgent` 挂起 1.5 s（占住残留点火批）时，目标仍在它返回之前武装（两个节拍互不阻塞） |
 | 同上 | B3 | `resolveAgent` 连续 3 次返回 `{error}` 再成功：共调 4 次（500ms 级重试）、期间 `goals.get` 0 次、台账失败行 1 行且 reason=`resolve-error:session/writer-held`、stderr 同因警告 1 行、成功后 1 行成功日志 |
+| 同上 | C | 残留点火接线：`apply` 的 `kickRecoveredSessions` 收到 `resumeGoalForRecovery`，主会话残留点火后原有 active 目标被重新武装（`goals.resume` 1 次、activation 回 armed） |
+| 同上 | D2 | apply 运行态：台账仅一条旧 pid 子代理记录（`parentSession` 非空）→ 出清 `goal-cleared reason=subagent-owned`、`goals.pending` 空、`resolveAgent`/`goals.get`/`goals.resume` 零调用、无失败行、不重复写行 |
+| 同上 | B5 | apply 运行态：唯一旧记录已耗尽 → 出清 `exhausted`、不 resume、无 `待重试（exhausted）` 警告、pending 空 |
+| 同上 | R1 | apply 运行态：台账旧记录 + 同会话残留恢复并存 → 残留点火 `tryResumeGoal` 先 `goals.resume` 并同步重登记（当前 pid、rev4）；挂起的目标续轮恢复后 `already-armed` 分支不清新记录；`goals.pending` 仍含 rev4、下次重启可载入、直接 resume 只 1 次、无失败行、后续拍也不清 |
 | `tests/adapter/active-comm.test.mjs` | 「启动点火的目标续轮接线（1.0.22）」 | `kickRecoveredSessions({resumeGoal})` 点火后调 `resumeGoal(liveAgent, sid)` 一次并记入 `out.goalResume`；未注入 no-op；抛错/`no-goal` 不阻断点火 |
 
-- 既有 ①–⑫ 全部保持通过；其中 ⑥「有 parentSession 的子代理记录 → 不单独 resume」语义不变（仍不 resume），新增的出清行为由 ⑮ 覆盖。`resumePendingGoals` 返回对象多出 `failures` 数组，既有字段不变。
+- 既有 ①–⑫ 全部保持通过；其中 ⑥「有 parentSession 的子代理记录 → 不单独 resume」语义不变（仍不 resume），新增的出清行为由 ⑮ 与 D2 覆盖。`resumePendingGoals` 返回对象多出 `failures` 数组，既有字段不变（`exhausted` 不在其中）。
+- 最终用例数：`goal-resume.test.mjs` 17 条；`goal-resume-wiring.test.mjs` 9 条（含清理）；`active-comm.test.mjs` 56 条。
 
 ## 5. 边界
 
@@ -106,11 +120,11 @@
 
 | 文件 | 改动 |
 |---|---|
-| `lib/adapter/goal-ledger.mjs` | 新增 `unwrapResolvedAgent`、`SUBAGENT_GOAL_CLEAR_REASON`；`resumePendingGoals` 用解包结果/记真实错误码/`failures`；子代理记录出清 |
+| `lib/adapter/goal-ledger.mjs` | 新增 `unwrapResolvedAgent`、`SUBAGENT_GOAL_CLEAR_REASON`、`clearSubagentOwnedGoals`；`resumePendingGoals` 用解包结果/记真实错误码/`failures`（不含 exhausted）；子代理记录出清；`already-armed` 竞争窗口守卫 |
 | `lib/adapter/active-comm.mjs` | `kickRecoveredSessions` 接受 `resumeGoal`，主会话点火后调用，结果记 `out.goalResume` |
-| `lib/index.js` | 目标续轮独立 `goalKickScheduler`（500ms 短链至多 120 拍→30s 巡检）、限量日志；`kickRecoveredSessions` 调用传 `resumeGoal: resumeGoalForRecovery`；`dispose` 停新调度器 |
-| `tests/adapter/goal-resume.test.mjs` | 追加 ⑬⑭⑮ |
-| `tests/adapter/goal-resume-wiring.test.mjs` | 新增（B0/B1/B2/B3/C） |
+| `lib/index.js` | 目标续轮独立 `goalKickScheduler`（500ms 短链至多 120 拍→30s 巡检）、每拍先 `clearSubagentOwnedGoals`、限量日志；`kickRecoveredSessions` 调用传 `resumeGoal: resumeGoalForRecovery`；`dispose` 停新调度器 |
+| `tests/adapter/goal-resume.test.mjs` | 追加 ⑬⑭⑮⑯⑰ |
+| `tests/adapter/goal-resume-wiring.test.mjs` | 新增（B0/B1/B2/B3/C/D2/B5/R1） |
 | `tests/adapter/active-comm.test.mjs` | 追加 kick resumeGoal 接线用例 |
 | `package.json` | version 1.0.22；`files` 加本文件；`scripts.test` 加入新测试文件 |
 | `docs/DESIGN_1.0.22_GOAL_RESUME_FIXES.md` | 新增（本文件） |
