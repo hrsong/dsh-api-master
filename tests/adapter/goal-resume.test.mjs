@@ -171,3 +171,35 @@ test('⑩ X1：resume 内部同步重登记（新进程 pid 新 revision）时�
   next.loadFromLedger();
   assert.equal(next.pending().some((p) => p.sessionId === 'sx' && p.revision === 4), true, '下一次重启仍可捡到');
 });
+
+test('⑪ resolveAgent 返回 {agent} 包装（宿主形态）：解包取 agent；包装里 agent 为 undefined 视为拿不到（回归：曾把包装传给 goals.get 报 agent "undefined" is not live）', async () => {
+  const led = g.createGoalLedger({ ledgerPath: LEDGER, pid: 1000 });
+  led.onSessionEvent({ id: 's11', header: { id: 's11' } }, goalChange('resume', 'active'));
+  const real = { id: 'a-s11', session: { id: 's11' } };
+  let getCalls = [];
+  const goals = { get: (a) => { getCalls.push(a); return { id: 'g1', revision: 3, phase: 'active', activation: 'disarmed', roundsStarted: 1, maxGoalRounds: 256 }; }, resume: () => {} };
+  const r1 = await g.resumePendingGoals({ ledger: led, goals, resolveAgent: async () => ({ agent: real }), pid: 1001 });
+  assert.equal(r1.resumed, 1, '{agent:<live>} 应解包并 resume');
+  assert.equal(getCalls[0], real, 'goals.get 收到的是解包后的 agent');
+  // 包装里 agent 为 undefined（宿主「会话查无」形态）→ 视为拿不到，不得调 goals.get
+  const led2 = g.createGoalLedger({ ledgerPath: LEDGER, pid: 1000 });
+  led2.onSessionEvent({ id: 's11b', header: { id: 's11b' } }, goalChange('resume', 'active'));
+  let getCalls2 = 0;
+  const goals2 = { get: () => { getCalls2 += 1; return {}; }, resume: () => assert.fail('不应 resume') };
+  const r2 = await g.resumePendingGoals({ ledger: led2, goals: goals2, resolveAgent: async () => ({ agent: undefined }), pid: 1001 });
+  assert.equal(getCalls2, 0, 'goals.get 不应被调');
+  assert.equal(r2.failed, 1);
+  assert.equal(rows().filter((x) => x.event === 'goal-resumed' && x.sessionId === 's11b').at(-1).reason, 'agent-unreachable');
+});
+
+test('⑫ 失败行不刷屏：同一会话连续失败的台账行须被节流（回归：曾 500ms 短链每拍一行，20 行/10 秒）', async () => {
+  const led = g.createGoalLedger({ ledgerPath: LEDGER, pid: 1100 });
+  led.onSessionEvent({ id: 's12', header: { id: 's12' } }, goalChange('resumé', 'active', { goal: { id: 'g1', revision: 3, objective: 'do x', phase: 'active', maxGoalRounds: 256 } }));
+  // 用 active 的正确事件（上面拼写是刻意的无效 op 但 phase active 也会登记——统一用 op=resume）
+  const goals = { get: () => { throw new Error('not-live'); }, resume: () => {} };
+  const before = rows().filter((x) => x.event === 'goal-resumed' && x.sessionId === 's12').length;
+  for (let i = 0; i < 8; i++) await g.resumePendingGoals({ ledger: led, goals, resolveAgent: async () => ({ id: 'a' }), pid: 1101 });
+  const after = rows().filter((x) => x.event === 'goal-resumed' && x.sessionId === 's12').length;
+  const added = after - before;
+  assert.ok(added <= 2, '8 次连续失败只应追加 ≤2 行（首行 + 节流后再记一行），实得 ' + added);
+});
