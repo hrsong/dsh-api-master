@@ -116,6 +116,23 @@
 | `docs/DESIGN_1.0.22_GOAL_RESUME_FIXES.md` | 新增（本文件） |
 | `CHANGELOG.md` | 1.0.22 条目 |
 
-## 7. 隔离真实宿主实测
+## 7. 实测读数
 
-（见本文件末尾「实测读数」节，提交时由隔离 harness 的实际输出填入。）
+### 7.1 隔离真实宿主（DSH 0.2.2-rc.5；profile 仅含 base + web-app + dsh-api-master + 观察探针；模型走本地离线 mock）
+
+- 候选：`git archive 3d25d5a` 导出后安装，`installed: 1.0.22`；观察窗参数 `--window-ms 42000 --blind-ms 36000 --stop-early-after-resumed-ms 6000`（前 36 s 不调用探针 `/goal`）。
+- 重启前：pid 46572，`phase=active activation=armed revision=1 roundsStarted=5 maxGoalRounds=200`；`residualAfterKill: []`；mock 请求 5 次。
+- 重启后新进程 pid 22768：
+  - `startedAt 03:39:37.069Z` → 台账 `goal-resumed resumed:true pid:22768 reRegistered:true` 在 `03:39:46.728Z` → **spawn→armed = 9.659 s**（此前 1.0.21 两场为 48.2 s / 49.7 s）。harness 的 healthy 轮询在 `msSinceStart = 10999` 时返回（约 `03:39:48.068Z`），即武装发生在其判定 healthy 之前约 1.3 s。
+  - 进程输出（stdout，非探针行）：`[api-master] 目标续轮：1 个 active 目标已重新武装` 1 行；stderr 仅 1 行 `[api-master] 目标续轮：服务尚未就绪（goals 未就绪；待续 1 个目标），500ms 级快速重试中（同原因每分钟至多一行）`（apply 首拍；之后 500ms 级重试成功，无重复行）。
+  - 目标台账 3 行（无失败行）：旧 pid `goal-registered rev=1 roundsStarted=0` → 新 pid `goal-registered rev=2 roundsStarted=5` → `goal-resumed resumed:true pid=22768 reRegistered:true`。
+  - 会话转录：`goal/change` = seq 3 `create rev=1`、seq 55 `resume rev=2 roundsStarted=5`；`goalRoundMessages` 共 52 条（round 1..52，round 6 起因 `resume rev=2`）；`startedAt` 后 42 s 观察窗内 `roundsStarted` 由 5 增至 52，mock 总请求 52 次、其中重启后 47 次。
+  - 判定（report.json → verdict）：`label: RESUMED`，`autoResumedAfterRestart: true`，`allSuccessCriteria` 6 项（`logResumeLinePresent / ledgerGoalResumedTrue / activationArmedAfterRestart / roundsAdvancedAfterRestart / mockRequestAfterRestart / newGoalRoundMessageAfterRestart`）全部 `true`。
+  - 清理：`residualHostPids: []`、`refused: []`，host/probe/mock 三端口 57711/57712/57713 `listening:false`。
+
+### 7.2 全量测试（提交 3d25d5a 的树）
+
+| 平台 | 步骤 | 结果 |
+|---|---|---|
+| Windows（Node v24.22.3，npm 11.19.1） | 仓库内 `npm test`（22 个测试文件） | exit=0，tests 708 / pass 708 / fail 0，约 142.6 s |
+| WSL ext4（Node v22.14.0，npm 10.9.2，`git archive` 导出到 `/tmp` 全新目录） | `npm ci` → `npm test` | `npm ci` exit=0；`npm test` exit=0，22 个测试文件，tests 708 / pass 708 / fail 0 |
