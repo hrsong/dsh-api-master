@@ -168,3 +168,11 @@
 - 补充用例先在 `cab09ef` 上验证为红：`goal-resume.test.mjs` tests 17 / pass 15 / fail 2（⑯「不得清掉刚重登记的当前记录」、⑰「exhausted 不得进 failures」）；`goal-resume-wiring.test.mjs` tests 9 / pass 6 / fail 3（D2 运行态未出清仅剩子代理旧记录、B5 打出 `待重试（exhausted）`、R1 末行 `goal-cleared already-armed` 清掉了重登记记录）；修后两套分别 17/17、9/9 全过。
 - Windows（Node v24.22.3，npm 11.19.1）`npm test`：exit=0，22 个测试文件，tests 713 / pass 713 / fail 0，约 141.5 s。
 - WSL ext4（Node v22.14.0，npm 10.9.2，`git archive 67a55cd` 导出到 `/tmp` 全新目录）：`npm ci` exit=0；`npm test` exit=0，22 个测试文件，`# tests` 713 / `# pass` 713 / `# fail` 0、`not ok` 行 0。
+
+## 8. 真实宿主环境实测（2026-12-28）
+
+最小隔离宿主（单目标、无子代理）之外，另在一次真实宿主重启后观察到：
+
+- 进程启动后约 60 s（期间会话写句柄被占用，首次 `goals.resume` 返回 `session/writer-held`，按 60 s 节流记录一行并在快速重试链内再次尝试），第二次尝试成功：`api-master-goals.jsonl` 依次出现 `goal-registered`（新进程 pid、新 revision）与 `goal-resumed resumed:true reRegistered:true`，进程输出 `[api-master] 目标续轮：1 个 active 目标已重新武装`。
+- 宿主在该次 `resume` 之后发出了该目标的下一轮（`user/message` 的来源为 `goal`，`round` 递增），主会话由该轮继续执行并正常结束。
+- 注意：宿主在发出目标轮次前会等待该会话名下的子代理全部空闲；若重启时该会话有子代理仍在运行，目标轮次会延后到子代理树空闲之后才出现（这是宿主调度行为，不是插件未重新武装）。插件在 `resume` 成功时即完成自己的职责。
