@@ -203,3 +203,74 @@ test('⑫ 失败行不刷屏：同一会话连续失败的台账行须被节流�
   const added = after - before;
   assert.ok(added <= 2, '8 次连续失败只应追加 ≤2 行（首行 + 节流后再记一行），实得 ' + added);
 });
+
+test('⑬ unwrapResolvedAgent：宿主 {agent}/{error} 两种包装解包；{error} 取真实错误码/消息截 120；裸对象兼容；非对象/空 agent → agent-unreachable', () => {
+  const real = { id: 'a-u13', session: { id: 's-u13' } };
+  assert.deepEqual(g.unwrapResolvedAgent({ agent: real }), { ok: true, agent: real }, '{agent:<live>} → ok');
+  assert.deepEqual(g.unwrapResolvedAgent(real), { ok: true, agent: real }, '兼容裸 Agent 对象（mock/旧宿主）');
+  for (const bad of [null, undefined, 0, '', 'agent', false]) {
+    assert.deepEqual(g.unwrapResolvedAgent(bad), { ok: false, reason: 'agent-unreachable' }, `非对象 ${String(bad)} → agent-unreachable`);
+  }
+  for (const badAgent of [undefined, null, 'nope', 7, false, []]) {
+    assert.deepEqual(g.unwrapResolvedAgent({ agent: badAgent }), { ok: false, reason: 'agent-unreachable' }, `agent 键存在但非对象值 ${JSON.stringify(badAgent)} → agent-unreachable`);
+  }
+  assert.deepEqual(g.unwrapResolvedAgent({ error: { code: 'session/writer-held', message: 'held by another writer' } }), { ok: false, reason: 'resolve-error:session/writer-held' }, '优先 error.code');
+  assert.deepEqual(g.unwrapResolvedAgent({ error: { code: 'session/not-found', message: 'session "x" not found' } }), { ok: false, reason: 'resolve-error:session/not-found' });
+  assert.deepEqual(g.unwrapResolvedAgent({ error: { message: 'no code here' } }), { ok: false, reason: 'resolve-error:no code here' }, '无 code 取 message');
+  assert.deepEqual(g.unwrapResolvedAgent({ error: 'plain failure' }), { ok: false, reason: 'resolve-error:plain failure' }, '原始值取 String');
+  const long = 'x'.repeat(300);
+  const longRes = g.unwrapResolvedAgent({ error: { code: long } });
+  assert.equal(longRes.ok, false);
+  assert.equal(longRes.reason, 'resolve-error:' + 'x'.repeat(120), '错误文本截 120');
+  assert.deepEqual(g.unwrapResolvedAgent({ agent: real, error: { code: 'x' } }), { ok: true, agent: real }, 'agent 键优先于 error 键');
+});
+
+test('⑭ resolveAgent 返回 {error}（宿主失败形态）→ 不得把 {error} 包装传给 goals.get；失败行记真实错误码并保留待重试；错误消失后同一记录可 resume', async () => {
+  const led = g.createGoalLedger({ ledgerPath: LEDGER, pid: 1200 });
+  led.onSessionEvent({ id: 's14', header: { id: 's14' } }, goalChange('resume', 'active'));
+  let getCalls = 0;
+  const goals = { get: () => { getCalls += 1; return undefined; }, resume: () => { assert.fail('不应 resume'); } };
+  const r = await g.resumePendingGoals({ ledger: led, goals, resolveAgent: async () => ({ error: { code: 'session/writer-held', message: 'session "s14" is held by another writer' } }), pid: 1201 });
+  assert.equal(getCalls, 0, 'goals.get 不应被调（{error} 不是 agent）');
+  assert.equal(r.failed, 1);
+  assert.equal(r.resumed, 0);
+  const row = rows().filter((x) => x.event === 'goal-resumed' && x.sessionId === 's14').at(-1);
+  assert.equal(row.resumed, false);
+  assert.equal(row.reason, 'resolve-error:session/writer-held', '真实错误码进台账，不再报误导性 agent "undefined" is not live');
+  assert.equal(led.pending().some((p) => p.sessionId === 's14'), true, '记录保留给下一拍');
+  // 错误消失后同一记录能成功 resume
+  const real = { id: 'a-s14', session: { id: 's14' } };
+  let resumes = 0;
+  const goals2 = {
+    get: (a) => (a === real ? { id: 'g1', revision: 3, phase: 'active', activation: 'disarmed', roundsStarted: 5, maxGoalRounds: 256 } : undefined),
+    resume: (a, ref) => { resumes += 1; assert.equal(a, real); assert.deepEqual(ref, { id: 'g1', revision: 3 }); },
+  };
+  const r2 = await g.resumePendingGoals({ ledger: led, goals: goals2, resolveAgent: async () => ({ agent: real }), pid: 1201 });
+  assert.equal(resumes, 1);
+  assert.equal(r2.resumed, 1);
+  assert.equal(led.pending().some((p) => p.sessionId === 's14'), false, '成功后出清');
+});
+
+test('⑮ 子代理自有目标（parentSession 在场）→ 不单独走 resolveAgent/goals.resume；记录出清（goal-cleared reason=subagent-owned），不再永远挂 pending；下一拍零新增行', async () => {
+  const led = g.createGoalLedger({ ledgerPath: LEDGER, pid: 1300 });
+  led.onSessionEvent({ id: 'child-15', header: { id: 'child-15', parentSession: 'root-15' } }, goalChange('resume', 'active'));
+  assert.equal(led.pending().some((p) => p.sessionId === 'child-15'), true);
+  let resolveCalls = 0;
+  let getCalls = 0;
+  let resumes = 0;
+  const goals = { get: () => { getCalls += 1; return undefined; }, resume: () => { resumes += 1; } };
+  const r = await g.resumePendingGoals({ ledger: led, goals, resolveAgent: async () => { resolveCalls += 1; return { agent: { id: 'c' } }; }, pid: 1301 });
+  assert.equal(resolveCalls, 0, '子代理会话不单独调 resolveAgent（宿主对 origin=subagent 一律 session/agent-busy，无法单独冷恢复）');
+  assert.equal(getCalls, 0);
+  assert.equal(resumes, 0);
+  assert.equal(r.skipped, 1);
+  assert.equal(r.failed, 0);
+  assert.equal(led.pending().some((p) => p.sessionId === 'child-15'), false, '不得永远挂 pending');
+  const cleared = rows().filter((x) => x.event === 'goal-cleared' && x.sessionId === 'child-15').at(-1);
+  assert.ok(cleared, '写一行 goal-cleared 记录原因');
+  assert.equal(cleared.reason, 'subagent-owned');
+  const before = rows().length;
+  await g.resumePendingGoals({ ledger: led, goals, resolveAgent: async () => undefined, pid: 1301 });
+  assert.equal(rows().length, before, '出清后下一拍零新增行');
+  assert.equal(led.pending().length, 0, 'goals.pending 不再恒挂子代理记录');
+});

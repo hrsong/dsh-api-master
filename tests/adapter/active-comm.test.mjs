@@ -1706,6 +1706,59 @@ t('发消息入口的预设兜底③：不叠包、并发同一会话只换一�
   assert.ok(lines.some((l) => l.includes('发消息入口的预设兜底未装')), `形状不符有一行 warn（实得 ${JSON.stringify(lines)}）`);
 });
 
+t('启动点火的目标续轮接线（1.0.22）：kickRecoveredSessions 接受 resumeGoal，主会话残留点火后调 resumeGoal(liveAgent, sid)，结果记入 out.goalResume；未注入则 no-op；抛错不阻断点火', async () => {
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  const w = (n, o) => fs.writeFileSync(path.join(ACTIVE_DIR, n), JSON.stringify(o));
+  w('kg-1.json', { id: 'kg-1', pid: DEAD_PID, at: new Date().toISOString(), sessionId: 'sess-kgoal-1', api: null, payload: {} });
+  const calls = [];
+  const followups = [];
+  const live = { status: 'idle', followup: (m) => followups.push(m) };
+  const r = await ac.kickRecoveredSessions({
+    resolveAgent: async (sid) => (sid === 'sess-kgoal-1' ? { agent: live } : {}),
+    resumeGoal: async (agent, sid) => { calls.push({ agent, sid }); return { resumed: true, id: 'goal-k1', revision: 2 }; },
+    resolveTimeoutMs: 300,
+  });
+  assert.equal(followups.length, 1, '点火照常（followup 一次）');
+  assert.equal(calls.length, 1, '传了 resumeGoal 后被调一次');
+  assert.equal(calls[0].agent, live, 'resumeGoal 收到点火的活 agent');
+  assert.equal(calls[0].sid, 'sess-kgoal-1', 'resumeGoal 收到会话 id');
+  assert.equal(r.kicked.length, 1);
+  assert.deepEqual(r.goalResume, [{ sessionId: 'sess-kgoal-1', resumed: true, id: 'goal-k1', revision: 2 }], '结果记入 out.goalResume');
+  // 未注入 resumeGoal → no-op，不报错
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  w('kg-2.json', { id: 'kg-2', pid: DEAD_PID, at: new Date().toISOString(), sessionId: 'sess-kgoal-2', api: null, payload: {} });
+  const r2 = await ac.kickRecoveredSessions({ resolveAgent: async (sid) => (sid === 'sess-kgoal-2' ? { agent: { status: 'idle', followup() {} } } : {}), resolveTimeoutMs: 300 });
+  assert.equal(r2.kicked.length, 1);
+  assert.deepEqual(r2.goalResume, [], '未注入则 no-op');
+  // resumeGoal 抛错 → 不阻断点火，结果记 error
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  w('kg-3.json', { id: 'kg-3', pid: DEAD_PID, at: new Date().toISOString(), sessionId: 'sess-kgoal-3', api: null, payload: {} });
+  const r3 = await ac.kickRecoveredSessions({
+    resolveAgent: async (sid) => (sid === 'sess-kgoal-3' ? { agent: { status: 'idle', followup() {} } } : {}),
+    resumeGoal: async () => { throw new Error('goals down'); },
+    resolveTimeoutMs: 300,
+  });
+  assert.equal(r3.kicked.length, 1, 'resumeGoal 抛错不阻断点火');
+  assert.equal(r3.goalResume.length, 1);
+  assert.equal(r3.goalResume[0].resumed, false);
+  assert.match(r3.goalResume[0].error, /goals down/);
+  // 无目标（no-goal）也是正常结果：记下、不阻断
+  resetComm(); ac.resetKicked(); ac.resetUnresolvedResiduals();
+  fs.mkdirSync(ACTIVE_DIR, { recursive: true });
+  w('kg-4.json', { id: 'kg-4', pid: DEAD_PID, at: new Date().toISOString(), sessionId: 'sess-kgoal-4', api: null, payload: {} });
+  const r4 = await ac.kickRecoveredSessions({
+    resolveAgent: async (sid) => (sid === 'sess-kgoal-4' ? { agent: { status: 'idle', followup() {} } } : {}),
+    resumeGoal: async () => ({ resumed: false, reason: 'no-goal' }),
+    resolveTimeoutMs: 300,
+  });
+  assert.equal(r4.kicked.length, 1);
+  assert.equal(r4.goalResume[0]?.reason, 'no-goal');
+  assert.equal(r4.goalResume[0]?.resumed, false);
+});
+
 t('清理: 删临时目录', () => {
   ac.setActiveLedgerPath('');
   fs.rmSync(TMP, { recursive: true, force: true });
