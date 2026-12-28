@@ -150,3 +150,21 @@
 |---|---|---|
 | Windows（Node v24.22.3，npm 11.19.1） | 仓库内 `npm test`（22 个测试文件） | exit=0，tests 708 / pass 708 / fail 0，约 142.6 s |
 | WSL ext4（Node v22.14.0，npm 10.9.2，`git archive` 导出到 `/tmp` 全新目录） | `npm ci` → `npm test` | `npm ci` exit=0；`npm test` exit=0，22 个测试文件，tests 708 / pass 708 / fail 0 |
+
+### 7.3 复核补充修正后的隔离真实宿主复测（提交 `67a55cd`）
+
+- 候选：`git archive 67a55cd` 导出后安装，`installed: 1.0.22`；run 目录 `runs\v1023-impl`；端口 host/probe/mock = 50100/50101/50102；观察窗参数同上。
+- 重启前：pid 20452，`phase=active activation=armed revision=1 roundsStarted=5 maxGoalRounds=200`；`residualAfterKill: []`；mock 请求 5 次。
+- 重启后新进程 pid 40068：
+  - `startedAt 2026-12-28T04:00:11.685Z` → 台账 `goal-resumed resumed:true pid:40068 reRegistered:true` 在 `04:00:20.422Z` → **spawn→armed = 8.737 s**；`probe-apply 04:00:18.856Z` → armed 1.566 s；harness healthy 轮询 `msSinceStart = 9988` 返回（约 `04:00:21.673Z`），armed 早于其判定 healthy 约 1.25 s。
+  - stdout 非探针行 1 行 `[api-master] 目标续轮：1 个 active 目标已重新武装`；stderr 非探针行仅 api-pool 基线 WARN 1 行 + `[api-master] 目标续轮：服务尚未就绪（goals 未就绪；待续 1 个目标），500ms 级快速重试中（同原因每分钟至多一行）` 1 行。
+  - 台账 3 行、无失败行：旧 pid `goal-registered rev=1 roundsStarted=0` → 新 pid `goal-registered rev=2 roundsStarted=5` → `goal-resumed resumed:true pid:40068 reRegistered:true`。
+  - 转录与轮次：`goal/change` seq 3 `create rev=1`、seq 55 `resume rev=2 roundsStarted=5`；`goalRoundMessages` 共 53 条（末条 `seq=484 round=53 rev=2`）；`roundsStarted` 5→53；mock 总请求 53、重启后 48。
+  - `verdict`：`label: RESUMED`，`allSuccessCriteria` 6 项全部 `true`。
+  - 清理：`killed` host pid 40068（`gone:true portClosed:true`）与 mock pid 62816；`refused: []`；三端口 `listening:false`；`residualHostPids: []`。
+
+### 7.4 复核补充修正后的全量测试（提交 `67a55cd` 的树）
+
+- 补充用例先在 `cab09ef` 上验证为红：`goal-resume.test.mjs` tests 17 / pass 15 / fail 2（⑯「不得清掉刚重登记的当前记录」、⑰「exhausted 不得进 failures」）；`goal-resume-wiring.test.mjs` tests 9 / pass 6 / fail 3（D2 运行态未出清仅剩子代理旧记录、B5 打出 `待重试（exhausted）`、R1 末行 `goal-cleared already-armed` 清掉了重登记记录）；修后两套分别 17/17、9/9 全过。
+- Windows（Node v24.22.3，npm 11.19.1）`npm test`：exit=0，22 个测试文件，tests 713 / pass 713 / fail 0，约 141.5 s。
+- WSL ext4（Node v22.14.0，npm 10.9.2，`git archive 67a55cd` 导出到 `/tmp` 全新目录）：`npm ci` exit=0；`npm test` exit=0，22 个测试文件，`# tests` 713 / `# pass` 713 / `# fail` 0、`not ok` 行 0。
