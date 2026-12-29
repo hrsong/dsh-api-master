@@ -250,7 +250,7 @@ test('②d isHookDisabled 直测：判定器抛错 → fail-open false；主键 
 });
 
 // ———— ③ 核心改路由返回替换流 ————
-test('③ 主代理默认 API＝手选，失败记忆不参与（约定「每一次判断独立」）：payload 手选 p1/m1 即使有近期失败记忆也直通，不队外改路由', async () => {
+test('③ 主代理默认 API＝手选，失败记忆不参与（约定「每一次判断独立」）：payload 手选 p1/m1 仍直通原路由；首发带 per-attempt signal 走 llm.stream', async () => {
   const { adapter } = makeAdapter('a3');
   const { ctx, calls, invoke } = makeCtx({
     sessions: { list: () => [{ id: 's3', header: { id: 's3', delegationDepth: 0 } }] },
@@ -266,13 +266,21 @@ test('③ 主代理默认 API＝手选，失败记忆不参与（约定「每一
     const next = makeNext();
     const chunks = await collect(invoke(options, next));
     assert.deepEqual(chunks, [okChunk, stopChunk], '宿主消费到核心流');
-    assert.equal(next.calls, 1, '真 next 恰一次（手选直通，不进循环）');
-    assert.equal(calls.llmStreams.length, 0, '零改路由自调（失败记忆不触发队外）');
-    assert.equal(next.payloads[0], undefined, '无参形态＝透传原请求＝手选 p1/m1');
+    // 新语义（2026-12-29 尾段挂起修复）：首发也带 per-attempt AbortSignal 走 llm.stream（可中止旧请求），不再经真 next 透传。
+    assert.equal(next.calls, 0, '真 next 零次（首发已改走 llm.stream 携带可中止 signal）');
+    assert.equal(calls.llmStreams.length, 1, '首发即自调一次（带新 signal 的克隆）');
+    const sent = calls.llmStreams[0];
+    assert.equal(sent.provider, 'p1', '手选 provider 仍为 p1（失败记忆不改路由）');
+    assert.equal(sent.model, 'm1', '手选 model 仍为 m1');
+    assert.equal(sent.purpose, RETRY_PURPOSE, '自调带防重入 purpose');
+    assert.ok(sent.signal instanceof AbortSignal, '克隆携带 per-attempt AbortSignal');
+    assert.equal(sent.signal.aborted, false, '首发 signal 未中止');
+    assert.equal(options.signal, undefined, '原冻结 options 未被加 signal');
+    assert.equal(next.payloads.length, 0, '真 next 未被调用');
   } finally { att.dispose(); core.recordApiSuccess({ provider: 'p1', model: 'm1' }); }
 });
 // ———— ③b 手选强制直通（最高优先级约定，手选-5 同源效果） ————
-test('③b 手选强制可用（实时选择覆盖但 payload 无近期失败记忆）：payload 手选经真 next 直发、llm.stream 零自调', async () => {
+test('③b 手选强制可用（实时选择覆盖但 payload 无近期失败记忆）：payload 手选仍直发 p1/m1；首发带 per-attempt signal 走 llm.stream', async () => {
   const { adapter } = makeAdapter('a3b');
   const { ctx, calls, invoke } = makeCtx({
     sessions: { list: () => [{ id: 's3b', header: { id: 's3b', delegationDepth: 0 } }] },
@@ -285,12 +293,16 @@ test('③b 手选强制可用（实时选择覆盖但 payload 无近期失败记
     const next = makeNext();
     const chunks = await collect(invoke(options, next));
     assert.deepEqual(chunks, [okChunk, stopChunk], '手选直发正常完成');
-    assert.equal(next.calls, 1, '真 next 恰一次（手选直发）');
-    assert.equal(calls.llmStreams.length, 0, '无改路由自调（手选不被劫持）');
-    // 适配层契约（plugin-shell.mjs:79）：核心直发原请求 → 适配器无参调真 next＝透传原请求。
-    // 原请求即冻结的 p1/m1 手选——无参形态＋零自调 ⇒ 出网的唯一请求就是手选。
-    assert.equal(next.payloads.length, 1, '真 next 恰被调一次');
-    assert.equal(next.payloads[0], undefined, '无参形态＝透传原请求（原请求＝手选 p1/m1，适配层契约）');
+    // 新语义：带新 signal 的克隆不再命中 sameRoute 原生 next，改走 llm.stream({...p,purpose})；路由仍是手选 p1/m1。
+    assert.equal(next.calls, 0, '真 next 零次');
+    assert.equal(calls.llmStreams.length, 1, '首发自调恰一次');
+    const sent = calls.llmStreams[0];
+    assert.equal(sent.provider, 'p1', '手选 provider 不被宿主 current p9 劫持');
+    assert.equal(sent.model, 'm1', '手选 model 不被宿主 current m9 劫持');
+    assert.equal(sent.purpose, RETRY_PURPOSE, '自调带防重入 purpose');
+    assert.ok(sent.signal instanceof AbortSignal, '克隆携带 per-attempt AbortSignal');
+    assert.equal(sent.signal.aborted, false, '首发 signal 未中止');
+    assert.equal(next.payloads.length, 0, '真 next 未被调用');
   } finally { att.dispose(); }
 });
 
@@ -345,8 +357,8 @@ test('③c 钩子层注入：重启后有本会话残留 → 恢复提示注入�
   } finally { att.dispose(); core.setResumeGoalForInjection(null); ac.setActiveLedgerPath(''); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-// ———— ④ 第 2 次起 next 适配为 llm.stream＋防递归验证 ————
-test('④ 队内直透首发失败重发：第 2 次 next 适配为 ctx.get(llm).stream（带标记），自调再入 handler 因 purpose 直通——无递归', async () => {
+// ———— ④ 首发即走 llm.stream（带 per-attempt signal）＋防递归验证 ————
+test('④ 队内直透首发：带 per-attempt signal 的克隆走 ctx.get(llm).stream（带标记），自调再入 handler 因 purpose 直通——无递归（旧「首发经真 next」契约作废）', async () => {
   const { adapter } = makeAdapter('a4');
   const innerNext = makeNext();
   const { ctx, calls, invoke } = makeCtx({
@@ -362,15 +374,22 @@ test('④ 队内直透首发失败重发：第 2 次 next 适配为 ctx.get(llm)
     const options = { provider: 'p4', model: 'm4', sessionId: 's4', messages: [] };
     const outerNext = makeNext(() => iterOf([errChunk]));
     const chunks = await collect(invoke(options, outerNext));
-    assert.deepEqual(chunks, [okChunk, stopChunk], '重发成功后宿主消费到提交流');
-    assert.equal(outerNext.calls, 1, '真 next 恰一次（第 1 发）');
-    assert.equal(innerNext.calls, 1, '自调再入的内层 next 恰一次');
-    assert.equal(calls.handlerCalls, 2, 'handler 恰被进两次');
-    assert.equal(calls.llmStreams.length, 1, '恰一次自调');
+    assert.deepEqual(chunks, [okChunk, stopChunk], '合规流经自调再入后正常交付宿主');
+    // 新语义（2026-12-29 批准）：首发克隆带 per-attempt AbortSignal → sameRoute 不命中 → 首发即改走 llm.stream；
+    // 旧断言「首发经真 next 一次」作废（outerNext 返回的 errChunk 不再被消费）。
+    assert.equal(outerNext.calls, 0, '真 next 零次（首发不走原生 next）');
+    assert.equal(outerNext.payloads.length, 0, '真 next 未收到任何 payload');
+    assert.equal(calls.llmStreams.length, 1, '首发自调恰一次');
     const sent = calls.llmStreams[0];
     assert.equal(sent.purpose, RETRY_PURPOSE);
     assert.equal(sent.provider, 'p4');
+    assert.ok(sent.signal instanceof AbortSignal, '自调 payload 携带 per-attempt AbortSignal');
+    assert.equal(sent.signal.aborted, false, '首发 signal 未中止');
+    assert.equal(innerNext.calls, 1, '自调再入的内层 next 恰一次（purpose 直通）');
+    assert.equal(calls.handlerCalls, 2, 'handler 恰被进两次（原调＋purpose 再入直通）');
     assert.equal(options.purpose, undefined, '原 options 不被原地加标记');
+    assert.equal(options.signal, undefined, '原 options 不被加 signal');
+    assert.equal(sent.messages, options.messages, '消息数组仍为同一引用（路由/上下文未改）');
   } finally { att.dispose(); }
 });
 
