@@ -196,6 +196,17 @@ function findNode(node, predicate) {
   }
   return undefined;
 }
+/** 直接父节点：children 中含命中节点的最近一层（1.0.24 三层堆叠结构断言用）。 */
+function parentOf(root, predicate) {
+  if (!root || typeof root !== 'object') return undefined;
+  for (const child of subTrees(root)) {
+    if (!child || typeof child !== 'object') continue; // children 数组里的 null 占位跳过
+    if (predicate(child)) return root;
+    const found = parentOf(child, predicate);
+    if (found) return found;
+  }
+  return undefined;
+}
 function activeEffects(harness) {
   return harness.effects.filter((fn) => typeof fn === 'function');
 }
@@ -1947,6 +1958,7 @@ function modelDialogCells() {
     silentNotices: 38, silentBusy: 39, // 静默重试提示镜像＋set 在途（追加，组件全部 hook 之后＝真尾部保索引）
     disabledWindowCache: 40, // 禁用时段按序号缓存镜像（追加，真尾部保索引）
     apiStatus: 41, // API 最近调用状态红绿灯：apiStatus.list 镜像（键 provider::model → {lastOutcome, at, error?}；追加，真尾部保索引）
+    apiSectionCollapsed: 43, // API 时段编辑区次级折叠（纯 UI 态，键 provider\0model；追加在 dayTab:42 之后＝真尾部保索引；dayTab 本身由周末回归用例以裸 cell 42 直填）
   };
 }
 function renderModelDialog(harness, { open = true } = {}) {
@@ -2327,7 +2339,7 @@ test('总开关页段标签：起止为可手输文本框（约定「禁用段�
   assert.equal(start.p['data-provider'], 'p1', 'provider 语境走 data-provider 供定位');
   assert.equal(start.p.inputMode, 'text');
   assert.equal(start.p.size, 5);
-  assert.equal(start.p.style.width, '52px');
+  assert.equal(start.p.style.width, '58px'); // 1.0.24 由 52px 加宽（HH:MM 不贴边），随共用样式 MP.segBoundInput 更新
   assert.match(start.p.style.fontFamily, /monospace/, '等宽字体');
   assert.equal(start.p.style.textAlign, 'center');
   assert.equal(start.p.autoComplete, 'off');
@@ -2849,6 +2861,90 @@ test('总开关页两层·两开关解耦：可用性三档滑块只管可用（
   assert.equal(harness.cells[index.expandedOverrides].value.p1, false, '手动折叠 p1 → 记录覆盖 false');
   tree = renderModelDialog(harness);
   assert.equal(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-list' && n.p['data-provider'] === 'p1'), undefined, '折叠后 p1 API 行隐藏');
+});
+
+/* ---------- 1.0.24 独立时段区布局：三层堆叠＋共用渲染＋宽度/间距/弹性＋次级折叠 ---------- */
+
+/** 1.0.24 布局用例的公共装配：p1 勾选展开；m1 独立时段（含一段禁用段）；provider 自身也有一段。 */
+function layoutHarness() {
+  const harness = createHookHarness();
+  const index = modelDialogCells();
+  harness.cells[index.activeTab] = { value: 'switches' };
+  harness.cells[index.apiSwitches] = { value: [
+    { provider: 'p1', enabled: true, disabledWindows: [{ start: 60, end: 120 }], apis: { m1: { model: 'm1', inherit: false, enabled: true, windowsInherited: false, disabledWindows: [{ start: 120, end: 360 }] } } },
+  ] };
+  harness.cells[index.providers] = { value: [{ id: 'p1', name: 'P One', models: [{ id: 'm1' }] }] };
+  return { harness, index };
+}
+
+test('总开关页 1.0.24 布局：API 级刻度行与段芯片移出条行，与 provider 级同构三层堆叠（条行只含条与加段按钮）', () => {
+  const { harness, index } = layoutHarness();
+  const tree = renderModelDialog(harness);
+  // —— provider wrap：直接子行＝[条行, 刻度行, 芯片容器]（三层）——
+  const pWrap = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar-wrap');
+  const pKids = (pWrap?.c ?? []).filter(Boolean);
+  assert.equal(pKids.length, 3, 'provider wrap 三层：条行/刻度/芯片');
+  assert.ok(findNode(pKids[0], (n) => n.p?.['data-dsh-model-pool'] === 'time-bar'), '第 1 层含 provider 时间条');
+  assert.equal(pKids[1].p.style.justifyContent, 'space-between', '第 2 层是刻度行（space-between）');
+  assert.equal(pKids[2].p['data-dsh-model-pool'], 'segment-chips', '第 3 层是 provider 段芯片容器');
+  const pLine = parentOf(tree, (n) => n.p?.['data-dsh-model-pool'] === 'time-bar');
+  assert.equal((pLine.c ?? []).filter(Boolean).length, 2, 'provider 条行只含条与加段按钮');
+  // —— API wrap（m1 独立时段）：勾选行＋同构三层；刻度/芯片不再是条行子元素 ——
+  const aWrap = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-time-bar-wrap');
+  const aKids = (aWrap?.c ?? []).filter(Boolean);
+  assert.equal(aKids.length, 4, 'API wrap 四子行：勾选行＋条行＋刻度行＋芯片行');
+  assert.equal(aKids[0].p['data-dsh-model-pool'], 'api-window-source-row', '第 1 行是独立勾选行');
+  const aLine = aKids[1];
+  assert.ok(findNode(aLine, (n) => n.p?.['data-dsh-model-pool'] === 'api-time-bar'), '第 2 行是条行（含 API 时间条）');
+  assert.ok(findNode(aLine, (n) => n.p?.['data-dsh-model-pool'] === 'api-add-segment'), '条行含加段按钮');
+  assert.equal((aLine.c ?? []).filter(Boolean).length, 2, 'API 条行只含条与加段按钮（刻度/芯片已移出）');
+  assert.equal(aKids[2].p.style.justifyContent, 'space-between', '第 3 行是刻度行');
+  assert.equal(aKids[3].p['data-dsh-model-pool'], 'api-segment-chips', '第 4 行是 API 段芯片容器（全宽换行）');
+  const apiBarLine = parentOf(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-time-bar');
+  assert.notEqual(apiBarLine, aWrap, 'API 条的直接父是条行不是 wrap');
+  assert.equal((apiBarLine.c ?? []).filter(Boolean).length, 2, 'API 条行子节点只有条与加段按钮');
+});
+
+test('总开关页 1.0.24：provider 与 API 共用同一三层堆叠渲染函数（timeBarStack 定义一次、恰好两个调用点）', () => {
+  const source = nodeFs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'lib', 'client.js'), 'utf8');
+  assert.equal((source.match(/const timeBarStack = /g) ?? []).length, 1, 'timeBarStack 只定义一次');
+  assert.equal((source.match(/timeBarStack\(\{/g) ?? []).length, 2, 'provider 与 API 两个调用点共用同一函数');
+});
+
+test('总开关页 1.0.24：时刻输入框加宽到 58px、行距/行 padding 呼吸间距、模型名弹性宽', () => {
+  const { harness, index } = layoutHarness();
+  const tree = renderModelDialog(harness);
+  const apiInput = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-segment-bound');
+  assert.equal(apiInput.p.style.width, '58px', 'API 级时刻输入框 58px（原 52px 贴边）');
+  const provInput = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'segment-bound');
+  assert.equal(provInput.p.style.width, '58px', 'provider 级同一样式 58px（共用 MP.segBoundInput）');
+  const apiRowNode = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-row');
+  assert.equal(apiRowNode.p.style.padding, '8px 0', 'API 行 padding 8px（原 4px）');
+  const aWrap = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-time-bar-wrap');
+  assert.equal(aWrap.p.style.gap, '8px', 'wrap 行距 8px（原 3px 挤）');
+  const nameSpan = findNode(apiRowNode, (n) => n.p?.style?.flex === '0 1 128px');
+  assert.ok(nameSpan, '模型名 flex:0 1 128px（窄窗可收缩，不再固定吃 128px）');
+});
+
+test('总开关页 1.0.24 次级折叠：独立时段勾上默认展开；折叠后条/刻度/芯片隐藏、勾选行仍在；再点恢复', () => {
+  const { harness, index } = layoutHarness();
+  let tree = renderModelDialog(harness);
+  let btn = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-windows-collapse' && n.p['data-model'] === 'm1');
+  assert.ok(btn, '独立时段态出现时段区折叠按钮');
+  assert.equal(btn.p['aria-expanded'], 'true', '默认展开（与现行为兼容：勾上即见条）');
+  assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-time-bar').length, 1, '默认展开 → 条在');
+  btn.p.onClick();
+  assert.deepEqual(harness.cells[index.apiSectionCollapsed].value, { 'p1\u0000m1': true }, '折叠写入纯 UI 态（键 provider\\0model，不落盘）');
+  tree = renderModelDialog(harness);
+  assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-time-bar').length, 0, '折叠 → 条隐藏');
+  assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-segment-chip').length, 0, '折叠 → 芯片隐藏');
+  assert.ok(findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-window-source-row'), '折叠 → 勾选行仍在');
+  btn = findNode(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-windows-collapse' && n.p['data-model'] === 'm1');
+  assert.equal(btn.p['aria-expanded'], 'false', '折叠态 aria-expanded=false');
+  btn.p.onClick();
+  assert.equal(harness.cells[index.apiSectionCollapsed].value['p1\u0000m1'], false, '再点 → 恢复展开');
+  tree = renderModelDialog(harness);
+  assert.equal(findAll(tree, (n) => n.p?.['data-dsh-model-pool'] === 'api-time-bar').length, 1, '恢复 → 条回来');
 });
 
 test('总开关页：payload 含 apis（继承只存 model+inherit、独立存 enabled+时段）——保存模型池时一并写入', () => {
